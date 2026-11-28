@@ -1253,11 +1253,12 @@ MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS
 # fails every external MCP connection with an error naming this setting.
 MCP_EXTERNAL_CA_FILE = str_env("MCP_EXTERNAL_CA_FILE", "")
 
-# Redirect URI for user_oauth connections, the browser-facing address of
-# /api/v1/chat/connections/oauth/callback. Set it when Seizu is behind a proxy
-# that rewrites the Host header, or when a pre-registered client allows only
-# one URI. Empty: derived from each connect request's own URL, which is what
-# local development needs. A dynamic registration is made per redirect URI.
+# Redirect URI for user_oauth connections: the absolute, browser-facing address
+# of /api/v1/chat/connections/oauth/callback (a path prefix added by a proxy is
+# allowed). Required for user_oauth: it is registered with each gateway and
+# receives the authorization code, so it is never derived from a request. Empty
+# or invalid: connecting fails and the error log names this setting. A dynamic
+# registration is made per redirect URI.
 MCP_EXTERNAL_OAUTH_REDIRECT_URI = str_env("MCP_EXTERNAL_OAUTH_REDIRECT_URI", "")
 
 # Fully namespaced external tools that always require confirmation, regardless

@@ -9,6 +9,8 @@ needs and leaves everything else in .env alone:
 - ``MCP_EXTERNAL_ENABLED=true`` and the dev ``MCP_EXTERNAL_PROXIES`` (replaced
   if different; the previous file is kept as .env.bak);
 - ``MCP_EXTERNAL_CA_FILE``, the CA the gateway generates on first start;
+- ``MCP_EXTERNAL_OAUTH_REDIRECT_URI``, the callback through the frontend dev
+  server, only when absent;
 - ``DELEGATED_TOKEN_ENCRYPTION_KEYS`` and ``SESSION_TOKEN_ENCRYPTION_KEY``,
   generated only when absent, since replacing them would discard stored grants
   or sessions.
@@ -31,6 +33,8 @@ ENV_FILE = ROOT / ".env"
 EXAMPLE_FILE = ROOT / ".env.example"
 
 _GATEWAY = "https://{host}.localhost.pomerium.io:8443"
+# Pomerium compares Basic client credentials without form-decoding them.
+_POMERIUM_OAUTH = {"client_secret_basic_encoding": "unencoded"}
 DEV_PROXIES = [
     {
         "name": "github",
@@ -38,6 +42,7 @@ DEV_PROXIES = [
         "upstream_urls": ["https://mcp.github.test/mcp"],
         "transport": "streamable_http",
         "auth_mode": "user_oauth",
+        "oauth": _POMERIUM_OAUTH,
     },
     {
         "name": "deps",
@@ -45,6 +50,7 @@ DEV_PROXIES = [
         "upstream_urls": ["https://mcp.deps.test/mcp"],
         "transport": "streamable_http",
         "auth_mode": "user_oauth",
+        "oauth": _POMERIUM_OAUTH,
         "require_confirmation": False,
     },
     {
@@ -52,11 +58,13 @@ DEV_PROXIES = [
         "url": _GATEWAY.format(host="whoami") + "/",
         "transport": "streamable_http",
         "auth_mode": "user_oauth",
+        "oauth": _POMERIUM_OAUTH,
         "require_confirmation": False,
     },
 ]
 # Inside the seizu containers the repository is mounted at /home/seizu/seizu.
 DEV_CA_FILE = "/home/seizu/seizu/.compose/external-mcp-gateway/ca.pem"
+DEV_REDIRECT_URI = "http://localhost:3000/api/v1/chat/connections/oauth/callback"
 
 
 def _new_key() -> str:
@@ -95,6 +103,8 @@ def enable() -> list[str]:
         "MCP_EXTERNAL_PROXIES": json.dumps(DEV_PROXIES, separators=(",", ":")),
         "MCP_EXTERNAL_CA_FILE": DEV_CA_FILE,
     }
+    if not current.get("MCP_EXTERNAL_OAUTH_REDIRECT_URI", "").strip():
+        wanted["MCP_EXTERNAL_OAUTH_REDIRECT_URI"] = DEV_REDIRECT_URI
     for key in ("DELEGATED_TOKEN_ENCRYPTION_KEYS", "SESSION_TOKEN_ENCRYPTION_KEY"):
         if not current.get(key, "").strip():
             wanted[key] = f"dev:{_new_key()}" if key == "DELEGATED_TOKEN_ENCRYPTION_KEYS" else _new_key()

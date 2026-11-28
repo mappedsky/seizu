@@ -2,9 +2,9 @@
 
 import logging
 from datetime import UTC, datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
 from fastapi.responses import RedirectResponse
 
 from reporting import settings
@@ -34,6 +34,33 @@ def _per_user_proxy(proxy_name: str) -> ExternalMCPProxy:
     if proxy is None:
         raise HTTPException(status_code=404, detail="Connection not found")
     return proxy
+
+
+def _redirect_uri() -> str | None:
+    """The configured callback address, or None when it is unset or unusable.
+
+    Never derived from the request: the Host header is client-controlled, and
+    this address is registered with the gateway and receives the code.
+    """
+    value = settings.MCP_EXTERNAL_OAUTH_REDIRECT_URI
+    parts = urlsplit(value)
+    if (
+        parts.scheme not in {"http", "https"}
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+        or not parts.path.endswith(external_mcp_oauth.CALLBACK_PATH)
+    ):
+        return None
+    return value
+
+
+def _connect_cookie_path() -> str:
+    """The callback's browser-facing path, which a prefix-mounting proxy may lengthen."""
+    redirect_uri = _redirect_uri()
+    return urlsplit(redirect_uri).path if redirect_uri else external_mcp_oauth.CALLBACK_PATH
 
 
 def _connectable_proxy(proxy_name: str) -> ExternalMCPProxy:
@@ -77,14 +104,20 @@ async def check_connection(
 @router.post("/api/v1/chat/connections/{proxy_name}/connect", response_model=ExternalMCPAuthorizationStart)
 async def connect(
     proxy_name: str,
-    request: Request,
     response: Response,
     current: CurrentUser = Depends(require_permission(Permission.CHAT_USE)),
 ) -> ExternalMCPAuthorizationStart:
     """Start authorizing Seizu at a user_oauth gateway; the browser must follow the returned URL."""
     response.headers["Cache-Control"] = "private, no-store"
     proxy = _connectable_proxy(proxy_name)
-    redirect_uri = settings.MCP_EXTERNAL_OAUTH_REDIRECT_URI or str(request.url_for("external_mcp_oauth_callback"))
+    redirect_uri = _redirect_uri()
+    if redirect_uri is None:
+        logger.error(
+            "MCP_EXTERNAL_OAUTH_REDIRECT_URI must be the absolute http(s) URL of %s to connect proxy %s",
+            external_mcp_oauth.CALLBACK_PATH,
+            proxy.name,
+        )
+        raise HTTPException(status_code=503, detail="Connections are not configured. Ask an administrator.")
     try:
         start = await external_mcp_oauth.begin_connect(proxy, current, redirect_uri)
     except external_mcp_oauth.OAuthConnectError as exc:
@@ -105,7 +138,7 @@ async def connect(
         httponly=True,
         secure=settings.TALISMAN_FORCE_HTTPS,
         samesite="lax",
-        path=external_mcp_oauth.CALLBACK_PATH,
+        path=_connect_cookie_path(),
     )
     return ExternalMCPAuthorizationStart(authorization_url=start.authorization_url)
 
@@ -114,6 +147,7 @@ async def connect(
 async def oauth_callback(
     code: str | None = None,
     state: str | None = None,
+    iss: str | None = None,
     error: str | None = None,
     seizu_mcp_connect: str | None = Cookie(default=None),
 ) -> RedirectResponse:
@@ -124,7 +158,7 @@ async def oauth_callback(
     else:
         try:
             result = await external_mcp_oauth.complete_connect(
-                seizu_mcp_connect, state=state or "", code=code, proxies=settings.MCP_EXTERNAL_PROXIES
+                seizu_mcp_connect, state=state or "", code=code, iss=iss, proxies=settings.MCP_EXTERNAL_PROXIES
             )
         except external_mcp_oauth.OAuthConnectError as exc:
             logger.warning("Connecting a gateway failed: %s", exc)
@@ -139,7 +173,7 @@ async def oauth_callback(
     redirect.headers["Cache-Control"] = "no-store"
     redirect.delete_cookie(
         key=external_mcp_oauth.CONNECT_COOKIE_NAME,
-        path=external_mcp_oauth.CALLBACK_PATH,
+        path=_connect_cookie_path(),
         httponly=True,
         secure=settings.TALISMAN_FORCE_HTTPS,
         samesite="lax",

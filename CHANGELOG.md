@@ -13,10 +13,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Reconnect**, **Disconnect**), and every request Seizu then makes for that
   user, interactive or scheduled, carries the user's own access token. Seizu
   discovers the gateway's authorization server from its 401, registers itself
-  dynamically or uses a pre-registered `oauth.client_id`, and keeps the user's
-  grant in the token vault, refreshing it as needed. New settings:
-  `MCP_EXTERNAL_CA_FILE` (an extra CA for gateways, added to the system store)
-  and `MCP_EXTERNAL_OAUTH_REDIRECT_URI`. Migration `0018` adds encrypted client
+  dynamically or uses a pre-registered `oauth.client_id` bound to its
+  `oauth.issuer`, and keeps the user's grant in the token vault, refreshing it
+  in one process at a time. New settings: `MCP_EXTERNAL_CA_FILE` (an extra CA
+  for gateways, added to the system store) and the required
+  `MCP_EXTERNAL_OAUTH_REDIRECT_URI`. Migration `0018` adds encrypted client
   registrations. See `docs/root/install/external-mcp.md#per-user-oauth-user_oauth`.
 - **Token vault for delegated external MCP grants.** A new `delegated_tokens`
   table (migration `0017`, applied automatically) stores each user's OAuth grant

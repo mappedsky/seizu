@@ -149,8 +149,11 @@ def oauth_setup(setup, mocker):
         user_authorization={"reauthorize_url": "https://gateway.test/accounts"},
     )
     mocker.patch.object(chat_connections.settings, "MCP_EXTERNAL_PROXIES", [oauth_proxy, header_proxy])
-    mocker.patch.object(chat_connections.settings, "MCP_EXTERNAL_OAUTH_REDIRECT_URI", "")
+    mocker.patch.object(chat_connections.settings, "MCP_EXTERNAL_OAUTH_REDIRECT_URI", REDIRECT)
     return app, oauth_proxy, current
+
+
+REDIRECT = "https://seizu.example/api/v1/chat/connections/oauth/callback"
 
 
 async def test_connect_returns_the_authorization_url_and_binds_the_browser(oauth_setup, mocker):
@@ -163,14 +166,51 @@ async def test_connect_returns_the_authorization_url_and_binds_the_browser(oauth
         ),
     )
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
-        response = await client.post("/api/v1/chat/connections/deps/connect")
+        # The Host header is the caller's to choose, so it never steers the callback.
+        response = await client.post("/api/v1/chat/connections/deps/connect", headers={"Host": "attacker.test"})
     assert response.status_code == 200
     assert response.json() == {"authorization_url": "https://deps.gateway.test/authorize?x"}
     cookie = response.headers["set-cookie"]
     assert cookie.startswith("seizu_mcp_connect=sealed")
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie
     assert "Path=/api/v1/chat/connections/oauth/callback" in cookie
-    begin.assert_awaited_once_with(proxy, current, "http://test/api/v1/chat/connections/oauth/callback")
+    begin.assert_awaited_once_with(proxy, current, REDIRECT)
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "",
+        "/api/v1/chat/connections/oauth/callback",
+        "https://seizu.example/somewhere-else",
+        "https://seizu.example/api/v1/chat/connections/oauth/callback?x=1",
+        "ftp://seizu.example/api/v1/chat/connections/oauth/callback",
+        "https://user:pw@seizu.example/api/v1/chat/connections/oauth/callback",
+    ],
+)
+async def test_connect_refuses_without_a_valid_configured_callback(oauth_setup, mocker, configured):
+    app, _, _ = oauth_setup
+    mocker.patch.object(chat_connections.settings, "MCP_EXTERNAL_OAUTH_REDIRECT_URI", configured)
+    begin = mocker.patch.object(chat_connections.external_mcp_oauth, "begin_connect")
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        response = await client.post("/api/v1/chat/connections/deps/connect")
+    assert response.status_code == 503
+    begin.assert_not_awaited()
+    assert "set-cookie" not in response.headers
+
+
+async def test_a_prefixed_callback_scopes_the_cookie_to_its_own_path(oauth_setup, mocker):
+    app, _, _ = oauth_setup
+    prefixed = "https://corp.example/seizu/api/v1/chat/connections/oauth/callback"
+    mocker.patch.object(chat_connections.settings, "MCP_EXTERNAL_OAUTH_REDIRECT_URI", prefixed)
+    mocker.patch.object(
+        chat_connections.external_mcp_oauth,
+        "begin_connect",
+        return_value=external_mcp_oauth.ConnectStart(authorization_url="https://deps.gateway.test/a", cookie="c"),
+    )
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        response = await client.post("/api/v1/chat/connections/deps/connect")
+    assert "Path=/seizu/api/v1/chat/connections/oauth/callback" in response.headers["set-cookie"]
 
 
 async def test_connect_is_only_for_user_oauth_gateways(oauth_setup):
@@ -204,12 +244,15 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
     invalidate = mocker.patch.object(external_mcp, "invalidate_user_discovery_cache")
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         client.cookies.set("seizu_mcp_connect", "sealed")
-        response = await client.get("/api/v1/chat/connections/oauth/callback?code=c&state=s")
+        response = await client.get(
+            "/api/v1/chat/connections/oauth/callback?code=c&state=s&iss=https%3A%2F%2Fdeps.gateway.test"
+        )
     assert response.status_code == 303
     assert response.headers["location"] == "/app/chat/connections?connected=deps"
     assert 'seizu_mcp_connect=""' in response.headers["set-cookie"]
     assert complete.await_args.args[0] == "sealed"
     assert complete.await_args.kwargs["state"] == "s"
+    assert complete.await_args.kwargs["iss"] == "https://deps.gateway.test"
     invalidate.assert_called_once_with("owner")
 
 
@@ -249,7 +292,6 @@ async def test_list_marks_user_oauth_gateways_connectable_with_their_grant(oauth
             "proxy_name": "deps",
             "resource": proxy.url,
             "key_id": "k1",
-            "version": 1,
             "created_at": "now",
             "updated_at": "now",
         }

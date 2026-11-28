@@ -21,6 +21,8 @@ const connectErrors: Record<string, string> = {
     'That authorization did not match this browser’s connection attempt. Try again.',
   no_refresh_token:
     'The gateway did not grant offline access, so Seizu could not keep your connection.',
+  issuer_mismatch:
+    'The authorization came from a server other than this gateway’s, so it was refused.',
   unavailable: 'The gateway is unavailable. Try again later.',
 };
 

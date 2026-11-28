@@ -7,43 +7,59 @@ A user connects a gateway once from Chat Connections:
 2. It finds or registers Seizu's client, and returns the authorization URL plus
    an encrypted cookie holding the state, the PKCE verifier and the user.
 3. ``complete_connect`` accepts the authorization response only from the
-   browser carrying that cookie, exchanges the code, and stores the grant in the
-   token vault.
+   browser carrying that cookie and only from the expected issuer (RFC 9207),
+   exchanges the code, and stores the grant in the token vault.
 
-From then on ``access_token`` returns that user's current access token,
-refreshing it through the vault's version check when it is about to expire.
-Nothing here imports ``external_mcp``; failures are this module's exceptions,
-which ``external_mcp`` maps to connection statuses.
+From then on ``access_token`` returns that user's current access token. A
+refresh runs under the vault's refresh claim, so at most one process spends a
+grant's refresh token at a time, and writes back conditionally on the revision
+it read.
+
+Metadata and client-registration shapes, discovery URL order and PKCE come from
+the MCP SDK (``mcp.shared.auth``, ``mcp.client.auth``). Its request flow is not
+used: it replays a request after authorizing, which AGT-059 forbids, and has no
+browser binding. Nothing here imports ``external_mcp``; failures are this
+module's exceptions, which ``external_mcp`` maps to connection statuses.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
 import functools
-import hashlib
 import hmac
 import json
+import logging
 import os
-import re
 import secrets
 import ssl
 import time
 import weakref
-from asyncio import Lock
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx2
+from mcp.client.auth import OAuthRegistrationError, PKCEParameters
+from mcp.client.auth.oauth2 import check_registration_usable
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    build_protected_resource_metadata_discovery_urls,
+    extract_field_from_www_auth,
+)
+from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToken, ProtectedResourceMetadata
+from pydantic import BaseModel, ValidationError
 
 from reporting import settings
 from reporting.authnz import CurrentUser
 from reporting.schema.external_mcp import ExternalMCPAuthMode, ExternalMCPProxy
 from reporting.services import encryption, token_vault
 from reporting.services.token_vault import ClientRegistration, DelegatedGrant, StoredGrant
+
+logger = logging.getLogger(__name__)
 
 CONNECT_COOKIE_NAME = "seizu_mcp_connect"
 CONNECT_COOKIE_MAX_AGE_SECONDS = 10 * 60
@@ -53,8 +69,13 @@ _CONNECT_AAD = b"seizu-mcp-connect-v1"
 _REFRESH_MARGIN_SECONDS = 60
 _PROBE_PROTOCOL_VERSION = "2025-11-25"
 _HTTP_TIMEOUT_SECONDS = 20.0
-_MAX_METADATA_BYTES = 256 * 1024
-_RESOURCE_METADATA_RE = re.compile(r"(?:^|[,\s])resource_metadata\s*=\s*(?:\"([^\"]+)\"|([^,\s]+))", re.I)
+# Bounds the whole refresh, so a claim (lease below) always outlives its holder's
+# work; the gap absorbs clock skew between processes.
+_REFRESH_DEADLINE_SECONDS = 45
+_REFRESH_LEASE_SECONDS = 60
+_REFRESH_WAIT_SECONDS = _REFRESH_LEASE_SECONDS + 10
+_REFRESH_POLL_SECONDS = 0.25
+_MAX_RESPONSE_BYTES = 256 * 1024
 
 
 class OAuthConnectError(RuntimeError):
@@ -81,6 +102,9 @@ class ServerMetadata:
     token_endpoint: str
     registration_endpoint: str | None = None
     revocation_endpoint: str | None = None
+    token_endpoint_auth_methods: tuple[str, ...] | None = None
+    # RFC 9207: the server promises an ``iss`` on every authorization response.
+    issues_authorization_response_iss: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,25 +149,51 @@ async def _http_client(proxy: ExternalMCPProxy) -> AsyncIterator[httpx2.AsyncCli
         yield client
 
 
-def _json_object(response: httpx2.Response, what: str) -> dict[str, Any]:
-    if len(response.content) > _MAX_METADATA_BYTES:
+async def _read_json(response: httpx2.Response, what: str) -> Any:
+    """Read a response body as JSON, refusing one over the size limit before buffering it."""
+    declared = response.headers.get("Content-Length", "")
+    if declared.isdigit() and int(declared) > _MAX_RESPONSE_BYTES:
         raise GatewayOAuthUnavailable(f"{what} is too large")
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > _MAX_RESPONSE_BYTES:
+            raise GatewayOAuthUnavailable(f"{what} is too large")
     try:
-        data = response.json()
+        return json.loads(body)
     except ValueError as exc:
         raise GatewayOAuthUnavailable(f"{what} is not JSON") from exc
+
+
+async def _request_json(client: httpx2.AsyncClient, method: str, url: str, what: str, **kwargs: Any) -> tuple[int, Any]:
+    """Send a request and return its status and JSON body.
+
+    A success's body must be JSON. A 400 or 401 body is read for its OAuth error
+    and is None when it is not JSON. Any other status's body is never read.
+    """
+    headers = {"Accept": "application/json", **kwargs.pop("headers", {})}
+    try:
+        async with client.stream(method, url, headers=headers, **kwargs) as response:
+            status = response.status_code
+            if status in (200, 201):
+                return status, await _read_json(response, what)
+            if status in (400, 401):
+                try:
+                    return status, await _read_json(response, what)
+                except GatewayOAuthUnavailable:
+                    return status, None
+            return status, None
+    except httpx2.HTTPError as exc:
+        raise GatewayOAuthUnavailable(f"{what} could not be reached") from exc
+
+
+def _parse[ModelT: BaseModel](model: type[ModelT], data: Any, what: str) -> ModelT:
     if not isinstance(data, dict):
         raise GatewayOAuthUnavailable(f"{what} is not a JSON object")
-    return data
-
-
-def _http_url(value: Any, what: str) -> str:
-    if not isinstance(value, str):
-        raise GatewayOAuthUnavailable(f"{what} is missing")
-    parts = urlsplit(value)
-    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
-        raise GatewayOAuthUnavailable(f"{what} is not an http(s) URL")
-    return value
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise GatewayOAuthUnavailable(f"{what} is malformed") from exc
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -152,80 +202,89 @@ def _origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, (parts.hostname or "").lower(), port
 
 
+def _optional_url(value: Any) -> str | None:
+    return str(value) if value is not None else None
+
+
 # ── discovery ───────────────────────────────────────────────────────────────
 
 
-def _well_known(url: str, name: str) -> str:
-    """RFC 8414 section 3.1 / RFC 9728 section 3.1: the segment goes before the path."""
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, f"/.well-known/{name}{parts.path.rstrip('/')}", "", ""))
+def _configured_issuer(proxy: ExternalMCPProxy) -> str | None:
+    """The authorization server a pre-registered client belongs to; None for dynamic registration."""
+    if proxy.oauth is None or not proxy.oauth.client_id:
+        return None
+    return proxy.oauth.issuer
 
 
 async def discover(proxy: ExternalMCPProxy) -> ServerMetadata:
     """Find the authorization server for ``proxy`` from an unauthenticated request."""
     async with _http_client(proxy) as client:
         try:
-            probe = await client.post(
+            async with client.stream(
+                "POST",
                 proxy.url,
                 json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
                 headers={
                     "Accept": "application/json, text/event-stream",
                     "MCP-Protocol-Version": _PROBE_PROTOCOL_VERSION,
                 },
-            )
+            ) as probe:
+                # Only the challenge header matters; the body is never read.
+                challenged = extract_field_from_www_auth(probe, "resource_metadata")
         except httpx2.HTTPError as exc:
             raise GatewayOAuthUnavailable("the gateway could not be reached") from exc
-        match = _RESOURCE_METADATA_RE.search(probe.headers.get("WWW-Authenticate", ""))
-        metadata_url = (
-            (match.group(1) or match.group(2)) if match else _well_known(proxy.url, "oauth-protected-resource")
-        )
-        if _origin(_http_url(metadata_url, "the protected-resource metadata URL")) != _origin(proxy.url):
-            raise GatewayOAuthUnavailable("the protected-resource metadata is on another origin")
-        try:
-            resource_response = await client.get(metadata_url, headers={"Accept": "application/json"})
-        except httpx2.HTTPError as exc:
-            raise GatewayOAuthUnavailable("the protected-resource metadata could not be fetched") from exc
-        if resource_response.status_code != 200:
+        resource_data: dict[str, Any] | None = None
+        for url in build_protected_resource_metadata_discovery_urls(challenged, proxy.url):
+            if _origin(url) != _origin(proxy.url):
+                raise GatewayOAuthUnavailable("the protected-resource metadata is on another origin")
+            status, data = await _request_json(client, "GET", url, "the protected-resource metadata")
+            if status == 200 and isinstance(data, dict):
+                resource_data = data
+                break
+        if resource_data is None:
             raise GatewayOAuthUnavailable("the gateway publishes no protected-resource metadata")
-        resource_metadata = _json_object(resource_response, "the protected-resource metadata")
-        resource = _http_url(resource_metadata.get("resource"), "the protected resource")
+        _parse(ProtectedResourceMetadata, resource_data, "the protected-resource metadata")
+        # Identifiers are compared as the server wrote them (RFC 8414 section
+        # 3.3), never as a URL parser renders them.
+        resource = str(resource_data["resource"])
         if _origin(resource) != _origin(proxy.url):
             raise GatewayOAuthUnavailable("the protected resource is not the configured gateway")
-        servers = resource_metadata.get("authorization_servers")
-        if not isinstance(servers, list) or not servers:
-            raise GatewayOAuthUnavailable("the gateway names no authorization server")
-        issuer = _http_url(servers[0], "the authorization server")
+        advertised = [str(server) for server in resource_data["authorization_servers"]]
+        expected = _configured_issuer(proxy)
+        if expected is None:
+            issuer = advertised[0]
+        elif expected in advertised:
+            issuer = expected
+        else:
+            # A pre-registered client's credentials go only to its own server.
+            raise OAuthConnectError(
+                "issuer_mismatch", f"the gateway for {proxy.name!r} does not name the configured oauth.issuer"
+            )
         return await _authorization_server(client, issuer, resource)
 
 
 async def _authorization_server(client: httpx2.AsyncClient, issuer: str, resource: str) -> ServerMetadata:
-    candidates = [
-        _well_known(issuer, "oauth-authorization-server"),
-        issuer.rstrip("/") + "/.well-known/openid-configuration",
-    ]
-    for url in candidates:
-        try:
-            response = await client.get(url, headers={"Accept": "application/json"})
-        except httpx2.HTTPError:
+    for url in build_oauth_authorization_server_metadata_discovery_urls(issuer, resource):
+        status, data = await _request_json(client, "GET", url, "the authorization-server metadata")
+        if status != 200 or not isinstance(data, dict):
             continue
-        if response.status_code != 200:
-            continue
-        data = _json_object(response, "the authorization-server metadata")
         # RFC 8414 section 3.3: metadata naming another issuer must not be used.
         if data.get("issuer") != issuer:
             raise GatewayOAuthUnavailable("the authorization-server metadata names a different issuer")
-        methods = data.get("code_challenge_methods_supported")
-        if isinstance(methods, list) and "S256" not in methods:
+        metadata = _parse(OAuthMetadata, data, "the authorization-server metadata")
+        # MCP authorization: without advertised S256 support the client must not proceed.
+        if "S256" not in (metadata.code_challenge_methods_supported or []):
             raise GatewayOAuthUnavailable("the authorization server does not support PKCE S256")
-        registration = data.get("registration_endpoint")
-        revocation = data.get("revocation_endpoint")
+        methods = metadata.token_endpoint_auth_methods_supported
         return ServerMetadata(
             resource=resource,
             issuer=issuer,
-            authorization_endpoint=_http_url(data.get("authorization_endpoint"), "the authorization endpoint"),
-            token_endpoint=_http_url(data.get("token_endpoint"), "the token endpoint"),
-            registration_endpoint=_http_url(registration, "the registration endpoint") if registration else None,
-            revocation_endpoint=_http_url(revocation, "the revocation endpoint") if revocation else None,
+            authorization_endpoint=str(data["authorization_endpoint"]),
+            token_endpoint=str(data["token_endpoint"]),
+            registration_endpoint=_optional_url(data.get("registration_endpoint")),
+            revocation_endpoint=_optional_url(data.get("revocation_endpoint")),
+            token_endpoint_auth_methods=tuple(methods) if methods is not None else None,
+            issues_authorization_response_iss=bool(metadata.authorization_response_iss_parameter_supported),
         )
     raise GatewayOAuthUnavailable("the authorization server publishes no metadata")
 
@@ -252,6 +311,18 @@ def _configured_client(proxy: ExternalMCPProxy, redirect_uri: str) -> ClientRegi
     )
 
 
+def _registration_auth_method(server: ServerMetadata) -> str:
+    """Prefer a confidential client the server says it can authenticate; a public one otherwise."""
+    supported = server.token_endpoint_auth_methods
+    if supported is None or "client_secret_basic" in supported:
+        return "client_secret_basic"
+    if "client_secret_post" in supported:
+        return "client_secret_post"
+    if "none" in supported:
+        return "none"
+    raise OAuthConnectError("registration_unsupported", "the gateway supports no client authentication Seizu has")
+
+
 async def _client_for_connect(
     client: httpx2.AsyncClient, proxy: ExternalMCPProxy, server: ServerMetadata, redirect_uri: str
 ) -> ClientRegistration:
@@ -276,30 +347,30 @@ async def _client_for_connect(
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "token_endpoint_auth_method": "client_secret_basic",
+        "token_endpoint_auth_method": _registration_auth_method(server),
     }
     if proxy.oauth and proxy.oauth.scope:
         body["scope"] = proxy.oauth.scope
+    status, data = await _request_json(
+        client, "POST", server.registration_endpoint, "the client registration", json=body
+    )
+    if status not in (200, 201):
+        raise OAuthConnectError("registration_refused", f"the gateway refused client registration ({status})")
+    if isinstance(data, dict):
+        # Credentials are bound to the server Seizu registered with, not to one
+        # the response claims.
+        data.pop("issuer", None)
+    info = _parse(OAuthClientInformationFull, data, "the client registration")
     try:
-        response = await client.post(server.registration_endpoint, json=body, headers={"Accept": "application/json"})
-    except httpx2.HTTPError as exc:
-        raise GatewayOAuthUnavailable("client registration could not be reached") from exc
-    if response.status_code not in (200, 201):
-        raise OAuthConnectError(
-            "registration_refused", f"the gateway refused client registration ({response.status_code})"
-        )
-    data = _json_object(response, "the client registration")
-    client_id = data.get("client_id")
-    if not isinstance(client_id, str) or not client_id:
-        raise GatewayOAuthUnavailable("the client registration has no client_id")
-    secret = data.get("client_secret")
+        check_registration_usable(info)
+    except OAuthRegistrationError as exc:
+        raise OAuthConnectError("registration_unsupported", str(exc)) from exc
     registration = ClientRegistration(
-        client_id=client_id,
+        client_id=info.client_id,
         redirect_uri=redirect_uri,
-        client_secret=secret if isinstance(secret, str) and secret else None,
-        token_endpoint_auth_method=str(data.get("token_endpoint_auth_method") or "client_secret_basic")
-        if secret
-        else "none",
+        client_secret=info.client_secret or None,
+        token_endpoint_auth_method=info.token_endpoint_auth_method
+        or ("client_secret_basic" if info.client_secret else "none"),
     )
     await token_vault.save_client(server.issuer, registration)
     return registration
@@ -308,7 +379,7 @@ async def _client_for_connect(
 async def _client_for_grant(proxy: ExternalMCPProxy, grant: DelegatedGrant) -> ClientRegistration:
     configured = _configured_client(proxy, redirect_uri="")
     if configured is not None:
-        if configured.client_id != grant.client_id:
+        if configured.client_id != grant.client_id or grant.issuer != _configured_issuer(proxy):
             raise GrantUnavailable("the grant was issued to a client that is no longer configured")
         return configured
     if not grant.issuer:
@@ -325,14 +396,17 @@ async def _client_for_grant(proxy: ExternalMCPProxy, grant: DelegatedGrant) -> C
 # ── token endpoint ──────────────────────────────────────────────────────────
 
 
-def _authenticate_client(registration: ClientRegistration, form: dict[str, str], headers: dict[str, str]) -> None:
+def _authenticate_client(
+    proxy: ExternalMCPProxy, registration: ClientRegistration, form: dict[str, str], headers: dict[str, str]
+) -> None:
     """Add the client's credentials to a token or revocation request, as it was registered."""
     method = registration.token_endpoint_auth_method
     if method == "client_secret_basic" and registration.client_secret:
-        # Sent unencoded, though RFC 6749 section 2.3.1 asks for form-encoding:
-        # servers that decode leave a value without "%" unchanged, and servers
-        # that do not (Pomerium among them) reject an encoded "+" or "/".
-        pair = f"{registration.client_id}:{registration.client_secret}"
+        client_id, secret = registration.client_id, registration.client_secret
+        if proxy.oauth is None or proxy.oauth.client_secret_basic_encoding == "form_urlencoded":
+            # RFC 6749 section 2.3.1: each value is form-encoded before Basic.
+            client_id, secret = quote(client_id, safe=""), quote(secret, safe="")
+        pair = f"{client_id}:{secret}"
         headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode("ascii")
         return
     form["client_id"] = registration.client_id
@@ -341,39 +415,35 @@ def _authenticate_client(registration: ClientRegistration, form: dict[str, str],
 
 
 async def _token_request(
-    client: httpx2.AsyncClient, token_endpoint: str, registration: ClientRegistration, fields: dict[str, str]
-) -> dict[str, Any]:
-    headers = {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
+    client: httpx2.AsyncClient,
+    proxy: ExternalMCPProxy,
+    token_endpoint: str,
+    registration: ClientRegistration,
+    fields: dict[str, str],
+) -> OAuthToken:
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
     form = dict(fields)
-    _authenticate_client(registration, form, headers)
-    try:
-        response = await client.post(token_endpoint, content=urlencode(form), headers=headers)
-    except httpx2.HTTPError as exc:
-        raise GatewayOAuthUnavailable("the token endpoint could not be reached") from exc
-    if response.status_code in (400, 401):
-        try:
-            error = response.json().get("error")
-        except (ValueError, AttributeError):
-            error = None
+    _authenticate_client(proxy, registration, form, headers)
+    status, data = await _request_json(
+        client, "POST", token_endpoint, "the token response", content=urlencode(form), headers=headers
+    )
+    if status in (400, 401):
+        error = data.get("error") if isinstance(data, dict) else None
         if error in {"invalid_grant", "invalid_client", "unauthorized_client"}:
             raise GrantUnavailable(f"the authorization server refused the grant ({error})")
-        raise GatewayOAuthUnavailable(f"the token endpoint refused the request ({response.status_code})")
-    if response.status_code != 200:
-        raise GatewayOAuthUnavailable(f"the token endpoint failed ({response.status_code})")
-    data = _json_object(response, "the token response")
-    if not isinstance(data.get("access_token"), str) or not data["access_token"]:
+        raise GatewayOAuthUnavailable(f"the token endpoint refused the request ({status})")
+    if status != 200:
+        raise GatewayOAuthUnavailable(f"the token endpoint failed ({status})")
+    tokens = _parse(OAuthToken, data, "the token response")
+    if not tokens.access_token:
         raise GatewayOAuthUnavailable("the token response has no access token")
-    if str(data.get("token_type", "")).lower() != "bearer":
-        raise GatewayOAuthUnavailable("the token response is not a bearer token")
-    return data
+    return tokens
 
 
-def _expires_at(tokens: dict[str, Any]) -> int | None:
-    try:
-        lifetime = int(tokens["expires_in"])
-    except (KeyError, TypeError, ValueError):
+def _expires_at(tokens: OAuthToken) -> int | None:
+    if tokens.expires_in is None:
         return None
-    return int(time.time()) + max(0, lifetime)
+    return int(time.time()) + max(0, tokens.expires_in)
 
 
 # ── connecting ──────────────────────────────────────────────────────────────
@@ -388,19 +458,24 @@ def _b64url_decode(value: str) -> bytes:
 
 
 async def begin_connect(proxy: ExternalMCPProxy, user: CurrentUser, redirect_uri: str) -> ConnectStart:
-    """Return where to send the browser, and the cookie that must come back with it."""
+    """Return where to send the browser, and the cookie that must come back with it.
+
+    ``redirect_uri`` must be the configured, trusted callback address, never one
+    derived from the request: it is registered with the gateway and receives the
+    authorization code.
+    """
     if proxy.auth_mode != ExternalMCPAuthMode.USER_OAUTH or not proxy.enabled:
         raise OAuthConnectError("not_connectable", f"proxy {proxy.name!r} is not a user_oauth gateway")
     server = await discover(proxy)
     async with _http_client(proxy) as client:
         registration = await _client_for_connect(client, proxy, server, redirect_uri)
-    verifier = secrets.token_urlsafe(48)
+    pkce = PKCEParameters.generate()
     state = secrets.token_urlsafe(32)
     params = {
         "response_type": "code",
         "client_id": registration.client_id,
         "redirect_uri": redirect_uri,
-        "code_challenge": _b64url(hashlib.sha256(verifier.encode()).digest()),
+        "code_challenge": pkce.code_challenge,
         "code_challenge_method": "S256",
         "state": state,
         "resource": server.resource,
@@ -410,12 +485,13 @@ async def begin_connect(proxy: ExternalMCPProxy, user: CurrentUser, redirect_uri
     separator = "&" if urlsplit(server.authorization_endpoint).query else "?"
     payload = {
         "state": state,
-        "verifier": verifier,
+        "verifier": pkce.code_verifier,
         "user_id": user.user.user_id,
         "proxy": proxy.name,
         "proxy_url": proxy.url,
         "resource": server.resource,
         "issuer": server.issuer,
+        "iss_required": server.issues_authorization_response_iss,
         "token_endpoint": server.token_endpoint,
         "revocation_endpoint": server.revocation_endpoint,
         "client_id": registration.client_id,
@@ -443,13 +519,23 @@ async def _open_connect_cookie(cookie: str | None) -> dict[str, Any]:
     return payload
 
 
+def _check_response_issuer(payload: dict[str, Any], iss: str | None) -> None:
+    """RFC 9207: the response must come from the server the request went to."""
+    if iss is not None:
+        if iss != payload.get("issuer"):
+            raise OAuthConnectError("issuer_mismatch", "the authorization response came from another issuer")
+    elif payload.get("iss_required"):
+        raise OAuthConnectError("issuer_mismatch", "the authorization response does not name its issuer")
+
+
 async def complete_connect(
-    cookie: str | None, *, state: str, code: str, proxies: list[ExternalMCPProxy]
+    cookie: str | None, *, state: str, code: str, iss: str | None, proxies: list[ExternalMCPProxy]
 ) -> ConnectResult:
     """Exchange the authorization code for the user who started this browser's connection."""
     payload = await _open_connect_cookie(cookie)
     if not state or not hmac.compare_digest(str(payload.get("state", "")), state):
         raise OAuthConnectError("state_mismatch", "the authorization response does not match this connection")
+    _check_response_issuer(payload, iss)
     proxy = next(
         (
             p
@@ -467,6 +553,8 @@ async def complete_connect(
     client_id = str(payload["client_id"])
     redirect_uri = str(payload["redirect_uri"])
     registration = _configured_client(proxy, redirect_uri)
+    if registration is not None and _configured_issuer(proxy) != issuer:
+        raise OAuthConnectError("issuer_mismatch", "the configured client belongs to another issuer")
     if registration is None:
         registration = await token_vault.load_client(issuer, client_id)
     if registration is None or registration.client_id != client_id:
@@ -475,6 +563,7 @@ async def complete_connect(
         try:
             tokens = await _token_request(
                 client,
+                proxy,
                 str(payload["token_endpoint"]),
                 registration,
                 {
@@ -487,16 +576,15 @@ async def complete_connect(
             )
         except GrantUnavailable as exc:
             raise OAuthConnectError("code_rejected", "the gateway rejected the authorization") from exc
-    refresh_token = tokens.get("refresh_token")
-    if not isinstance(refresh_token, str) or not refresh_token:
+    if not tokens.refresh_token:
         raise OAuthConnectError("no_refresh_token", "the gateway did not grant offline access")
     grant = DelegatedGrant(
-        refresh_token=refresh_token,
+        refresh_token=tokens.refresh_token,
         token_endpoint=str(payload["token_endpoint"]),
         client_id=client_id,
-        access_token=tokens["access_token"],
+        access_token=tokens.access_token,
         access_token_expires_at=_expires_at(tokens),
-        scope=tokens.get("scope") if isinstance(tokens.get("scope"), str) else None,
+        scope=tokens.scope,
         issuer=issuer,
         revocation_endpoint=payload.get("revocation_endpoint"),
         resource=str(payload["resource"]),
@@ -508,7 +596,9 @@ async def complete_connect(
 
 # ── using a grant ───────────────────────────────────────────────────────────
 
-_refresh_locks: weakref.WeakValueDictionary[tuple[str, str], Lock] = weakref.WeakValueDictionary()
+# Serializes this process's own callers before they contend for the vault's
+# cross-process refresh claim.
+_refresh_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _fresh(grant: DelegatedGrant) -> bool:
@@ -534,44 +624,73 @@ async def access_token(proxy: ExternalMCPProxy, user: CurrentUser) -> str:
     key = (user.user.user_id, proxy.name)
     lock = _refresh_locks.get(key)
     if lock is None:
-        lock = _refresh_locks[key] = Lock()
+        lock = _refresh_locks[key] = asyncio.Lock()
     async with lock:
         stored = await _load(proxy, user)
         if _fresh(stored.grant):
             return str(stored.grant.access_token)
-        return await _refresh(proxy, user, stored)
+        return await _refresh_under_claim(proxy, user)
+
+
+async def _refresh_under_claim(proxy: ExternalMCPProxy, user: CurrentUser) -> str:
+    """Refresh while holding the grant's claim, or wait for whoever holds it to finish."""
+    user_id = user.user.user_id
+    deadline = time.monotonic() + _REFRESH_WAIT_SECONDS
+    while True:
+        claim = await token_vault.claim_refresh(user_id, proxy.name, proxy.url, lease_seconds=_REFRESH_LEASE_SECONDS)
+        if claim is not None:
+            try:
+                # Whoever held the claim before may have refreshed already.
+                stored = await _load(proxy, user)
+                if _fresh(stored.grant):
+                    return str(stored.grant.access_token)
+                try:
+                    async with asyncio.timeout(_REFRESH_DEADLINE_SECONDS):
+                        return await _refresh(proxy, user, stored)
+                except TimeoutError as exc:
+                    raise GatewayOAuthUnavailable("refreshing the grant timed out") from exc
+            finally:
+                await token_vault.release_refresh(user_id, proxy.name, proxy.url, claim)
+        stored = await _load(proxy, user)
+        if _fresh(stored.grant):
+            return str(stored.grant.access_token)
+        if time.monotonic() >= deadline:
+            raise GatewayOAuthUnavailable("another process is still refreshing this grant")
+        await asyncio.sleep(_REFRESH_POLL_SECONDS)
 
 
 async def _refresh(proxy: ExternalMCPProxy, user: CurrentUser, stored: StoredGrant) -> str:
+    """Spend the stored refresh token once. Callers hold the grant's refresh claim."""
     registration = await _client_for_grant(proxy, stored.grant)
     fields = {"grant_type": "refresh_token", "refresh_token": stored.grant.refresh_token}
     if stored.grant.resource:
         fields["resource"] = stored.grant.resource
     async with _http_client(proxy) as client:
         try:
-            tokens = await _token_request(client, stored.grant.token_endpoint, registration, fields)
+            tokens = await _token_request(client, proxy, stored.grant.token_endpoint, registration, fields)
         except GrantUnavailable:
-            # Another worker may have spent this refresh token first; its grant
-            # is then the live one, and this refusal says nothing about it.
+            # A writer outside the claim (a reconnect) may have replaced the
+            # grant; its grant is then the live one, and this refusal says
+            # nothing about it.
             reloaded = await _load(proxy, user)
-            if reloaded.version != stored.version and _fresh(reloaded.grant):
+            if reloaded.revision != stored.revision and _fresh(reloaded.grant):
                 return str(reloaded.grant.access_token)
             raise
     rotated = dataclasses.replace(
         stored.grant,
-        refresh_token=tokens.get("refresh_token") or stored.grant.refresh_token,
-        access_token=tokens["access_token"],
+        refresh_token=tokens.refresh_token or stored.grant.refresh_token,
+        access_token=tokens.access_token,
         access_token_expires_at=_expires_at(tokens),
-        scope=tokens["scope"] if isinstance(tokens.get("scope"), str) else stored.grant.scope,
+        scope=tokens.scope if tokens.scope is not None else stored.grant.scope,
     )
-    version = await token_vault.replace(
-        user.user.user_id, proxy.name, proxy.url, rotated, expected_version=stored.version
+    revision = await token_vault.replace(
+        user.user.user_id, proxy.name, proxy.url, rotated, expected_revision=stored.revision
     )
-    if version is None:
+    if revision is None:
         reloaded = await _load(proxy, user)
         if _fresh(reloaded.grant):
             return str(reloaded.grant.access_token)
-    return str(tokens["access_token"])
+    return tokens.access_token
 
 
 async def forget_access_token(proxy: ExternalMCPProxy, user: CurrentUser, token: str) -> None:
@@ -587,7 +706,7 @@ async def forget_access_token(proxy: ExternalMCPProxy, user: CurrentUser, token:
         proxy.name,
         proxy.url,
         dataclasses.replace(stored.grant, access_token=None, access_token_expires_at=None),
-        expected_version=stored.version,
+        expected_revision=stored.revision,
     )
 
 
@@ -602,10 +721,19 @@ async def disconnect(proxy: ExternalMCPProxy, user: CurrentUser) -> bool:
             registration = await _client_for_grant(proxy, stored.grant)
             form = {"token": stored.grant.refresh_token, "token_type_hint": "refresh_token"}
             headers = {"Content-Type": "application/x-www-form-urlencoded"}
-            _authenticate_client(registration, form, headers)
+            _authenticate_client(proxy, registration, form, headers)
             async with _http_client(proxy) as client:
-                await client.post(stored.grant.revocation_endpoint, content=urlencode(form), headers=headers)
-        except (GrantUnavailable, OAuthConnectError, httpx2.HTTPError):
+                async with client.stream(
+                    "POST", stored.grant.revocation_endpoint, content=urlencode(form), headers=headers
+                ) as response:
+                    status = response.status_code
+            if status != 200:
+                logger.warning(
+                    "Gateway for proxy %s refused to revoke a grant (%s); deleting Seizu's copy only",
+                    proxy.name,
+                    status,
+                )
+        except (GrantUnavailable, OAuthConnectError, httpx2.HTTPError) as exc:
             # Revocation is a courtesy to the gateway; the grant is deleted regardless.
-            pass
+            logger.warning("Could not revoke a grant for proxy %s: %s", proxy.name, type(exc).__name__)
     return await token_vault.delete(user.user.user_id, proxy.name, proxy.url) > 0

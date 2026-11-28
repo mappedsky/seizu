@@ -248,6 +248,7 @@ user's grant to the gateway, in its token vault.
 ```text
 MCP_EXTERNAL_ENABLED=true
 MCP_EXTERNAL_PROXIES=[{"name":"deps","url":"https://deps.gateway.example/mcp","transport":"streamable_http","auth_mode":"user_oauth"}]
+MCP_EXTERNAL_OAUTH_REDIRECT_URI=https://seizu.example/api/v1/chat/connections/oauth/callback
 DELEGATED_TOKEN_ENCRYPTION_KEYS=2026-11:<base64 32-byte key>
 SESSION_TOKEN_ENCRYPTION_KEY=<base64 32-byte key>
 ```
@@ -264,14 +265,20 @@ only supplies the origin that URL elicitation recovery links must use.
 2. It finds or registers its client (below).
 3. It sends the browser to the authorization endpoint with PKCE (S256) and the
    gateway as `resource`.
-4. The gateway redirects back to
-   `/api/v1/chat/connections/oauth/callback`. Seizu exchanges the code and
-   stores the grant.
+4. The gateway redirects back to `MCP_EXTERNAL_OAUTH_REDIRECT_URI`. Seizu
+   exchanges the code and stores the grant.
 
 The callback is accepted only in the browser that started the connection. A
 short-lived, encrypted `seizu_mcp_connect` cookie, scoped to the callback path,
 carries the state, the PKCE verifier and the user. An authorization response
-opened in any other browser is refused.
+opened in any other browser is refused, and so is one whose `iss` names another
+issuer, or lacks one when the server advertises
+`authorization_response_iss_parameter_supported` (RFC 9207).
+
+`MCP_EXTERNAL_OAUTH_REDIRECT_URI` is required. It must be the absolute,
+browser-facing URL of `/api/v1/chat/connections/oauth/callback`, with any path
+prefix your proxy adds. Seizu never derives it from a request. Without it,
+**Connect** fails and the error log names the setting.
 
 **Client registration.** Without an `oauth` block, Seizu registers itself
 dynamically (RFC 7591) as a confidential client, once per authorization server
@@ -280,28 +287,42 @@ by every user. For a client registered out of band:
 
 ```json
 {"name":"corp","url":"https://gateway.example/mcp","transport":"streamable_http","auth_mode":"user_oauth",
- "oauth":{"client_id":"seizu","client_secret_env":"CORP_OAUTH_CLIENT_SECRET","scope":"mcp offline_access"}}
+ "oauth":{"client_id":"seizu","issuer":"https://gateway.example","client_secret_env":"CORP_OAUTH_CLIENT_SECRET",
+          "scope":"mcp offline_access"}}
 ```
 
-Omit `client_secret_env` for a public client, which relies on PKCE alone.
+`issuer` is required with `client_id`: the exact issuer identifier the client was
+registered with. Seizu connects only if the gateway's protected-resource
+metadata names that issuer, so the client's secret never goes to another
+authorization server. Omit `client_secret_env` for a public client, which
+relies on PKCE alone.
 `scope` is sent with the authorization request and with dynamic registration;
 an identity-provider-issued token usually needs `offline_access` here.
+
+Basic client authentication form-encodes the client ID and secret first, as
+RFC 6749 §2.3.1 requires. For a server that compares them without decoding,
+set `"client_secret_basic_encoding": "unencoded"` in the `oauth` block; it
+applies with or without a `client_id`.
 
 **What the gateway must support:**
 - protected-resource metadata on the proxy's origin, naming its authorization
   server;
 - authorization-server metadata whose `issuer` matches exactly;
-- the authorization-code grant with PKCE S256;
+- the authorization-code grant with PKCE S256, advertised in
+  `code_challenge_methods_supported`;
 - refresh tokens. A connection that is granted no refresh token is refused,
   because it would stop working as soon as the access token expires;
 - dynamic client registration, or a pre-registered client.
 
-A revocation endpoint is optional; Seizu calls it on **Disconnect**.
+A revocation endpoint is optional. Seizu calls it on **Disconnect**, then
+deletes its copy of the grant whatever the answer, and logs a refusal.
 
 **Using the grant.** An access token within a minute of its expiry is refreshed
-first. Rotated refresh tokens are written back only if the stored grant has not
-changed since it was read, so two workers refreshing at once keep the newer
-grant. A 401 from the gateway drops the stored access token and reports
+first. Only one process refreshes a given grant at a time, across the web
+service and the Temporal workers; the others wait, up to about a minute, and
+use the refreshed token. The rotated grant is written back only if the stored
+one has not changed since it was read, so a reconnect is never overwritten. A
+401 from the gateway drops the stored access token and reports
 **authorization required**; the user connects again, and the call is not
 retried. A missing, revoked or unreadable grant fails the same way and never
 falls back to another credential.
@@ -313,11 +334,19 @@ falls back to another credential.
 | `DELEGATED_TOKEN_ENCRYPTION_KEYS` | Vault keys, separate from the session key. Required by the web service and the Temporal worker. |
 | `SESSION_TOKEN_ENCRYPTION_KEY` | Encrypts the connect cookie, as it does the session cookie. |
 | `MCP_EXTERNAL_CA_FILE` | Extra CA trusted for proxies and their OAuth endpoints, on top of the system store. |
-| `MCP_EXTERNAL_OAUTH_REDIRECT_URI` | The callback's browser-facing URL, when it cannot be derived from the connect request (a proxy that rewrites `Host`, or a pre-registered client allowing one URI). |
+| `MCP_EXTERNAL_OAUTH_REDIRECT_URI` | Required. The callback's absolute browser-facing URL, registered with each gateway. |
 
 **Pomerium.** Each Pomerium MCP route is its own authorization server, so a user
 connects each route separately. Pomerium also needs
-`runtime_flags: {mcp_dynamic_client_registration: true}` for Seizu to register.
+`runtime_flags: {mcp_dynamic_client_registration: true}` for Seizu to register,
+and each proxy needs `"oauth": {"client_secret_basic_encoding": "unencoded"}`:
+Pomerium compares Basic credentials without decoding them, and refuses a
+form-encoded secret containing `+` or `/`.
+
+Pomerium v0.34.2 advertises a revocation endpoint but answers it with 405, so
+**Disconnect** removes only Seizu's copy of the grant. Pomerium's own refresh
+token stays valid until it expires (365 days); revoke the user's session in
+Pomerium to end it sooner.
 
 Every route a user connects in one Pomerium sign-in holds a copy of the identity
 provider's refresh token, which Pomerium uses to re-create the session on

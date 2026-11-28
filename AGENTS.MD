@@ -311,9 +311,13 @@ browser-only `GET .../oauth/callback`), and every request then carries that
 user's own access token, in interactive and detached runs alike
 ([`AGT-059`](docs/root/dev/decisions/chat-agent.md), which supersedes AGT-048).
 The callback accepts only the browser carrying the `seizu_mcp_connect` cookie set
-by the connect request. A refresh writes back only at the version it read, a 401
-drops the stored access token and reports `authorization_required` without
-replay, and no failure ever falls back to another credential
+by the connect request, only at the configured `MCP_EXTERNAL_OAUTH_REDIRECT_URI`
+(never derived from `Host`), and only with the expected RFC 9207 `iss`. A
+pre-registered client names its `oauth.issuer`, and its secret goes nowhere
+else. One process at a time refreshes a grant (the vault's refresh claim) and
+writes back only at the revision it read; a 401 drops the stored access token
+and reports `authorization_required` without replay, and no failure ever falls
+back to another credential
 ([`AGT-060`](docs/root/dev/decisions/chat-agent.md)). Dynamic client
 registrations are stored encrypted beside the grants
 ([`STO-016`](docs/root/dev/decisions/report-store.md)). Validation across

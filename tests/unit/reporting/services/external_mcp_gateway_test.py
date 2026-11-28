@@ -357,11 +357,24 @@ def test_user_oauth_takes_no_service_credential_or_identity_header(updates):
 
 def test_oauth_client_settings_need_user_oauth_and_a_client_id_for_a_secret():
     with pytest.raises(ValueError, match="requires auth_mode user_oauth"):
-        proxy(oauth={"client_id": "c"})
+        proxy(oauth={"client_id": "c", "issuer": "https://deps.gateway.test"})
     with pytest.raises(ValueError, match="pre-registered client_id"):
         oauth_proxy(oauth={"client_secret_env": "DEPS_SECRET"})
+    with pytest.raises(ValueError, match="needs the issuer"):
+        oauth_proxy(oauth={"client_id": "c"})
+    with pytest.raises(ValueError, match="only meaningful with a pre-registered client_id"):
+        oauth_proxy(oauth={"issuer": "https://deps.gateway.test"})
+    with pytest.raises(ValueError):
+        oauth_proxy(oauth={"client_id": "c", "issuer": "https://deps.gateway.test?x=1"})
     configured = oauth_proxy(
-        oauth={"client_id": "c", "client_secret_env": "DEPS_SECRET", "scope": "mcp offline_access"}
+        oauth={
+            "client_id": "c",
+            "issuer": "https://deps.gateway.test",
+            "client_secret_env": "DEPS_SECRET",
+            "scope": "mcp offline_access",
+        }
     )
     assert configured.per_user and configured.oauth.client_id == "c"
+    assert configured.oauth.client_secret_basic_encoding == "form_urlencoded"
+    assert oauth_proxy(oauth={"client_secret_basic_encoding": "unencoded"}).oauth.client_id is None
     assert oauth_proxy(user_authorization={"reauthorize_url": "https://deps.gateway.test/accounts"}).per_user

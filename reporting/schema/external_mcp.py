@@ -77,16 +77,23 @@ class ExternalMCPOAuthClient(BaseModel):
 
     Without ``client_id`` Seizu registers itself dynamically (RFC 7591) and
     keeps the registration encrypted (STO-016). With it, the client was
-    registered out of band; ``client_secret_env`` names its secret, and omitting
-    it makes Seizu a public client that relies on PKCE alone.
+    registered out of band at ``issuer``, which is then required: discovery
+    must name that exact issuer before the client's credentials are used.
+    ``client_secret_env`` names its secret, and omitting it makes Seizu a
+    public client that relies on PKCE alone.
+
+    ``client_secret_basic_encoding`` is a compatibility switch for servers that
+    do not decode Basic credentials (Pomerium); the default follows RFC 6749.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     client_id: str | None = Field(default=None, min_length=1)
+    issuer: str | None = None
     client_secret_env: str | None = None
     scope: str | None = None
     token_endpoint_auth_method: Literal["client_secret_basic", "client_secret_post"] = "client_secret_basic"
+    client_secret_basic_encoding: Literal["form_urlencoded", "unencoded"] = "form_urlencoded"
 
     @field_validator("client_secret_env")
     @classmethod
@@ -95,10 +102,24 @@ class ExternalMCPOAuthClient(BaseModel):
             raise ValueError("must be an uppercase environment-variable name")
         return value
 
+    @field_validator("issuer")
+    @classmethod
+    def valid_issuer(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _endpoint(value)
+        if urlparse(value).query:
+            raise ValueError("an issuer has no query")
+        return value
+
     @model_validator(mode="after")
-    def secret_needs_client(self) -> "ExternalMCPOAuthClient":
+    def client_settings_agree(self) -> "ExternalMCPOAuthClient":
         if self.client_secret_env and not self.client_id:
             raise ValueError("client_secret_env is only meaningful with a pre-registered client_id")
+        if self.client_id and not self.issuer:
+            raise ValueError("a pre-registered client_id needs the issuer it was registered with")
+        if self.issuer and not self.client_id:
+            raise ValueError("issuer is only meaningful with a pre-registered client_id")
         return self
 
 
