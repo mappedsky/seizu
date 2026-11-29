@@ -207,8 +207,8 @@ def cmd_register(args: argparse.Namespace, ctx: ssl.SSLContext) -> None:
     registration = result.json()
     _save(CLIENT_FILE, {**registration, "registered_via": args.route})
     print(f"registered client {registration['client_id']} via route {args.route}")
-    has_secret = "yes" if registration.get("client_secret") else "no"
-    print(f"  auth method: {registration.get('token_endpoint_auth_method')}  secret: {has_secret}")
+    client_type = "confidential" if "client_secret" in registration else "public"
+    print(f"  auth method: {registration.get('token_endpoint_auth_method')}  client type: {client_type}")
 
 
 def _wait_for_code(state: str) -> str:
