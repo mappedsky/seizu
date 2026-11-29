@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "whoami": {
+      "type": "streamable-http",
+      "url": "https://mcp.whoami.test/mcp"
+    },
+    "deps": {
+      "type": "streamable-http",
+      "url": "https://mcp.deps.test/mcp"
+    },
+    "github": {
+      "type": "streamable-http",
+      "url": "https://mcp.github.test/mcp"
+    }
+  }
+}

@@ -2878,6 +2878,17 @@ no-replay contract in AGT-059. The legacy override accommodates peers that rejec
 requests made before initialization without treating their errors as consent to
 downgrade automatically.
 
+On a modern connection a call first lists tools, stopping at the page that names
+the tool, and only then sends `tools/call`. The 2026-07-28 revision requires a
+`tools/call` to repeat any argument whose schema carries `x-mcp-header` as an
+`Mcp-Param-*` header, and the SDK learns those annotations only from a listing
+made on the same session. Each operation opens a fresh session, so without the
+listing a conforming server refuses every such call: GitHub's MCP server
+answered `-32020 header mismatch: missing Mcp-Param-owner header` to every
+repository tool. Priming the session from the discovery cache instead would
+save that round trip, but the SDK exposes no public way to do it, and a stale
+listing would send the wrong headers. Legacy sessions are unaffected.
+
 ## AGT-050 — MCP forms decide existing action confirmations
 
 **Applies to:** `mcp_server._handle_call_tool`, `mcp_runtime._ensure_tool_confirmation`

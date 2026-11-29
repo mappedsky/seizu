@@ -33,10 +33,21 @@ async def observe(
     elicitations: list[ExternalMCPElicitation] | None = None,
 ) -> None:
     """Record bounded status and recovery data; storage failure never repeats an operation."""
+    await record(proxy, user.user.user_id, status, elicitations=elicitations)
+
+
+async def record(
+    proxy: ExternalMCPProxy,
+    user_id: str,
+    status: ConnectionStatus,
+    *,
+    elicitations: list[ExternalMCPElicitation] | None = None,
+) -> None:
+    """``observe`` for a caller that knows only the owner's id, such as the OAuth callback."""
     if not proxy.per_user:
         return
     observation = {
-        "user_id": user.user.user_id,
+        "user_id": user_id,
         "proxy_name": proxy.name,
         "fingerprint": fingerprint(proxy),
         "status": status,

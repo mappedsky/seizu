@@ -1,0 +1,45 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "description": "Read-only lookups through the dev MCP gateways (whoami, deps.dev, GitHub) behind the local Pomerium gateway, for testing delegated OAuth. A dev fixture: each skill is offered only to a user whose gateway resolves.",
+  "extensions": {
+    "com.mappedsky.seizu": {
+      "skills": {
+        "check-gateway-identity": {
+          "title": "Check Gateway Identity",
+          "triggers": [
+            "who does the gateway say I am",
+            "which identity does the whoami gateway see",
+            "check my gateway connection",
+            "whose grant authorized this call",
+            "test delegated oauth"
+          ],
+          "aliases": []
+        },
+        "package-metadata-lookup": {
+          "title": "Package Metadata Lookup",
+          "triggers": [
+            "latest version of a package",
+            "package metadata from deps.dev",
+            "what are this package's dependencies",
+            "security advisories for a package version",
+            "which packages does this repository publish"
+          ],
+          "aliases": []
+        },
+        "github-repository-lookup": {
+          "title": "GitHub Repository Lookup",
+          "triggers": [
+            "latest release of a GitHub repository",
+            "list releases or tags",
+            "recent commits on a branch",
+            "read a file from a GitHub repository",
+            "search GitHub code, commits or repositories"
+          ],
+          "aliases": []
+        }
+      }
+    }
+  },
+  "name": "external-mcp-checks",
+  "version": "1.0.0"
+}

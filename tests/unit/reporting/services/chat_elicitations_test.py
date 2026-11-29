@@ -216,7 +216,7 @@ async def test_exact_continuation_preserves_upstream_result(database, mocker):
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call})()
+        yield type("Session", (), {"call_tool": call, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     kind, output = await service.resume(ids[0], owner, "123")
@@ -317,8 +317,17 @@ async def test_modern_wire_parks_then_resumes_with_protocol_responses(database, 
         body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"] == {"form": {}, "url": {}}
         for body in calls
     )
-    listing = next(body for body in requests if body["method"] == "tools/list")
-    assert listing["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"] == {"url": {}}
+    # A call session lists before it calls, under the call's capabilities; a
+    # listing on its own (discovery) must not advertise form elicitation.
+    standalone = [
+        body
+        for index, body in enumerate(requests)
+        if body["method"] == "tools/list"
+        and (index + 1 == len(requests) or requests[index + 1]["method"] != "tools/call")
+    ]
+    assert standalone
+    for listing in standalone:
+        assert listing["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"] == {"url": {}}
 
 
 async def test_later_delegation_consumes_only_the_matching_call(database):
@@ -347,7 +356,7 @@ async def test_resumed_delegation_rate_limit_never_becomes_a_fresh_call(database
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call})()
+        yield type("Session", (), {"call_tool": call, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     mocker.patch("reporting.settings.MCP_EXTERNAL_RATE_LIMIT_RETRIES", 2)
@@ -381,7 +390,7 @@ async def test_resume_confirmation_remains_linked_to_continuation(database, mock
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call})()
+        yield type("Session", (), {"call_tool": call, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     kind, text = await service.resume(ids[0], owner, "123")
@@ -543,7 +552,7 @@ async def test_form_echo_preserves_the_complete_result(database, mocker):
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call})()
+        yield type("Session", (), {"call_tool": call, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     kind, output = await service.resume(ids[0], owner, "123")

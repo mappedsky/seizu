@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import httpx2
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
 from mcp.types import (
     ElicitRequest,
     ElicitRequestFormParams,
@@ -515,11 +516,45 @@ async def _session(proxy: ExternalMCPProxy, current_user: CurrentUser) -> AsyncI
             )
             raise error_type(challenge) from exc
         if isinstance(exc, Exception):
+            # Type and JSON-RPC code only: the message can echo tool arguments.
+            logger.warning(
+                "External MCP proxy %s request failed: %s (code %s)",
+                proxy.name,
+                type(exc).__name__,
+                _mcp_error_code(exc),
+            )
             await external_mcp_connections.observe(proxy, current_user, "unavailable")
             raise ExternalMCPError(f"External MCP proxy '{proxy.name}' request failed") from None
         raise
     else:
         await external_mcp_connections.observe(proxy, current_user, "connected")
+
+
+def _mcp_error_code(exc: BaseException) -> int | None:
+    """The JSON-RPC error code of the first ``MCPError`` in ``exc``, looking inside exception groups."""
+    if isinstance(exc, MCPError):
+        return exc.code
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            if (code := _mcp_error_code(inner)) is not None:
+                return code
+    return None
+
+
+async def _list_until(session: ClientSession, remote_name: str) -> None:
+    """List tools until ``remote_name`` appears, so the session knows that tool's ``x-mcp-header`` map.
+
+    On a 2026-07-28 connection a ``tools/call`` must mirror annotated arguments
+    into ``Mcp-Param-*`` headers, and the SDK reads the annotations only from a
+    listing made on the same session. Every call opens a fresh session, so
+    without this a server that declares such a parameter refuses every call.
+    """
+    cursor: str | None = None
+    while True:
+        result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor else None)
+        cursor = result.next_cursor
+        if not cursor or any(tool.name == remote_name for tool in result.tools):
+            return
 
 
 def _gateway_blocked(exc: BaseException) -> ExternalMCPGatewayBlocked | None:
@@ -926,6 +961,8 @@ async def _call_tool_once(
                 # synthetic tool is stale and the user can retry discovery.
                 await session.list_tools()
                 return ExternalToolResult(json.dumps({"authenticated": True, "proxy": proxy.name}))
+            if session.discover_result is not None:
+                await _list_until(session, remote_name)
             result = await session.call_tool(remote_name, arguments, allow_input_required=True, **continuation)
             modern = session.discover_result is not None if isinstance(result, InputRequiredResult) else False
     except ExternalMCPAuthenticationRequired:

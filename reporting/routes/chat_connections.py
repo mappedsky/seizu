@@ -168,6 +168,10 @@ async def oauth_callback(
             query = {"connect_error": "unavailable"}
         else:
             external_mcp.invalidate_user_discovery_cache(result.user_id)
+            # A new grant supersedes whatever was observed without one; the next
+            # call through the gateway records what actually happens.
+            proxy = next(p for p in settings.MCP_EXTERNAL_PROXIES if p.name == result.proxy_name)
+            await external_mcp_connections.record(proxy, result.user_id, "connected")
             query = {"connected": result.proxy_name}
     redirect = RedirectResponse(f"{_CONNECTIONS_PAGE}?{urlencode(query)}", status_code=303)
     redirect.headers["Cache-Control"] = "no-store"

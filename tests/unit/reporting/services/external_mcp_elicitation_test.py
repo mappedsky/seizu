@@ -189,6 +189,7 @@ async def test_protocol_recovery_is_persisted_without_acceptance_or_tool_replay(
         yield (None, None)
 
     session = mocker.AsyncMock()
+    session.list_tools.return_value.next_cursor = None  # one page, listed before a modern call
     session.__aenter__.return_value = session
 
     def factory(*args, **kwargs):

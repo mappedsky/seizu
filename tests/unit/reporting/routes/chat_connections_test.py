@@ -242,6 +242,7 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
         return_value=external_mcp_oauth.ConnectResult(proxy_name="deps", user_id="owner"),
     )
     invalidate = mocker.patch.object(external_mcp, "invalidate_user_discovery_cache")
+    record = mocker.patch.object(external_mcp_connections, "record")
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         client.cookies.set("seizu_mcp_connect", "sealed")
         response = await client.get(
@@ -254,6 +255,7 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
     assert complete.await_args.kwargs["state"] == "s"
     assert complete.await_args.kwargs["iss"] == "https://deps.gateway.test"
     invalidate.assert_called_once_with("owner")
+    record.assert_awaited_once_with(proxy, "owner", "connected")
 
 
 @pytest.mark.parametrize(
@@ -268,10 +270,12 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
 async def test_callback_failures_return_a_display_safe_reason(oauth_setup, mocker, query, raised, expected):
     app, _, _ = oauth_setup
     mocker.patch.object(chat_connections.external_mcp_oauth, "complete_connect", side_effect=raised)
+    record = mocker.patch.object(external_mcp_connections, "record")
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         response = await client.get(f"/api/v1/chat/connections/oauth/callback?{query}")
     assert response.status_code == 303
     assert response.headers["location"] == f"/app/chat/connections?{expected}"
+    record.assert_not_awaited()
 
 
 async def test_disconnect_deletes_the_grant_and_records_the_status(oauth_setup, mocker):

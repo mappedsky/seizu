@@ -187,6 +187,7 @@ async def test_detached_owners_get_fresh_transports_and_separate_authority(mocke
 
     def session_factory(*args, **kwargs):
         session = mocker.AsyncMock()
+        session.discover_result = None  # a legacy session: calls are not preceded by a listing
         session.__aenter__.return_value = session
         target = headers_seen[-1]["X-Target-User-ID"]
         session.list_tools.return_value = ListToolsResult(
@@ -213,6 +214,7 @@ async def test_detached_owners_get_fresh_transports_and_separate_authority(mocke
 
 async def test_storage_failure_never_replays_a_successful_tool(mocker):
     session = mocker.AsyncMock()
+    session.discover_result = None  # a legacy session: calls are not preceded by a listing
     session.__aenter__.return_value = session
     session.call_tool.return_value = SimpleNamespace(content=[], structured_content=None, is_error=False)
     mocker.patch.object(external_mcp, "ClientSession", return_value=session)
@@ -327,6 +329,7 @@ async def test_user_oauth_detached_owners_each_send_their_own_token(mocker):
 
     def session_factory(*args, **kwargs):
         session = mocker.AsyncMock()
+        session.discover_result = None  # a legacy session: calls are not preceded by a listing
         session.__aenter__.return_value = session
         session.list_tools.return_value = ListToolsResult(tools=[Tool(name="read", input_schema={"type": "object"})])
         return session

@@ -68,6 +68,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The Obot OAuth proxy profile (`external-mcp-oauth`) and `make
   external_mcp_login`.** Seizu's `user_oauth` connect flow replaces both.
 
+### Fixed
+
+- **External MCP tools that mirror arguments into headers.** On the 2026-07-28
+  protocol, a call now lists the server's tools first, so arguments the tool
+  marks with `x-mcp-header` are sent as `Mcp-Param-*` headers. GitHub's MCP
+  server refused every repository tool without them. A failed external call now
+  logs its error type and JSON-RPC code.
+
 ## [5.7.1] - 2026-11-19
 
 A patch release fixing Content Security Policy violations in the built web app.
