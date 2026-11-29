@@ -3441,8 +3441,20 @@ so at the point the user can still fix it.
   its whole refresh is bounded by a deadline shorter than the lease.
 - The write is conditional on the revision read, which also covers writers
   outside the claim, such as a reconnect.
+- A refused write is authoritative: the refreshed token is returned only once
+  it is stored. Otherwise the current grant decides. No grant means the user
+  disconnected, and the call fails. A different refresh token means a
+  reconnect, whose grant is used, and refreshed if it must be. The same refresh
+  token means only the access token was cleared (a 401), so the rotation is
+  written again.
 - An `invalid_grant` counts as revoked only if the reload shows a different,
   fresh grant.
+
+Returning the refreshed token after a refused write handed a caller a token
+from a grant that was no longer stored: one the user had just replaced by
+reconnecting. Discarding it in every case is wrong too. When only the access
+token was cleared, the grant is unchanged, its old refresh token is already
+spent at a rotating gateway, and dropping the new one strands the grant.
 
 Conditional writes alone were not enough. Against Pomerium v0.34.2, two
 refreshes of one token sent at once both succeeded, and the version check kept
@@ -3506,5 +3518,6 @@ configure the provider rather than Seizu working around it.
 - send a pre-registered client's secret to an issuer it was not configured with;
 - spend a refresh token without holding the grant's refresh claim;
 - overwrite a grant unconditionally after a refresh;
+- return a refreshed access token whose write was refused;
 - treat a user-token 401 as a service-credential failure, or retry the call
   after one.

@@ -542,6 +542,82 @@ async def test_a_refresh_refused_after_a_reconnect_uses_the_new_grant(gateway, p
     assert await external_mcp_oauth._refresh(proxy, _user(), stale) == reconnected.grant.access_token
 
 
+def _during_next_refresh(mocker, change):
+    """Run ``change`` once, after the next refresh exchange and before its result is written."""
+    real = external_mcp_oauth._token_request
+    pending = [change]
+
+    async def token_request(client, proxy, endpoint, registration, fields):
+        tokens = await real(client, proxy, endpoint, registration, fields)
+        if fields["grant_type"] == "refresh_token" and pending:
+            await pending.pop()()
+        return tokens
+
+    mocker.patch.object(external_mcp_oauth, "_token_request", token_request)
+
+
+async def test_a_disconnect_during_a_refresh_fails_closed(gateway, proxy, mocker):
+    await _connect(proxy)
+    await _expire(proxy)
+
+    async def disconnect():
+        await token_vault.delete("alice", "deps", proxy.url)
+
+    _during_next_refresh(mocker, disconnect)
+    with pytest.raises(GrantUnavailable):
+        await external_mcp_oauth.access_token(proxy, _user())
+    assert await token_vault.load("alice", "deps", proxy.url) is None
+
+
+async def test_a_reconnect_with_an_expired_token_during_a_refresh_refreshes_the_new_grant(gateway, proxy, mocker):
+    await _connect(proxy)
+    await _expire(proxy)
+
+    async def reconnect_expired():
+        await token_vault.delete("alice", "deps", proxy.url)
+        await _connect(proxy)  # issues at-2 / rt-2
+        await _expire(proxy)
+
+    _during_next_refresh(mocker, reconnect_expired)
+    # The first refresh (rt-0 -> at-1) is discarded; the reconnected grant is refreshed instead.
+    assert await external_mcp_oauth.access_token(proxy, _user()) == "at-3"
+    stored = await token_vault.load("alice", "deps", proxy.url)
+    assert stored.grant.access_token == "at-3" and stored.grant.refresh_token == "rt-3"
+
+
+async def test_a_cleared_access_token_during_a_refresh_keeps_the_rotation(gateway, proxy, mocker):
+    await _connect(proxy)
+    await _expire(proxy)
+
+    async def gateway_refuses_the_old_token():
+        await external_mcp_oauth.forget_access_token(proxy, _user(), "at-0")
+
+    _during_next_refresh(mocker, gateway_refuses_the_old_token)
+    assert await external_mcp_oauth.access_token(proxy, _user()) == "at-1"
+    stored = await token_vault.load("alice", "deps", proxy.url)
+    # rt-0 is spent at the gateway, so losing rt-1 would strand the grant.
+    assert stored.grant.refresh_token == "rt-1" and stored.grant.access_token == "at-1"
+    assert gateway.rotations == 1
+
+
+async def test_a_refresh_gives_up_when_the_grant_keeps_changing(gateway, proxy, mocker):
+    await _connect(proxy)
+    await _expire(proxy)
+    real = external_mcp_oauth._token_request
+
+    async def token_request(client, proxy_, endpoint, registration, fields):
+        tokens = await real(client, proxy_, endpoint, registration, fields)
+        if fields["grant_type"] == "refresh_token":
+            await token_vault.delete("alice", "deps", proxy.url)
+            await _connect(proxy)
+            await _expire(proxy)
+        return tokens
+
+    mocker.patch.object(external_mcp_oauth, "_token_request", token_request)
+    with pytest.raises(GatewayOAuthUnavailable, match="kept changing"):
+        await external_mcp_oauth.access_token(proxy, _user())
+
+
 async def test_a_revoked_grant_is_unavailable_and_kept(gateway, proxy):
     await _connect(proxy)
     await _expire(proxy)
