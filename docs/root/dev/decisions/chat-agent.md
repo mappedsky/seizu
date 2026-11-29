@@ -3444,7 +3444,9 @@ so at the point the user can still fix it.
 - A refused write is authoritative: the refreshed token is returned only once
   it is stored. Otherwise the current grant decides. No grant means the user
   disconnected, and the call fails. A different refresh token means a
-  reconnect, whose grant is used, and refreshed if it must be. The same refresh
+  reconnect, whose grant is used; if it must be refreshed, that happens back
+  in the claim loop under a claim of its own, because a disconnect deleted
+  the row the old claim was on. The same refresh
   token means only the access token was cleared (a 401), so the rotation is
   written again.
 - An `invalid_grant` counts as revoked only if the reload shows a different,

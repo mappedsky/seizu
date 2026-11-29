@@ -585,6 +585,26 @@ async def test_a_reconnect_with_an_expired_token_during_a_refresh_refreshes_the_
     assert stored.grant.access_token == "at-3" and stored.grant.refresh_token == "rt-3"
 
 
+async def test_a_reconnected_grant_is_refreshed_only_under_its_own_claim(gateway, proxy, mocker):
+    await _connect(proxy)
+    await _expire(proxy)
+
+    async def reconnect_and_another_process_claims_it():
+        await token_vault.delete("alice", "deps", proxy.url)
+        await _connect(proxy)  # rt-2, on a new row with no claim
+        await _expire(proxy)
+        assert await token_vault.claim_refresh("alice", "deps", proxy.url, lease_seconds=60)
+
+    _during_next_refresh(mocker, reconnect_and_another_process_claims_it)
+    mocker.patch.object(external_mcp_oauth, "_REFRESH_POLL_SECONDS", 0.01)
+    mocker.patch.object(external_mcp_oauth, "_REFRESH_WAIT_SECONDS", 0.1)
+    with pytest.raises(GatewayOAuthUnavailable, match="still refreshing"):
+        await external_mcp_oauth.access_token(proxy, _user())
+    # Only the original rt-0 was spent; the new grant's rt-2 is left to its claimant.
+    assert gateway.rotations == 1
+    assert "rt-2" in gateway.refresh_tokens
+
+
 async def test_a_cleared_access_token_during_a_refresh_keeps_the_rotation(gateway, proxy, mocker):
     await _connect(proxy)
     await _expire(proxy)
@@ -614,6 +634,7 @@ async def test_a_refresh_gives_up_when_the_grant_keeps_changing(gateway, proxy, 
         return tokens
 
     mocker.patch.object(external_mcp_oauth, "_token_request", token_request)
+    mocker.patch.object(external_mcp_oauth, "_REFRESH_WAIT_SECONDS", 0.2)
     with pytest.raises(GatewayOAuthUnavailable, match="kept changing"):
         await external_mcp_oauth.access_token(proxy, _user())
 

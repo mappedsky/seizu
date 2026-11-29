@@ -75,8 +75,8 @@ _REFRESH_DEADLINE_SECONDS = 45
 _REFRESH_LEASE_SECONDS = 60
 _REFRESH_WAIT_SECONDS = _REFRESH_LEASE_SECONDS + 10
 _REFRESH_POLL_SECONDS = 0.25
-# How many times one refresh may find the grant changed under it (by a reconnect
-# or a cleared access token) before giving up rather than chasing it.
+# How many times one refresh may rewrite its rotation after a cleared access
+# token moved the revision, before giving up rather than chasing it.
 _REFRESH_ATTEMPTS = 3
 _MAX_RESPONSE_BYTES = 256 * 1024
 
@@ -652,6 +652,12 @@ async def _refresh_under_claim(proxy: ExternalMCPProxy, user: CurrentUser) -> st
                         return await _refresh(proxy, user, stored)
                 except TimeoutError as exc:
                     raise GatewayOAuthUnavailable("refreshing the grant timed out") from exc
+            except _GrantReplaced:
+                # This claim was on the grant that was replaced; the replacement
+                # is refreshed only under a claim of its own, taken next pass.
+                if time.monotonic() >= deadline:
+                    raise GatewayOAuthUnavailable("the grant kept changing while it was being refreshed") from None
+                continue
             finally:
                 await token_vault.release_refresh(user_id, proxy.name, proxy.url, claim)
         stored = await _load(proxy, user)
@@ -662,6 +668,10 @@ async def _refresh_under_claim(proxy: ExternalMCPProxy, user: CurrentUser) -> st
         await asyncio.sleep(_REFRESH_POLL_SECONDS)
 
 
+class _GrantReplaced(Exception):
+    """A reconnect replaced the grant mid-refresh, and the replacement's access token is not fresh."""
+
+
 async def _refresh(proxy: ExternalMCPProxy, user: CurrentUser, stored: StoredGrant) -> str:
     """Refresh the stored grant and return an access token from the grant the vault holds afterwards.
 
@@ -670,46 +680,45 @@ async def _refresh(proxy: ExternalMCPProxy, user: CurrentUser, stored: StoredGra
     clearing the access token. A refused write is therefore authoritative.
     The token just obtained is returned only once it is stored; otherwise the
     current grant decides: none means disconnected and fails closed, a
-    different refresh token means a reconnect whose grant is used (refreshed
-    if it must be), and the same refresh token means only the access token
-    was cleared, so the rotation is written again rather than lost.
+    different refresh token means a reconnect, and the same refresh token
+    means only the access token was cleared, so the rotation is written again
+    rather than lost. A reconnected grant is never refreshed here: a
+    disconnect deletes the row this claim was on, so ``_GrantReplaced`` sends
+    the caller back to claim the new one.
     """
+    try:
+        tokens = await _spend_refresh_token(proxy, stored)
+    except GrantUnavailable:
+        # The refusal concerns the grant this refresh read. A reconnect may
+        # have replaced it, and then its grant is the live one.
+        current = await _load(proxy, user)
+        if current.revision == stored.revision:
+            raise
+        return _replacement_token(current)
     for _ in range(_REFRESH_ATTEMPTS):
-        try:
-            tokens = await _spend_refresh_token(proxy, stored)
-        except GrantUnavailable:
-            # The refusal concerns the grant this refresh read. A reconnect may
-            # have replaced it, and then its grant is the live one.
-            current = await _load(proxy, user)
-            if current.revision == stored.revision:
-                raise
-            if _fresh(current.grant):
-                return str(current.grant.access_token)
-            stored = current
-            continue
-        for _ in range(_REFRESH_ATTEMPTS):
-            rotated = dataclasses.replace(
-                stored.grant,
-                refresh_token=tokens.refresh_token or stored.grant.refresh_token,
-                access_token=tokens.access_token,
-                access_token_expires_at=_expires_at(tokens),
-                scope=tokens.scope if tokens.scope is not None else stored.grant.scope,
-            )
-            revision = await token_vault.replace(
-                user.user.user_id, proxy.name, proxy.url, rotated, expected_revision=stored.revision
-            )
-            if revision is not None:
-                return tokens.access_token
-            current = await _load(proxy, user)
-            if not _same_refresh_token(current.grant, stored.grant):
-                break
-            stored = current
-        else:
-            break
-        if _fresh(current.grant):
-            return str(current.grant.access_token)
+        rotated = dataclasses.replace(
+            stored.grant,
+            refresh_token=tokens.refresh_token or stored.grant.refresh_token,
+            access_token=tokens.access_token,
+            access_token_expires_at=_expires_at(tokens),
+            scope=tokens.scope if tokens.scope is not None else stored.grant.scope,
+        )
+        revision = await token_vault.replace(
+            user.user.user_id, proxy.name, proxy.url, rotated, expected_revision=stored.revision
+        )
+        if revision is not None:
+            return tokens.access_token
+        current = await _load(proxy, user)
+        if not _same_refresh_token(current.grant, stored.grant):
+            return _replacement_token(current)
         stored = current
     raise GatewayOAuthUnavailable("the grant kept changing while it was being refreshed")
+
+
+def _replacement_token(current: StoredGrant) -> str:
+    if _fresh(current.grant):
+        return str(current.grant.access_token)
+    raise _GrantReplaced
 
 
 def _same_refresh_token(a: DelegatedGrant, b: DelegatedGrant) -> bool:
