@@ -22,6 +22,7 @@ from reporting.schema.report_config import User
 from reporting.services import external_mcp_oauth, report_store, token_vault
 from reporting.services.external_mcp_oauth import GatewayOAuthUnavailable, GrantUnavailable, OAuthConnectError
 from reporting.services.report_store.sql import SQLModelReportStore
+from tests.unit.reporting.services.kms_fake import FakeKMS, client_error
 
 GATEWAY = "https://deps.gateway.test"
 OTHER_AS = "https://other-as.test"
@@ -702,3 +703,49 @@ def test_an_unreadable_ca_file_names_the_setting(mocker, tmp_path):
     mocker.patch("reporting.settings.MCP_EXTERNAL_CA_FILE", str(tmp_path / "missing.pem"))
     with pytest.raises(RuntimeError, match="MCP_EXTERNAL_CA_FILE"):
         external_mcp_oauth.ssl_verification()
+
+
+# ── the vault on KMS ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def kms_vault(mocker):
+    kms = FakeKMS("key-1")
+    mocker.patch("reporting.settings.DELEGATED_TOKEN_KMS_KEY_ID", "key-1")
+    mocker.patch("reporting.services.encryption.kms_client", return_value=kms)
+    return kms
+
+
+async def test_grants_work_end_to_end_on_kms(gateway, proxy, kms_vault):
+    await _connect(proxy)
+    await _expire(proxy)
+    assert await external_mcp_oauth.access_token(proxy, _user()) == "at-1"
+    assert (await token_vault.load("alice", "deps", proxy.url)).key_id == "kms"
+
+
+async def test_repeated_gateway_calls_make_no_kms_call(gateway, proxy, kms_vault):
+    await _connect(proxy)
+    before = len(kms_vault.calls)
+    for _ in range(5):
+        assert await external_mcp_oauth.access_token(proxy, _user()) == "at-0"
+    assert len(kms_vault.calls) == before
+
+
+async def test_a_kms_outage_is_transient_and_leaves_the_grant(gateway, proxy, kms_vault):
+    await _connect(proxy)
+    token_vault.clear_cache()  # as a process that has not opened the grant sees it
+    kms_vault.fail_with = client_error("ThrottlingException", "Decrypt")
+    with pytest.raises(GatewayOAuthUnavailable):
+        await external_mcp_oauth.access_token(proxy, _user())
+    # Forgetting a token is best effort and must not raise on an outage either.
+    await external_mcp_oauth.forget_access_token(proxy, _user(), "at-0")
+    kms_vault.fail_with = None
+    assert await external_mcp_oauth.access_token(proxy, _user()) == "at-0"
+
+
+async def test_disconnect_during_a_kms_outage_still_deletes_seizus_copy(gateway, proxy, kms_vault):
+    await _connect(proxy)
+    kms_vault.fail_with = client_error("ThrottlingException", "Decrypt")
+    assert await external_mcp_oauth.disconnect(proxy, _user()) is True
+    kms_vault.fail_with = None
+    assert await token_vault.load("alice", "deps", proxy.url) is None

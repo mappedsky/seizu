@@ -1,5 +1,6 @@
 import { ReactNode, useState, useEffect, useContext } from 'react';
 import {
+  AuthRequestError,
   beginLogin,
   refreshSession,
   type RefreshResponse,
@@ -53,6 +54,28 @@ const REFRESH_LEAD_TIME_SECONDS = 30;
 const REFRESH_LEAD_TIME_FLOOR_MS = 5_000;
 const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 300;
 const LOGGED_OUT_PATH = '/logged-out';
+const UNAVAILABLE_RETRY_BASE_MS = 2_000;
+const UNAVAILABLE_RETRY_MAX_MS = 60_000;
+
+function isUnavailable(error: unknown): error is AuthRequestError {
+  return error instanceof AuthRequestError && error.status === 503;
+}
+
+// Delay before retrying after the nth consecutive 503: the client's own
+// backoff, exponential from 2s to 60s with +/-20% jitter so clients that
+// failed together do not all retry together, and never sooner than the
+// server's Retry-After, however long that is.
+export function unavailableRetryDelayMs(
+  attempt: number,
+  retryAfterSeconds: number | null,
+): number {
+  const backoff = Math.min(
+    UNAVAILABLE_RETRY_MAX_MS,
+    UNAVAILABLE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1),
+  );
+  const jittered = Math.round(backoff * (0.8 + Math.random() * 0.4));
+  return Math.max(jittered, (retryAfterSeconds ?? 0) * 1000);
+}
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -78,11 +101,27 @@ function AuthProvider({ children }: AuthProviderProps) {
 
     let cancelled = false;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let unavailableAttempts = 0;
+
+    // A 503 from /auth/refresh or /auth/login means the server could not
+    // reach a service it needs (the identity provider, the key service). The
+    // session cookie is kept, so retry rather than starting a login, and keep
+    // any access token already held meanwhile.
+    function retryLater(error: AuthRequestError): void {
+      unavailableAttempts += 1;
+      refreshTimer = setTimeout(
+        () => {
+          void tick();
+        },
+        unavailableRetryDelayMs(unavailableAttempts, error.retryAfterSeconds),
+      );
+    }
 
     async function tick(): Promise<void> {
       try {
         const { access_token, expires_in } = await refreshOnce();
         if (cancelled) return;
+        unavailableAttempts = 0;
         setSession({ accessToken: access_token });
         const ttl = expires_in ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
         const delay = Math.max(
@@ -92,8 +131,12 @@ function AuthProvider({ children }: AuthProviderProps) {
         refreshTimer = setTimeout(() => {
           void tick();
         }, delay);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
+        if (isUnavailable(error)) {
+          retryLater(error);
+          return;
+        }
         const returnTo =
           window.location.pathname +
           window.location.search +
@@ -101,10 +144,13 @@ function AuthProvider({ children }: AuthProviderProps) {
         try {
           const { authorize_url } = await beginLogin(returnTo);
           window.location.assign(authorize_url);
-        } catch {
-          // IDP unreachable — leave the user on the loading state. There's
-          // no useful programmatic recovery from this; ops needs to fix the
-          // IDP.
+        } catch (loginError) {
+          if (cancelled) return;
+          if (isUnavailable(loginError)) {
+            retryLater(loginError);
+          }
+          // Anything else (OIDC not configured, network failure) leaves the
+          // user on the loading state; there is no programmatic recovery.
         }
       }
     }

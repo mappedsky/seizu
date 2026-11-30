@@ -181,6 +181,10 @@ class ReportStore(ABC):
         """Return this user's grant metadata (proxy, resource, key ID, timestamps), never ciphertext."""
 
     @abstractmethod
+    async def list_delegated_tokens_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        """Return ``user_id``/``proxy_name``/``resource`` of every grant whose key ID is not ``key_id``."""
+
+    @abstractmethod
     async def put_delegated_token(self, record: dict[str, Any], *, expected_revision: str | None) -> bool:
         """Write a delegated grant row carrying ``record["revision"]``; return whether it was written.
 
@@ -219,8 +223,19 @@ class ReportStore(ABC):
         """Return the newest registration for this issuer and redirect URI, or None."""
 
     @abstractmethod
+    async def list_oauth_clients_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        """Return ``issuer``/``client_id`` of every registration whose key ID is not ``key_id``."""
+
+    @abstractmethod
     async def put_oauth_client(self, record: dict[str, Any]) -> None:
         """Insert or replace a client registration row."""
+
+    @abstractmethod
+    async def replace_oauth_client(self, record: dict[str, Any], *, expected_ciphertext: str) -> bool:
+        """Replace a registration row's key ID and ciphertext only if its ciphertext is still ``expected_ciphertext``.
+
+        Returns False, writing nothing, when the row is gone or was rewritten.
+        """
 
     @abstractmethod
     def generate_id(self) -> str:

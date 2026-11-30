@@ -623,16 +623,23 @@ async def _load(proxy: ExternalMCPProxy, user: CurrentUser) -> StoredGrant:
 
 
 async def access_token(proxy: ExternalMCPProxy, user: CurrentUser) -> str:
-    """Return the user's access token for ``proxy``, refreshing it first if it is about to expire."""
+    """Return the user's access token for ``proxy``, refreshing it first if it is about to expire.
+
+    The vault's key service being unreachable is ``GatewayOAuthUnavailable``,
+    a transient failure, never ``GrantUnavailable``: the grant is intact.
+    """
     key = (user.user.user_id, proxy.name)
     lock = _refresh_locks.get(key)
     if lock is None:
         lock = _refresh_locks[key] = asyncio.Lock()
     async with lock:
-        stored = await _load(proxy, user)
-        if _fresh(stored.grant):
-            return str(stored.grant.access_token)
-        return await _refresh_under_claim(proxy, user)
+        try:
+            stored = await _load(proxy, user)
+            if _fresh(stored.grant):
+                return str(stored.grant.access_token)
+            return await _refresh_under_claim(proxy, user)
+        except encryption.CipherUnavailable as exc:
+            raise GatewayOAuthUnavailable("the token vault's key service is unavailable") from exc
 
 
 async def _refresh_under_claim(proxy: ExternalMCPProxy, user: CurrentUser) -> str:
@@ -738,24 +745,26 @@ async def forget_access_token(proxy: ExternalMCPProxy, user: CurrentUser, token:
     """Drop an access token the gateway refused, so the next use refreshes instead of retrying it."""
     try:
         stored = await token_vault.load(user.user.user_id, proxy.name, proxy.url)
-    except token_vault.VaultError:
+        if stored is None or stored.grant.access_token != token:
+            return
+        await token_vault.replace(
+            user.user.user_id,
+            proxy.name,
+            proxy.url,
+            dataclasses.replace(stored.grant, access_token=None, access_token_expires_at=None),
+            expected_revision=stored.revision,
+        )
+    except (token_vault.VaultError, encryption.CipherUnavailable):
+        # The next use finds the same token, is refused again, and retries this.
         return
-    if stored is None or stored.grant.access_token != token:
-        return
-    await token_vault.replace(
-        user.user.user_id,
-        proxy.name,
-        proxy.url,
-        dataclasses.replace(stored.grant, access_token=None, access_token_expires_at=None),
-        expected_revision=stored.revision,
-    )
 
 
 async def disconnect(proxy: ExternalMCPProxy, user: CurrentUser) -> bool:
     """Revoke the user's grant at the gateway (best effort) and delete it; return whether one existed."""
     try:
         stored = await token_vault.load(user.user.user_id, proxy.name, proxy.url)
-    except token_vault.VaultError:
+    except (token_vault.VaultError, encryption.CipherUnavailable):
+        # Without the grant there is nothing to revoke; Seizu's copy is still deleted.
         stored = None
     if stored is not None and stored.grant.revocation_endpoint:
         try:
@@ -774,7 +783,7 @@ async def disconnect(proxy: ExternalMCPProxy, user: CurrentUser) -> bool:
                     proxy.name,
                     status,
                 )
-        except (GrantUnavailable, OAuthConnectError, httpx2.HTTPError) as exc:
+        except (GrantUnavailable, OAuthConnectError, encryption.CipherUnavailable, httpx2.HTTPError) as exc:
             # Revocation is a courtesy to the gateway; the grant is deleted regardless.
             logger.warning("Could not revoke a grant for proxy %s: %s", proxy.name, type(exc).__name__)
     return await token_vault.delete(user.user.user_id, proxy.name, proxy.url) > 0

@@ -18,6 +18,7 @@ from reporting import (
 )
 from reporting.services import (
     chat_schedules,
+    encryption,
     sandbox_bedrock_runtime,
     session_reaper_schedule,
     telemetry,
@@ -75,6 +76,9 @@ async def _run_worker() -> None:
     _bootstrap()
     async with chat_worker_resources():
         await scheduled_query_modules.load_modules()
+        # The worker uses the vault only, so its role need not reach the
+        # session purpose.
+        await encryption.check_kms(session=False, delegated_token=True)
         telemetry.configure()
         client = await Client.connect(
             settings.TEMPORAL_ADDRESS,

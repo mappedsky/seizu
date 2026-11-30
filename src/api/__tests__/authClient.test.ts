@@ -2,6 +2,7 @@ import {
   AuthRequestError,
   beginLogin,
   logout,
+  parseRetryAfter,
   refreshSession,
 } from 'src/api/authClient';
 
@@ -85,6 +86,32 @@ describe('refreshSession', () => {
     }
   });
 
+  it('carries Retry-After on a 503 so the caller can retry', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({ 'Retry-After': '5' }),
+      json: () => Promise.resolve({ error: 'Encryption service unavailable' }),
+    });
+    await expect(refreshSession()).rejects.toMatchObject({
+      name: 'AuthRequestError',
+      status: 503,
+      retryAfterSeconds: 5,
+    });
+  });
+
+  it('leaves retryAfterSeconds null without the header', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: () => Promise.resolve({ error: 'unavailable' }),
+    });
+    await expect(refreshSession()).rejects.toMatchObject({
+      status: 503,
+      retryAfterSeconds: null,
+    });
+  });
+
   it('falls back to a generic message when the error body is not JSON', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: false,
@@ -135,5 +162,27 @@ describe('logout', () => {
       name: 'AuthRequestError',
       status: 403,
     });
+  });
+});
+
+describe('parseRetryAfter', () => {
+  it('reads delta-seconds', () => {
+    expect(parseRetryAfter('5')).toBe(5);
+    expect(parseRetryAfter(' 0 ')).toBe(0);
+  });
+
+  it('reads an HTTP date as seconds from now, never negative', () => {
+    const inTenSeconds = new Date(Date.now() + 10_000).toUTCString();
+    const seconds = parseRetryAfter(inTenSeconds);
+    expect(seconds).toBeGreaterThanOrEqual(9);
+    expect(seconds).toBeLessThanOrEqual(11);
+    expect(parseRetryAfter('Thu, 01 Jan 1970 00:00:00 GMT')).toBe(0);
+  });
+
+  it('ignores a missing or malformed value', () => {
+    expect(parseRetryAfter(null)).toBeNull();
+    expect(parseRetryAfter('')).toBeNull();
+    expect(parseRetryAfter('soon')).toBeNull();
+    expect(parseRetryAfter('-5')).toBeNull();
   });
 });

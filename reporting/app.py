@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import secure
 from asgi_correlation_id import CorrelationIdMiddleware
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -42,7 +42,7 @@ from reporting.routes import toolsets as toolsets_routes
 from reporting.routes import users as users_routes
 from reporting.routes import validate as validate_routes
 from reporting.routes import workflows as workflows_routes
-from reporting.services import oauth_client, report_store, telemetry
+from reporting.services import encryption, oauth_client, report_store, telemetry
 from reporting.services.chat_graph import (
     close_chat_checkpoints,
     initialize_chat_checkpoints,
@@ -291,6 +291,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.validate_persistence_settings()
     settings.validate_sandbox_settings()
     await oauth_client.verify_issuer_consistency()
+    # Fails startup on a wrong KMS key, region or policy rather than at the
+    # first login; a no-op for purposes that use local keys.
+    await encryption.check_kms(session=True, delegated_token=True)
     await report_store.initialize()
     # Not inside the chat guard: the per-request HTTP spans need the tracer
     # provider installed whether or not chat is enabled. `configure` gates
@@ -348,6 +351,16 @@ def create_app() -> FastAPI:
             content={
                 "error": str(exc.detail) if exc.detail else str(exc.status_code),
             },
+        )
+
+    @app.exception_handler(encryption.CipherUnavailable)
+    async def cipher_unavailable_handler(request: Request, exc: encryption.CipherUnavailable) -> JSONResponse:
+        # The key service did not answer; the cookie or row is untouched, so
+        # retrying once it recovers succeeds. Never a 401: that clears sessions.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Retry-After": "5"},
+            content={"error": "Encryption service unavailable"},
         )
 
     # API routers

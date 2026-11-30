@@ -330,7 +330,8 @@ associated data, so renaming the key ID cannot select a different key.
 For KMS, encryption context plays the role of associated data, and CloudTrail
 records it in plain text, so it may carry only opaque IDs, never an email. A
 headerless cookie cannot be told apart from a framed one by its first byte, so
-moving cookies to another provider needs a prefix at the cookie layer.
+moving cookies to another provider needs a prefix at the cookie layer. The KMS
+provider is STO-017.
 
 **Don't:**
 - reuse the session key for the vault;
@@ -368,3 +369,106 @@ response sent to an address of their choosing.
 - register per user or per connection;
 - store the client secret in the clear;
 - drop the check that a registration's contents match its row.
+
+## STO-017 — KMS seals each value under its own data key, with a context that names only purpose and deployment
+
+**Applies to:** `reporting/services/encryption.py` (`KMSEnvelopeCipher`,
+`MigratingCipher`, `check_kms`), `SESSION_TOKEN_KMS_KEY_ID`,
+`DELEGATED_TOKEN_KMS_KEY_ID`, `DELEGATED_TOKEN_KMS_CACHE_*`, the opened-value
+cache in `token_vault.py`, `reporting/commands/reseal_vault.py`
+
+Each purpose can use AWS KMS instead of a local key. `encrypt` takes a fresh data
+key from `GenerateDataKey` and seals locally with AES-256-GCM. The wrapped key
+travels in a header (`0x02 || len || wrapped`) that is authenticated with the
+caller's associated data. `decrypt` unwraps the key with `Decrypt`, naming the
+configured key every time. One setting per purpose, and no list of keys.
+
+**Why a data key per value, not one key unwrapped at startup:** a long-lived
+key unwrapped once per process is cheaper, but IAM would be consulted only at
+boot and CloudTrail would see one call per process. Revoking a role's access
+would not take effect until it restarted, and access could not be split per
+purpose afterwards. Call volume is bounded: cookies are opened only by
+`/api/v1/auth/*`, and the vault's repeated reads are cached (below).
+
+**Why not plain KMS `Encrypt`:** the whole associated data, which names users,
+proxies and resources, would have to become encryption context, and CloudTrail
+logs that in clear text (STO-015). Plaintext would also be capped at 4 KB.
+
+**Why the context is purpose and deployment only:** these are what an operator
+needs to match in a policy. They let one key serve the web service (both
+purposes) and the worker (`delegated-token`), and production and staging,
+separately. Row identity stays in the local seal, which already binds a
+ciphertext to its row.
+
+**Why `Decrypt` names the key, and why one setting:** without `KeyId`, KMS
+unwraps under whatever key the blob names. Someone with database write access
+could store a grant whose data key they wrapped under their own key, with a key
+policy that lets Seizu's role use it. That grant, including a `token_endpoint`
+of their choosing, would then be accepted, which is the attack STO-015 guards
+against. Naming the key closes that. A list of accepted keys is not needed for
+rotation, because KMS rotates backing material under a stable key ID. Moving to
+a different key is a one-off migration, not standing configuration.
+
+**Why outages are a separate error:** `CipherUnavailable` (throttled,
+unreachable, denied, key disabled) is distinct from `DecryptionError`. The
+session route treats a decryption failure as an invalid session, returning 401
+and clearing the cookie, and the vault treats it as a grant needing reconnection.
+A transient KMS failure would otherwise sign everyone out or disconnect every
+gateway at once.
+
+**Moving data.** Cookies are not migrated: switching provider signs browsers out
+once, which STO-015 already accepts for a session key change. Vault rows are
+long-lived, so `MigratingCipher` opens format 1 (keyring) and format 2 (KMS) by
+their first byte while both are configured. `reseal_all` rewrites what remains.
+A grant is written conditionally on its revision, and a client registration on
+the exact ciphertext read, so a concurrent refresh or re-registration is never
+overwritten. Registrations have no revision, and the ciphertext serves as one
+without a migration. Writing back a stale registration would stick: reconnecting
+finds and reuses it.
+
+Re-sealing runs one row at a time. Its queries return row identities only, so
+memory stays small however large the vault is, and each row costs about two KMS
+calls. Running rows concurrently would compete with live traffic for the same
+per-account KMS quota, which is the outage the separate unavailable error exists
+to survive. The command is safe to stop and rerun, and rows also move when next
+written.
+
+**Why the vault caches what it opened.** Without it, every `user_oauth` gateway
+call is one `Decrypt`, so an agent turn of twenty tool calls is twenty KMS
+calls. Those calls share the account's per-region KMS quota with everything
+else in the account, and a busy fleet throttles. Each process therefore keeps
+each value it opened or wrote for `DELEGATED_TOKEN_KMS_CACHE_SECONDS`.
+
+The cache is not a source of truth, so it needs no invalidation protocol:
+
+- The row is still read from the store on every load, so a deletion is seen at
+  once.
+- An entry is used only when the row's associated data and ciphertext are
+  byte for byte the ones it was made from. Any write, by any process, produces
+  new ciphertext and misses.
+- A row moved to another owner misses, and so does a ciphertext wrapped under
+  another key. Both then reach KMS and are refused, so the pinned `KeyId` and
+  the row binding hold unchanged.
+- Entries are written after a decrypt or a successful store write, never for a
+  conditional write that lost.
+
+What it costs is that an opened grant stays in memory for the TTL rather than
+for one call. That process already holds the access token while the call is in
+flight, and the TTL and entry cap bound how long and how many. A side effect
+is that grants a process already holds keep working through a short KMS outage.
+
+Keyring vaults do not cache, because a local decrypt costs nothing to repeat.
+Session cookies do not either, because each refresh issues a new ciphertext,
+so an entry would never be hit.
+
+**Don't:**
+- serve a cached value without reading the row, or for any ciphertext other than
+  the one it was made from;
+- cache a conditional write before the store accepted it;
+- re-seal a row with an unconditional write;
+- put associated data, user IDs or URLs in the encryption context;
+- call `Decrypt` without `KeyId`, or accept any key the ciphertext names;
+- map a KMS client error other than `InvalidCiphertextException` or
+  `IncorrectKeyException` to `DecryptionError`;
+- give the Temporal worker `SESSION_TOKEN_KMS_KEY_ID`, or have it check the
+  session purpose at startup.

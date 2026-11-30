@@ -129,6 +129,8 @@ make generate_client LANG=go
 make seed_dashboard [ARGS="--force|--dry-run|export"]
 make auth_enable / auth_disable
 make external_mcp_enable / external_mcp_disable   # dev MCP servers behind the local Pomerium gateway
+make kms_enable / kms_disable     # session + vault encryption via the local KMS emulator
+make reseal_vault                 # re-seal vault rows under the current key (after moving to KMS or rotating)
 make build_cartography_worker     # build the cartography sync-worker image
 make lock_cartography_requirements # re-lock the sync worker's hash-pinned pip deps
 make cartography_contract_test    # verify registry flags against the pinned CLI
@@ -175,7 +177,7 @@ it. `src/hooks/useAsyncResource.ts` packages the common shape — `loading` is
 - `src/authConfig.context.ts` — `AuthConfigContext`; `auth_required` + informational OIDC config; gates API calls until a token exists.
 - `src/auth.context.ts` — `AuthContext`; in-memory `accessToken` only.
 - `src/api/authClient.ts` — `beginLogin(returnTo)`, `refreshSession()`, `logout()`; thin BFF auth wrappers, send `X-Seizu-Csrf` on mutating calls.
-- `src/components/AuthProvider.tsx` — `refreshSession()` on mount; on success stores token + schedules refresh ~30s before expiry; on failure navigates to `/api/v1/auth/login`. Module-level in-flight promise dedupes concurrent refreshes (StrictMode safety).
+- `src/components/AuthProvider.tsx` — `refreshSession()` on mount; on success stores token + schedules refresh ~30s before expiry; on failure navigates to `/api/v1/auth/login`, except that a `503` from refresh or login is retried with backoff (honoring `Retry-After`), since the server kept the cookie. Module-level in-flight promise dedupes concurrent refreshes (StrictMode safety).
 - `src/hooks/useCypherQuery.ts` — wraps `POST /api/v1/query`; skips if `auth_required` and no token; `saveHistory` forwards `save_history: true`.
 - `src/hooks/useQueryHistory.ts` — `GET /api/v1/query-history`; returns `{ loading, error, data, fetchHistory }`.
 - `src/hooks/useReportsApi.ts` — `useReportsList/useReport/useDashboardReport/useAllReports/useReportVersionsList/useReportVersion`; `useReportsMutations()` for create/save-version/set-dashboard/delete.
@@ -330,8 +332,20 @@ resource, under `DELEGATED_TOKEN_ENCRYPTION_KEYS`: a keyring separate from
 worker. A refresh holds the grant's refresh claim (one process at a time) and
 writes back conditionally on the random revision it read. Ciphers
 come from per-purpose factories in `reporting/services/encryption.py`
-(`session_cipher`, `delegated_token_cipher`), the only place a provider such as
-KMS would be added ([`STO-015`](docs/root/dev/decisions/report-store.md)).
+(`session_cipher`, `delegated_token_cipher`), the only place a provider is
+chosen ([`STO-015`](docs/root/dev/decisions/report-store.md)). Setting
+`SESSION_TOKEN_KMS_KEY_ID` / `DELEGATED_TOKEN_KMS_KEY_ID` switches a purpose to
+AWS KMS envelope encryption (`KMSEnvelopeCipher`): one data key per value, the
+encryption context naming only purpose and `SEIZU_DEPLOYMENT_ID` so one key can
+be split by IAM, and `Decrypt` always pinned to the configured key. A KMS
+outage is `CipherUnavailable`, never `DecryptionError`, and must not clear a
+cookie or mark a grant for reconnection (503 via the app's handler). The vault
+keeps opening keyring rows during a move (`MigratingCipher`);
+`python -m reporting.commands.reseal_vault` finishes it. Each process caches opened vault values for `DELEGATED_TOKEN_KMS_CACHE_SECONDS`, keyed on the exact ciphertext and associated data, while still reading the row on every load. Dev runs local-kms as
+the `kms` profile (`make kms_enable`); unit tests use
+`tests/unit/reporting/services/kms_fake.py`
+([`STO-017`](docs/root/dev/decisions/report-store.md)). Docs:
+`docs/root/install/kms.md`.
 Streamable HTTP negotiates modern-first with legacy fallback; `protocol_mode:
 legacy` skips discovery. SSE always initializes (AGT-049).
 
@@ -501,6 +515,7 @@ Settings: `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`, `TEMP
 | `authentik-*` | OIDC provider (`auth` profile) |
 | `external-mcp-deps` | deps.dev package-metadata MCP server (`external-mcp` profile) |
 | `external-mcp-elicitation-tester` | Elicitation scenario catalogue for manual testing (`external-mcp` profile) |
+| `kms` | local-kms emulator for session/vault encryption (`kms` profile) |
 | `cartography` | Graph data sync (`nostart` profile) |
 
 Dev URLs: frontend `:3000`, backend `:8080`, Authentik `:9000`, Temporal UI `:8233`.

@@ -40,7 +40,28 @@ for _effort in (
 ):
     os.environ.pop(_effort, None)
 
-from reporting.services import reporting_neo4j  # noqa: E402
+# `make kms_enable` points the session and vault ciphers at the local KMS
+# emulator. Unit tests use local keys unless they patch these settings and the
+# KMS client themselves; the socket guard would otherwise fail every test that
+# touches a cookie or a grant.
+for _kms_setting in (
+    "SESSION_TOKEN_KMS_KEY_ID",
+    "DELEGATED_TOKEN_KMS_KEY_ID",
+    "ENCRYPTION_KMS_ENDPOINT_URL",
+    "ENCRYPTION_KMS_ACCESS_KEY_ID",
+    "ENCRYPTION_KMS_SECRET_ACCESS_KEY",
+):
+    os.environ.pop(_kms_setting, None)
+
+from reporting.services import reporting_neo4j, token_vault  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_token_vault_cache():
+    """Keep values one test opened from being served to the next."""
+    token_vault.clear_cache()
+    yield
+    token_vault.clear_cache()
 
 
 @pytest.fixture(autouse=True)

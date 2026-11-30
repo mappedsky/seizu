@@ -24,10 +24,36 @@ export class AuthRequestError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    // The server's Retry-After, in seconds, when it sent one.
+    public readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = 'AuthRequestError';
   }
+}
+
+/** Parse Retry-After (delta-seconds or an HTTP date) into seconds from now. */
+export function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  // An HTTP date names its weekday; Date.parse alone accepts '-5' as a year.
+  if (!/[a-z]/i.test(trimmed)) return null;
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return null;
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
+async function requestError(res: Response): Promise<AuthRequestError> {
+  // Test doubles and some fetch polyfills omit headers.
+  const retryAfter = parseRetryAfter(
+    (res.headers as Headers | undefined)?.get('Retry-After') ?? null,
+  );
+  return new AuthRequestError(
+    res.status,
+    await readErrorMessage(res),
+    retryAfter,
+  );
 }
 
 async function readErrorMessage(res: Response): Promise<string> {
@@ -52,7 +78,7 @@ export async function beginLogin(returnTo: string): Promise<LoginResponse> {
     credentials: 'same-origin',
   });
   if (!res.ok) {
-    throw new AuthRequestError(res.status, await readErrorMessage(res));
+    throw await requestError(res);
   }
   return (await res.json()) as LoginResponse;
 }
@@ -60,7 +86,9 @@ export async function beginLogin(returnTo: string): Promise<LoginResponse> {
 /**
  * Use the session cookie to mint a fresh access token. Re-issues the cookie
  * with a rolling Max-Age. Throws on any non-2xx; in particular, 401 means
- * the session is gone and the caller should redirect to login.
+ * the session is gone and the caller should redirect to login, and 503 means
+ * the server could not reach a service it needs (the cookie is kept, so the
+ * caller should retry, honoring `retryAfterSeconds`).
  */
 export async function refreshSession(): Promise<RefreshResponse> {
   const res = await fetch('/api/v1/auth/refresh', {
@@ -69,7 +97,7 @@ export async function refreshSession(): Promise<RefreshResponse> {
     headers: { [CSRF_HEADER]: '1' },
   });
   if (!res.ok) {
-    throw new AuthRequestError(res.status, await readErrorMessage(res));
+    throw await requestError(res);
   }
   return (await res.json()) as RefreshResponse;
 }
@@ -85,7 +113,7 @@ export async function logout(): Promise<LogoutResponse> {
     headers: { [CSRF_HEADER]: '1' },
   });
   if (!res.ok) {
-    throw new AuthRequestError(res.status, await readErrorMessage(res));
+    throw await requestError(res);
   }
   return (await res.json()) as LogoutResponse;
 }

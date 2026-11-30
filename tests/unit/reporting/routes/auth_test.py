@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 from reporting.app import create_app
 from reporting.services import oauth_client, oauth_state_cookie, session_cookie
+from tests.unit.reporting.services.kms_fake import FakeKMS, client_error
 
 
 @pytest.fixture(autouse=True)
@@ -518,3 +519,81 @@ async def test_logout_skips_end_session_when_disabled(mocker):
         resp = await client.post("/api/v1/auth/logout", headers={"X-Seizu-Csrf": "1"})
     assert resp.status_code == 200
     revoke_mock.assert_not_awaited()
+
+
+# ── KMS-backed session cookies ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def kms_sessions(mocker):
+    kms = FakeKMS("key-1")
+    mocker.patch("reporting.settings.SESSION_TOKEN_KMS_KEY_ID", "key-1")
+    mocker.patch("reporting.settings.SESSION_TOKEN_ENCRYPTION_KEY", "")
+    mocker.patch("reporting.services.encryption.kms_client", return_value=kms)
+    return kms
+
+
+def _session_payload() -> session_cookie.SessionPayload:
+    return session_cookie.SessionPayload(
+        refresh_token="rt-active",
+        iat=int(time.time()) - 60,
+        abs_exp=int(time.time()) + 30 * 24 * 60 * 60,
+        id_token="id-token-1",
+    )
+
+
+async def test_refresh_works_with_a_kms_session_cookie(mocker, kms_sessions):
+    mocker.patch(
+        "reporting.services.oauth_client.refresh_tokens",
+        AsyncMock(return_value=_mock_token_response(refresh_token="rt-rotated")),
+    )
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set("seizu_session", await session_cookie.encrypt(_session_payload()))
+        resp = await client.post("/api/v1/auth/refresh", headers={"X-Seizu-Csrf": "1"})
+    assert resp.status_code == 200
+    rolled = resp.cookies.get("seizu_session")
+    assert rolled and (await session_cookie.decrypt(rolled)).refresh_token == "rt-rotated"
+
+
+async def test_a_kms_outage_on_refresh_is_503_and_keeps_the_cookie(mocker, kms_sessions):
+    refresh = mocker.patch("reporting.services.oauth_client.refresh_tokens", AsyncMock())
+    cookie = await session_cookie.encrypt(_session_payload())
+    kms_sessions.fail_with = client_error("ThrottlingException", "Decrypt")
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set("seizu_session", cookie)
+        resp = await client.post("/api/v1/auth/refresh", headers={"X-Seizu-Csrf": "1"})
+    assert resp.status_code == 503
+    assert resp.headers.get("retry-after") == "5"
+    assert "set-cookie" not in resp.headers
+    refresh.assert_not_awaited()
+
+
+async def test_a_kms_outage_on_logout_still_clears_the_cookie(mocker, kms_sessions):
+    revoke_mock = AsyncMock()
+    mocker.patch("reporting.services.oauth_client.revoke_refresh_token", revoke_mock)
+    mocker.patch("reporting.services.oauth_client.build_post_logout_url", AsyncMock(return_value=None))
+    cookie = await session_cookie.encrypt(_session_payload())
+    kms_sessions.fail_with = client_error("ThrottlingException", "Decrypt")
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set("seizu_session", cookie)
+        resp = await client.post("/api/v1/auth/logout", headers={"X-Seizu-Csrf": "1"})
+    assert resp.status_code == 200
+    revoke_mock.assert_not_awaited()
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert "seizu_session=" in set_cookie
+    assert "Max-Age=0" in set_cookie or "expires=" in set_cookie.lower()
+
+
+async def test_a_local_key_cookie_is_signed_out_after_switching_to_kms(mocker, kms_sessions):
+    mocker.patch("reporting.settings.SESSION_TOKEN_KMS_KEY_ID", "")
+    mocker.patch("reporting.settings.SESSION_TOKEN_ENCRYPTION_KEY", base64.b64encode(os.urandom(32)).decode())
+    old_cookie = await session_cookie.encrypt(_session_payload())
+    mocker.patch("reporting.settings.SESSION_TOKEN_KMS_KEY_ID", "key-1")
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        client.cookies.set("seizu_session", old_cookie)
+        resp = await client.post("/api/v1/auth/refresh", headers={"X-Seizu-Csrf": "1"})
+    assert resp.status_code == 401
