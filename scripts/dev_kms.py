@@ -77,25 +77,30 @@ def _write(lines: list[str], changed: list[str]) -> list[str]:
 
 
 def _ensure_seed() -> bool:
+    """Create the seed once, readable by you alone; tighten one made before."""
     if SEED_FILE.exists():
+        SEED_FILE.chmod(0o600)
         return False
     SEED_FILE.parent.mkdir(parents=True, exist_ok=True)
     key_id = str(uuid.uuid4())
-    SEED_FILE.write_text(
-        "# local-kms seed for the dev stack (scripts/dev_kms.py). Development only.\n"
-        "# Deleting this file makes everything sealed under it unreadable.\n"
-        "Keys:\n"
-        "  Symmetric:\n"
-        "    Aes:\n"
-        "      - Metadata:\n"
-        f"          KeyId: {key_id}\n"
-        "        BackingKeys:\n"
-        f"          - {os.urandom(32).hex()}\n"
-        "Aliases:\n"
-        f"  - AliasName: {ALIAS}\n"
-        f"    TargetKeyId: {key_id}\n"
-    )
-    SEED_FILE.chmod(0o644)
+    # Created 0600 rather than chmod-ed afterwards, so the key is never readable
+    # by others. local-kms runs as root in its container and still reads it.
+    fd = os.open(SEED_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as seed:
+        seed.write(
+            "# local-kms seed for the dev stack (scripts/dev_kms.py). Development only.\n"
+            "# Deleting this file makes everything sealed under it unreadable.\n"
+            "Keys:\n"
+            "  Symmetric:\n"
+            "    Aes:\n"
+            "      - Metadata:\n"
+            f"          KeyId: {key_id}\n"
+            "        BackingKeys:\n"
+            f"          - {os.urandom(32).hex()}\n"
+            "Aliases:\n"
+            f"  - AliasName: {ALIAS}\n"
+            f"    TargetKeyId: {key_id}\n"
+        )
     return True
 
 

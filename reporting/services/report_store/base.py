@@ -231,6 +231,13 @@ class ReportStore(ABC):
         """Insert or replace a client registration row."""
 
     @abstractmethod
+    async def replace_oauth_client(self, record: dict[str, Any], *, expected_ciphertext: str) -> bool:
+        """Replace a registration row's key ID and ciphertext only if its ciphertext is still ``expected_ciphertext``.
+
+        Returns False, writing nothing, when the row is gone or was rewritten.
+        """
+
+    @abstractmethod
     def generate_id(self) -> str:
         """Return a new UUIDv7 identifier."""
 

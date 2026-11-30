@@ -128,6 +128,10 @@ async def put_oauth_client(record: dict[str, Any]) -> None:
     await get_store().put_oauth_client(record)
 
 
+async def replace_oauth_client(record: dict[str, Any], *, expected_ciphertext: str) -> bool:
+    return await get_store().replace_oauth_client(record, expected_ciphertext=expected_ciphertext)
+
+
 def is_initialized() -> bool:
     """Whether the application store completed its startup migrations."""
     return _initialized

@@ -385,6 +385,27 @@ async def test_reseal_never_overwrites_a_grant_rewritten_meanwhile(mocker, kms):
     assert stored is not None and stored.grant.refresh_token == "rt-2"
 
 
+async def test_reseal_never_overwrites_a_registration_rewritten_meanwhile(mocker, kms):
+    await token_vault.save_client(ISSUER, _registration())
+    mocker.patch("reporting.settings.DELEGATED_TOKEN_KMS_KEY_ID", "key-1")
+    rotated = token_vault.ClientRegistration(
+        client_id="client-1", redirect_uri="https://seizu.test/callback", client_secret="rotated"
+    )
+    real_open = token_vault._open_client
+
+    async def open_then_reregister(row):
+        registration = await real_open(row)
+        await token_vault.save_client(ISSUER, rotated)
+        return registration
+
+    opener = mocker.patch.object(token_vault, "_open_client", side_effect=open_then_reregister)
+    result = await token_vault.reseal_all()
+    assert (result.clients_resealed, result.clients_changed_meanwhile) == (0, 1)
+    mocker.stop(opener)
+    token_vault.clear_cache()
+    assert await token_vault.load_client(ISSUER, "client-1") == rotated
+
+
 async def test_a_kms_outage_is_not_reported_as_an_unreadable_grant(mocker, kms):
     mocker.patch("reporting.settings.DELEGATED_TOKEN_KMS_KEY_ID", "key-1")
     await token_vault.save("alice", "corp", GATEWAY, _grant())

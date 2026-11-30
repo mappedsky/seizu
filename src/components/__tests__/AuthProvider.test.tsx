@@ -339,10 +339,18 @@ describe('unavailableRetryDelayMs', () => {
     expect(unavailableRetryDelayMs(30, null)).toBe(60_000);
   });
 
-  it('never retries sooner than Retry-After, within the same cap', () => {
+  it('never retries sooner than Retry-After, however long it is', () => {
     expect(unavailableRetryDelayMs(1, 5)).toBe(5_000);
     expect(unavailableRetryDelayMs(4, 5)).toBe(16_000);
-    expect(unavailableRetryDelayMs(1, 3_600)).toBe(60_000);
+    expect(unavailableRetryDelayMs(1, 3_600)).toBe(3_600_000);
+  });
+
+  it('jitters the client backoff, never the server hint', () => {
+    randomSpy.mockReturnValue(0);
+    // 2s backoff jitters down to 1.6s; Retry-After 5s still holds.
+    expect(unavailableRetryDelayMs(1, 5)).toBe(5_000);
+    // 16s backoff jitters down to 12.8s, still above the 5s hint.
+    expect(unavailableRetryDelayMs(4, 5)).toBe(12_800);
   });
 
   it('jitters by up to 20% either way', () => {

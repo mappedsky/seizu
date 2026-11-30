@@ -61,17 +61,20 @@ function isUnavailable(error: unknown): error is AuthRequestError {
   return error instanceof AuthRequestError && error.status === 503;
 }
 
-// Delay before retrying after the nth consecutive 503: exponential from
-// 2s to 60s, never sooner than the server's Retry-After, with +/-20% jitter
-// so clients that failed together do not all retry together.
+// Delay before retrying after the nth consecutive 503: the client's own
+// backoff, exponential from 2s to 60s with +/-20% jitter so clients that
+// failed together do not all retry together, and never sooner than the
+// server's Retry-After, however long that is.
 export function unavailableRetryDelayMs(
   attempt: number,
   retryAfterSeconds: number | null,
 ): number {
-  const backoff = UNAVAILABLE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1);
-  const hinted = (retryAfterSeconds ?? 0) * 1000;
-  const delay = Math.min(UNAVAILABLE_RETRY_MAX_MS, Math.max(backoff, hinted));
-  return Math.round(delay * (0.8 + Math.random() * 0.4));
+  const backoff = Math.min(
+    UNAVAILABLE_RETRY_MAX_MS,
+    UNAVAILABLE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1),
+  );
+  const jittered = Math.round(backoff * (0.8 + Math.random() * 0.4));
+  return Math.max(jittered, (retryAfterSeconds ?? 0) * 1000);
 }
 
 interface AuthProviderProps {

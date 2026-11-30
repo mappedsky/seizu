@@ -32,11 +32,12 @@ def main() -> None:
     result = asyncio.run(_run())
     logger.info(
         "Re-sealed the token vault under key %r: %d grants, %d client registrations; "
-        "%d grants changed meanwhile; %d grants and %d registrations could not be read",
+        "%d grants and %d registrations changed meanwhile; %d grants and %d registrations could not be read",
         result.current_key_id,
         result.grants_resealed,
         result.clients_resealed,
         result.grants_changed_meanwhile,
+        result.clients_changed_meanwhile,
         result.grants_unreadable,
         result.clients_unreadable,
     )

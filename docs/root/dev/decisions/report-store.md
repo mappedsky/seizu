@@ -419,8 +419,19 @@ gateway at once.
 **Moving data.** Cookies are not migrated: switching provider signs browsers out
 once, which STO-015 already accepts for a session key change. Vault rows are
 long-lived, so `MigratingCipher` opens format 1 (keyring) and format 2 (KMS) by
-their first byte while both are configured. `reseal_all` rewrites what remains,
-conditionally on revision, so it never overwrites a concurrent refresh.
+their first byte while both are configured. `reseal_all` rewrites what remains.
+A grant is written conditionally on its revision, and a client registration on
+the exact ciphertext read, so a concurrent refresh or re-registration is never
+overwritten. Registrations have no revision, and the ciphertext serves as one
+without a migration. Writing back a stale registration would stick: reconnecting
+finds and reuses it.
+
+Re-sealing runs one row at a time. Its queries return row identities only, so
+memory stays small however large the vault is, and each row costs about two KMS
+calls. Running rows concurrently would compete with live traffic for the same
+per-account KMS quota, which is the outage the separate unavailable error exists
+to survive. The command is safe to stop and rerun, and rows also move when next
+written.
 
 **Why the vault caches what it opened.** Without it, every `user_oauth` gateway
 call is one `Decrypt`, so an agent turn of twenty tool calls is twenty KMS
@@ -454,6 +465,7 @@ so an entry would never be hit.
 - serve a cached value without reading the row, or for any ciphertext other than
   the one it was made from;
 - cache a conditional write before the store accepted it;
+- re-seal a row with an unconditional write;
 - put associated data, user IDs or URLs in the encryption context;
 - call `Decrypt` without `KeyId`, or accept any key the ciphertext names;
 - map a KMS client error other than `InvalidCiphertextException` or

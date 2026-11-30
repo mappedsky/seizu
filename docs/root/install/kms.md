@@ -99,8 +99,8 @@ python -m reporting.commands.reseal_vault      # or `make reseal_vault` in dev
 ```
 
 It is safe to run while Seizu is serving and safe to repeat. It never
-overwrites a grant that a refresh rewrote meanwhile, and it exits non-zero if
-any row cannot be read. Once it reports none, remove
+overwrites a grant or client registration that was rewritten meanwhile, and it
+exits non-zero if any row cannot be read. Once it reports none, remove
 `DELEGATED_TOKEN_ENCRYPTION_KEYS`. The same command finishes a local keyring
 rotation.
 

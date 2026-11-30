@@ -331,24 +331,32 @@ def _client_associated_data(issuer: str, client_id: str) -> bytes:
     return _CLIENT_AAD_PREFIX + json.dumps([issuer, client_id], separators=(",", ":")).encode()
 
 
-async def save_client(issuer: str, registration: ClientRegistration) -> None:
-    """Store a registration Seizu obtained from ``issuer``, replacing one with the same client ID."""
+async def _seal_client(issuer: str, registration: ClientRegistration) -> _Sealed:
     if not (issuer and registration.client_id and registration.redirect_uri):
         raise ValueError("a client registration needs an issuer, a client ID and a redirect URI")
     cipher = encryption.delegated_token_cipher()
     plaintext = json.dumps(asdict(registration), separators=(",", ":")).encode()
-    aad = _client_associated_data(issuer, registration.client_id)
-    sealed = await cipher.encrypt(plaintext, aad)
-    await report_store.put_oauth_client(
-        {
-            "issuer": issuer,
-            "client_id": registration.client_id,
-            "redirect_uri": registration.redirect_uri,
-            "key_id": cipher.key_id(sealed),
-            "ciphertext": base64.b64encode(sealed).decode("ascii"),
-        }
-    )
-    _remember(_client_identity(issuer, registration.client_id), sealed, aad, plaintext)
+    sealed = await cipher.encrypt(plaintext, _client_associated_data(issuer, registration.client_id))
+    record = {
+        "issuer": issuer,
+        "client_id": registration.client_id,
+        "redirect_uri": registration.redirect_uri,
+        "key_id": cipher.key_id(sealed),
+        "ciphertext": base64.b64encode(sealed).decode("ascii"),
+    }
+    return _Sealed(record=record, sealed=sealed, plaintext=plaintext)
+
+
+def _remember_client(issuer: str, client_id: str, written: _Sealed) -> None:
+    aad = _client_associated_data(issuer, client_id)
+    _remember(_client_identity(issuer, client_id), written.sealed, aad, written.plaintext)
+
+
+async def save_client(issuer: str, registration: ClientRegistration) -> None:
+    """Store a registration Seizu obtained from ``issuer``, replacing one with the same client ID."""
+    written = await _seal_client(issuer, registration)
+    await report_store.put_oauth_client(written.record)
+    _remember_client(issuer, registration.client_id, written)
 
 
 async def _open_client(row: dict[str, Any] | None) -> ClientRegistration | None:
@@ -391,6 +399,8 @@ class ResealResult:
     grants_changed_meanwhile: int = 0
     clients_resealed: int = 0
     clients_unreadable: int = 0
+    # The registration was rewritten or removed first.
+    clients_changed_meanwhile: int = 0
 
 
 async def current_key_id() -> str:
@@ -404,7 +414,8 @@ async def reseal_all() -> ResealResult:
 
     Run after moving the vault to KMS, or after prepending a keyring key, so
     the old key can be removed. Grants are rewritten conditionally on the
-    revision read, so a concurrent refresh is never overwritten. A row that
+    revision read, and registrations on the ciphertext read, so a concurrent
+    refresh or registration is never overwritten. A row that
     cannot be decrypted is counted and left alone (STO-015).
     Raises ``encryption.CipherUnavailable`` if the key service stops answering.
     """
@@ -415,6 +426,7 @@ async def reseal_all() -> ResealResult:
         "grants_changed_meanwhile": 0,
         "clients_resealed": 0,
         "clients_unreadable": 0,
+        "clients_changed_meanwhile": 0,
     }
     for row in await report_store.list_delegated_tokens_not_under(key_id):
         user_id, proxy_name, resource = row["user_id"], row["proxy_name"], row["resource"]
@@ -430,13 +442,21 @@ async def reseal_all() -> ResealResult:
             counts["grants_changed_meanwhile"] += 1
         else:
             counts["grants_resealed"] += 1
-    for row in await report_store.list_oauth_clients_not_under(key_id):
+    for listed in await report_store.list_oauth_clients_not_under(key_id):
+        issuer, client_id = listed["issuer"], listed["client_id"]
+        client_row = await report_store.get_oauth_client(issuer, client_id)
         try:
-            registration = await load_client(row["issuer"], row["client_id"])
+            registration = await _open_client(client_row)
         except VaultError:
             counts["clients_unreadable"] += 1
             continue
-        if registration is not None:
-            await save_client(row["issuer"], registration)
+        if client_row is None or registration is None or client_row["key_id"] == key_id:
+            counts["clients_changed_meanwhile"] += 1
+            continue
+        written = await _seal_client(issuer, registration)
+        if await report_store.replace_oauth_client(written.record, expected_ciphertext=client_row["ciphertext"]):
+            _remember_client(issuer, client_id, written)
             counts["clients_resealed"] += 1
+        else:
+            counts["clients_changed_meanwhile"] += 1
     return ResealResult(current_key_id=key_id, **counts)

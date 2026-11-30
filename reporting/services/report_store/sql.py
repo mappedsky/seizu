@@ -1228,6 +1228,20 @@ class SQLModelReportStore(ReportStore):
             )
             await session.commit()
 
+    async def replace_oauth_client(self, record: dict[str, Any], *, expected_ciphertext: str) -> bool:
+        async with AsyncSession(_get_engine()) as session:
+            result = await session.execute(
+                update(OAuthClientRecord)
+                .where(
+                    col(OAuthClientRecord.issuer) == record["issuer"],
+                    col(OAuthClientRecord.client_id) == record["client_id"],
+                    col(OAuthClientRecord.ciphertext) == expected_ciphertext,
+                )
+                .values(key_id=record["key_id"], ciphertext=record["ciphertext"])
+            )
+            await session.commit()
+            return _rowcount(result) > 0
+
     def generate_id(self) -> str:
         return generate_report_id()
 
