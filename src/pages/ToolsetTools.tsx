@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Button, Chip, Typography } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -35,6 +35,9 @@ import ToolDetailDialog, {
   ToolViewData,
 } from 'src/components/ToolDetailDialog';
 import UserDisplay from 'src/components/UserDisplay';
+import ExternalGatewayStatus, {
+  AUTHENTICATE_TOOL_NAME,
+} from 'src/components/ExternalGatewayStatus';
 import { usePermissions } from 'src/hooks/usePermissions';
 import type { BackState } from 'src/navigation';
 import { pageContentSx } from 'src/theme/layout';
@@ -57,6 +60,10 @@ const isExternalToolset = (id: string | undefined | null): boolean =>
 
 const isReadOnlyToolset = (id: string | undefined | null): boolean =>
   isBuiltinToolset(id) || isExternalToolset(id);
+
+/** The proxy name inside an external toolset id, `__external_<name>__`. */
+const externalProxyName = (id: string): string =>
+  id.slice(EXTERNAL_PREFIX.length, -2);
 
 const descriptionColumnSx = { ...listTableSecondaryCellSx, width: '22%' };
 const paramsColumnSx = { ...listTableSecondaryCellSx, width: 96 };
@@ -93,6 +100,7 @@ function toolViewData(item: ToolItem): ToolViewData {
 function ToolsetTools() {
   const { toolsetId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const hasPermission = usePermissions();
 
   const isBuiltin = isBuiltinToolset(toolsetId);
@@ -182,6 +190,12 @@ function ToolsetTools() {
   };
 
   const displayTools: ToolItem[] = tools;
+  // A gateway that asked for authentication lists one placeholder in place of
+  // its tools; the connection panel replaces it rather than a table of one.
+  const authenticationRequired =
+    isExternal &&
+    tools.length > 0 &&
+    tools.every((item) => item.name === AUTHENTICATE_TOOL_NAME);
   const columns: ListTableColumn<ToolItem>[] = [
     {
       key: 'name',
@@ -391,17 +405,27 @@ function ToolsetTools() {
           error={error}
           errorMessage="Failed to load tools"
         >
-          <ListTable
-            rows={displayTools}
-            columns={columns}
-            getRowKey={(item) => item.tool_id}
-            emptyMessage={
-              isExternal
-                ? 'No tools were discovered from this external MCP proxy.'
-                : 'No tools yet. Create one above.'
-            }
-            filterGroups={filterGroups}
-          />
+          {isExternal && toolsetId && (
+            <ExternalGatewayStatus
+              proxyName={externalProxyName(toolsetId)}
+              authenticationRequired={authenticationRequired}
+              onRefresh={refresh}
+              connectedNotice={searchParams.get('connected')}
+            />
+          )}
+          {!authenticationRequired && (
+            <ListTable
+              rows={displayTools}
+              columns={columns}
+              getRowKey={(item) => item.tool_id}
+              emptyMessage={
+                isExternal
+                  ? 'No tools were discovered from this external MCP proxy.'
+                  : 'No tools yet. Create one above.'
+              }
+              filterGroups={filterGroups}
+            />
+          )}
         </ListViewState>
       </Box>
 

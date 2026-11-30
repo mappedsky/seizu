@@ -3291,9 +3291,9 @@ remain supported through `bearer` plus `token_env`.
 
 This is `auth_mode: user_oauth`, built as AGT-060 describes. The
 identity-assertion modes (`header_delegation`, and `m2m_jwt` with target
-headers) remain for gateways that implement that contract, and per-user access
-stays experimental until the validation in
-[#312](https://github.com/mappedsky/seizu/issues/312) completes.
+headers) remain for gateways that implement that contract. The validation in
+[#312](https://github.com/mappedsky/seizu/issues/312) is complete, and per-user
+access is no longer designated experimental.
 
 **Why:** the identity-assertion contract asked the gateway to trust Seizu's word
 for who the user is. That is impersonation, and every open-source gateway
@@ -3402,6 +3402,17 @@ and sent the authorization URL to a victim. The victim's code reached the
 attacker's server, and the attacker redeemed it with their cookie. So
 `MCP_EXTERNAL_OAUTH_REDIRECT_URI` is required. The cookie's path comes from it,
 so a proxy that mounts Seizu under a prefix still gets the cookie back.
+
+**Where the browser lands afterwards is sealed in the cookie too.** A connection
+can start from Chat Connections or from an external toolset's page, and a
+successful one returns the browser to the page that started it. That page is
+named by the connect request (`return_to`), kept only if it is a same-origin
+path under `/app/`, sealed with the rest of the connect state, and re-checked by
+the callback. The callback never reads a destination from its own query string:
+the gateway's redirect is the one request in this flow an attacker can shape,
+and a destination taken from it would make the callback an open redirect. A
+failure always returns to Chat Connections, which is the page that explains
+each `connect_error`.
 
 **The response must come from the expected issuer (RFC 9207).** The cookie
 records the issuer the request went to. A supplied `iss` must equal it exactly,
@@ -3515,6 +3526,8 @@ configure the provider rather than Seizu working around it.
 - accept discovery metadata from another origin or issuer;
 - store a grant that has no refresh token;
 - derive the redirect URI from a request;
+- take the post-connection destination from the callback request, or send the
+  browser anywhere outside `/app/`;
 - accept an authorization response whose `iss` differs, or lacks one the server
   promised;
 - send a pre-registered client's secret to an issuer it was not configured with;

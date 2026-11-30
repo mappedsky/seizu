@@ -322,9 +322,7 @@ and reports `authorization_required` without replay, and no failure ever falls
 back to another credential
 ([`AGT-060`](docs/root/dev/decisions/chat-agent.md)). Dynamic client
 registrations are stored encrypted beside the grants
-([`STO-016`](docs/root/dev/decisions/report-store.md)). Validation across
-gateways continues in #312, and per-user delegation stays experimental until it
-completes. Shared-token external access is not covered by that designation.
+([`STO-016`](docs/root/dev/decisions/report-store.md)).
 
 The vault encrypts each grant as one value, bound to its owner, proxy and
 resource, under `DELEGATED_TOKEN_ENCRYPTION_KEYS`: a keyring separate from
