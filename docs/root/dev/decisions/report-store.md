@@ -432,9 +432,9 @@ The cache is not a source of truth, so it needs no invalidation protocol:
 
 - The row is still read from the store on every load, so a deletion is seen at
   once.
-- An entry is used only when a digest of the row's associated data and
-  ciphertext matches the bytes it was made from. Any write, by any process,
-  produces new ciphertext and misses.
+- An entry is used only when the row's associated data and ciphertext are
+  byte for byte the ones it was made from. Any write, by any process, produces
+  new ciphertext and misses.
 - A row moved to another owner misses, and so does a ciphertext wrapped under
   another key. Both then reach KMS and are refused, so the pinned `KeyId` and
   the row binding hold unchanged.

@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 import secrets
 import time
@@ -104,11 +103,21 @@ class GrantSummary:
 # ── opened-value cache ──────────────────────────────────────────────────────
 #
 # Keyed by row identity, ("grant", user, proxy, resource) or ("client", issuer,
-# client ID). Each entry holds a digest of the associated data and ciphertext it
-# was made from, its expiry (monotonic seconds) and the plaintext; a lookup with
-# any other ciphertext misses and replaces it.
+# client ID). A lookup with any other associated data or ciphertext than the
+# entry was made from misses and replaces it.
 _Identity = tuple[str, ...]
-_opened: OrderedDict[_Identity, tuple[bytes, float, bytes]] = OrderedDict()
+
+
+@dataclass(frozen=True)
+class _Entry:
+    aad: bytes
+    sealed: bytes
+    # Monotonic seconds.
+    expires: float
+    plaintext: bytes
+
+
+_opened: OrderedDict[_Identity, _Entry] = OrderedDict()
 # The cipher settings the cache was filled under; any change empties it.
 _opened_under: tuple[str, ...] | None = None
 
@@ -138,15 +147,11 @@ def _cache_enabled() -> bool:
     return True
 
 
-def _digest(sealed: bytes, aad: bytes) -> bytes:
-    return hashlib.sha256(len(aad).to_bytes(4, "big") + aad + sealed).digest()
-
-
 def _remember(identity: _Identity, sealed: bytes, aad: bytes, plaintext: bytes) -> None:
     if not _cache_enabled():
         return
     expires = time.monotonic() + settings.DELEGATED_TOKEN_KMS_CACHE_SECONDS
-    _opened[identity] = (_digest(sealed, aad), expires, plaintext)
+    _opened[identity] = _Entry(aad=aad, sealed=sealed, expires=expires, plaintext=plaintext)
     _opened.move_to_end(identity)
     while len(_opened) > max(1, settings.DELEGATED_TOKEN_KMS_CACHE_MAX_ENTRIES):
         _opened.popitem(last=False)
@@ -161,10 +166,9 @@ async def _open(cipher: encryption.Cipher, identity: _Identity, sealed: bytes, a
     if _cache_enabled():
         entry = _opened.get(identity)
         if entry is not None:
-            digest, expires, plaintext = entry
-            if digest == _digest(sealed, aad) and expires > time.monotonic():
+            if entry.aad == aad and entry.sealed == sealed and entry.expires > time.monotonic():
                 _opened.move_to_end(identity)
-                return plaintext
+                return entry.plaintext
             _forget(identity)
     plaintext = await cipher.decrypt(sealed, aad)
     _remember(identity, sealed, aad, plaintext)
