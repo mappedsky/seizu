@@ -68,7 +68,22 @@ def wire(mocker):
         elif method == "notifications/initialized":
             return httpx2.Response(202)
         elif method == "tools/list":
-            result = {"resultType": "complete", "tools": [{"name": "read", "inputSchema": {"type": "object"}}]}
+            # Two pages; the second declares a parameter mirrored into a header,
+            # as GitHub's MCP server does for `owner`.
+            cursor = (body.get("params") or {}).get("cursor")
+            if cursor is None:
+                tools = [{"name": "read", "inputSchema": {"type": "object"}}]
+                result = {"resultType": "complete", "tools": tools, "nextCursor": "page-2"}
+            else:
+                schema = {"type": "object", "properties": {"owner": {"type": "string", "x-mcp-header": "owner"}}}
+                result = {"resultType": "complete", "tools": [{"name": "repo_read", "inputSchema": schema}]}
+        elif (
+            method == "tools/call"
+            and body["params"]["name"] == "repo_read"
+            and "mcp-param-owner" not in {name.lower() for name in request.headers}
+        ):
+            error = {"code": -32020, "message": "header mismatch: missing Mcp-Param-owner header for parameter"}
+            return httpx2.Response(400, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
         elif behavior["interaction"]:
             result = {
                 "resultType": "input_required",
@@ -120,7 +135,7 @@ async def test_legacy_fallback_is_bounded_and_resets_protocol_headers(wire, mode
     behavior["probe"] = mode
     await external_mcp.list_proxy_tools(proxy(), user())
     methods = [body["method"] for body, _ in requests]
-    assert methods == ["server/discover", "initialize", "notifications/initialized", "tools/list"]
+    assert methods == ["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/list"]
     assert requests[-1][1]["mcp-protocol-version"] == "2025-11-25"
     assert "io.modelcontextprotocol/clientCapabilities" not in requests[-1][0].get("params", {}).get("_meta", {})
 
@@ -200,3 +215,36 @@ async def test_modern_metadata_and_fresh_owner_sessions(wire, mocker):
         "bob",
     ]
     assert external_mcp._advertised_upstream_urls["gateway"] == frozenset({"https://upstream.test/mcp"})
+
+
+async def test_modern_calls_list_the_tool_first_so_annotated_arguments_become_headers(wire):
+    _, requests = wire
+    result = await external_mcp.call_tool(proxy(), "repo_read", {"owner": "octo"}, user())
+    assert result.text == "success"
+    methods = [body["method"] for body, _ in requests]
+    assert methods == ["server/discover", "tools/list", "tools/list", "tools/call"]
+    assert requests[-1][1]["mcp-param-owner"] == "octo"
+
+
+async def test_modern_listing_before_a_call_stops_at_the_page_naming_the_tool(wire):
+    _, requests = wire
+    await external_mcp.call_tool(proxy(), "read", {}, user())
+    assert [body["method"] for body, _ in requests] == ["server/discover", "tools/list", "tools/call"]
+
+
+async def test_legacy_calls_do_not_list_first(wire):
+    behavior, requests = wire
+    behavior["probe"] = "legacy"
+    await external_mcp.call_tool(proxy(), "read", {}, user())
+    methods = [body["method"] for body, _ in requests]
+    assert "tools/list" not in methods[: methods.index("tools/call")]
+
+
+async def test_a_refused_call_logs_its_code_but_not_the_server_message(wire, mocker, caplog):
+    _, _ = wire
+    mocker.patch.object(external_mcp, "_list_until", AsyncMock())
+    with pytest.raises(external_mcp.ExternalMCPError):
+        await external_mcp.call_tool(proxy(), "repo_read", {"owner": "octo"}, user())
+    logged = [record.getMessage() for record in caplog.records if "request failed" in record.getMessage()]
+    assert logged and "code -32020" in logged[0]
+    assert "header mismatch" not in logged[0] and "octo" not in logged[0]

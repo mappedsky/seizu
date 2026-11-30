@@ -189,6 +189,7 @@ async def test_protocol_recovery_is_persisted_without_acceptance_or_tool_replay(
         yield (None, None)
 
     session = mocker.AsyncMock()
+    session.list_tools.return_value.next_cursor = None  # one page, listed before a modern call
     session.__aenter__.return_value = session
 
     def factory(*args, **kwargs):
@@ -242,6 +243,7 @@ async def test_owner_scoping_expiry_and_revalidation(mocker):
     read = mocker.patch.object(
         external_mcp_connections.report_store, "list_external_mcp_connections", return_value=[row]
     )
+    mocker.patch.object(external_mcp_connections.report_store, "list_delegated_tokens", return_value=[])
     assert len((await external_mcp_connections.list_connections([config], user()))[0].elicitations) == 1
     read.assert_awaited_once_with("owner")
     row["observed_at"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()

@@ -108,6 +108,7 @@ def test_oauth_challenge_parses_rfc9728_metadata_inside_exception_group() -> Non
 
 async def test_list_proxy_tools_paginates_and_namespaces(mocker) -> None:
     session = mocker.AsyncMock()
+    session.discover_result = None  # a legacy session: calls are not preceded by a listing
     session.list_tools.side_effect = [
         ListToolsResult(
             tools=[
@@ -296,6 +297,7 @@ async def test_web_catalog_converts_external_tools_to_read_only_items(mocker) ->
 
 async def test_call_tool_bounds_text_output(mocker) -> None:
     session = mocker.AsyncMock()
+    session.discover_result = None  # a legacy session: calls are not preceded by a listing
     session.call_tool.return_value = SimpleNamespace(
         content=[TextContent(type="text", text="x" * 100)],
         structured_content=None,
@@ -323,6 +325,7 @@ _RATE_LIMITED = (
 
 def _rate_limited_then_ok(mocker, *, texts: list[tuple[str, bool]]):
     session = mocker.AsyncMock()
+    session.discover_result = None  # a legacy session: calls are not preceded by a listing
     session.call_tool.side_effect = [
         SimpleNamespace(content=[TextContent(type="text", text=text)], structured_content=None, is_error=err)
         for text, err in texts

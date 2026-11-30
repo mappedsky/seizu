@@ -2878,6 +2878,17 @@ no-replay contract in AGT-059. The legacy override accommodates peers that rejec
 requests made before initialization without treating their errors as consent to
 downgrade automatically.
 
+On a modern connection a call first lists tools, stopping at the page that names
+the tool, and only then sends `tools/call`. The 2026-07-28 revision requires a
+`tools/call` to repeat any argument whose schema carries `x-mcp-header` as an
+`Mcp-Param-*` header, and the SDK learns those annotations only from a listing
+made on the same session. Each operation opens a fresh session, so without the
+listing a conforming server refuses every such call: GitHub's MCP server
+answered `-32020 header mismatch: missing Mcp-Param-owner header` to every
+repository tool. Priming the session from the discovery cache instead would
+save that round trip, but the SDK exposes no public way to do it, and a stale
+listing would send the wrong headers. Legacy sessions are unaffected.
+
 ## AGT-050 — MCP forms decide existing action confirmations
 
 **Applies to:** `mcp_server._handle_call_tool`, `mcp_runtime._ensure_tool_confirmation`
@@ -3278,11 +3289,11 @@ the identity provider and validated by the gateway (ContextForge,
 agentgateway). Seizu's side is the same in both cases. Shared static API tokens
 remain supported through `bearer` plus `token_env`.
 
-Status: the vault exists. The OAuth client, its refresh and the connect flow do
-not yet ([#312](https://github.com/mappedsky/seizu/issues/312)). Until they
-land, `user_authorization` stays experimental and the identity-assertion modes
-(`header_delegation`, and `m2m_jwt` with target headers) behave as AGT-048
-described.
+This is `auth_mode: user_oauth`, built as AGT-060 describes. The
+identity-assertion modes (`header_delegation`, and `m2m_jwt` with target
+headers) remain for gateways that implement that contract, and per-user access
+stays experimental until the validation in
+[#312](https://github.com/mappedsky/seizu/issues/312) completes.
 
 **Why:** the identity-assertion contract asked the gateway to trust Seizu's word
 for who the user is. That is impersonation, and every open-source gateway
@@ -3367,3 +3378,148 @@ administration.
 - replay a tool call after recovery;
 - keep a grant anywhere but the vault, or let one reach logs, model context or
   the sandbox.
+
+## AGT-060 — The connect callback trusts only its own browser and issuer, and one process refreshes a grant at a time
+
+**Applies to:** `reporting/services/external_mcp_oauth.py`,
+`reporting/routes/chat_connections.py`, `external_mcp._session`
+
+**What happens when a user connects:** the connect request stores the OAuth
+state, PKCE verifier, user and gateway in an encrypted, path-scoped
+`seizu_mcp_connect` cookie. The callback completes only for the browser
+presenting that cookie, with a matching state.
+
+**Why:** server-side state keyed by `state` alone fails to a linking attack. An
+attacker starts a connection, sends the authorization URL to a victim, and the
+victim's authorization is stored under the attacker's Seizu user, who then acts
+as the victim at the gateway. Binding the response to the initiating browser is
+what refuses it. The cookie also needs no table and expires on its own.
+
+**The callback address is configured, never derived.** A review reproduced the
+linking attack around the cookie: with the redirect URI built from the connect
+request's `Host`, an attacker connected with their own host, kept the cookie,
+and sent the authorization URL to a victim. The victim's code reached the
+attacker's server, and the attacker redeemed it with their cookie. So
+`MCP_EXTERNAL_OAUTH_REDIRECT_URI` is required. The cookie's path comes from it,
+so a proxy that mounts Seizu under a prefix still gets the cookie back.
+
+**The response must come from the expected issuer (RFC 9207).** The cookie
+records the issuer the request went to. A supplied `iss` must equal it exactly,
+and a server that advertises `authorization_response_iss_parameter_supported`
+must supply one. PKCE does not stop authorization-server mix-up, which this
+does, and the review confirmed a mismatched `iss` was being accepted.
+
+**Discovery is pinned to the proxy.** The protected-resource metadata, and the
+resource it names, must be on the configured proxy's origin. The
+authorization-server metadata must name exactly the issuer it was fetched for
+(RFC 8414 §3.3). Without these checks a gateway response could redirect Seizu's
+tokens and client secret to another host. The token endpoint is therefore
+stored inside the grant's ciphertext (STO-015), not looked up again on refresh.
+
+**A pre-registered client names its issuer.** Those checks prove the metadata is
+self-consistent, not that it belongs to the server the client was registered
+with: a compromised gateway can advertise a server of its own, and a review
+reproduced the configured secret reaching its token endpoint. So `oauth.issuer`
+is required with `oauth.client_id`. Discovery picks that issuer from the
+gateway's list or refuses, and a grant naming another issuer is never refreshed
+with the configured secret. A dynamic registration is bound to the server that
+issued it already, since the vault looks it up by issuer.
+
+**The metadata says S256 or Seizu does not proceed.** The MCP authorization
+specification treats absent `code_challenge_methods_supported` as no PKCE.
+
+**A grant without a refresh token is refused at connect.** It would serve
+interactive turns for an hour and then fail every detached run. Refusing it says
+so at the point the user can still fix it.
+
+**Refresh:**
+- An access token within a minute of expiry is refreshed.
+- Only the holder of the grant's refresh claim (STO-015) spends its refresh
+  token. Others in any process wait, reloading, and use what the holder wrote.
+  Callers in one process queue on a lock first, so they do not poll the claim.
+- The holder reloads after claiming, in case the previous holder refreshed, and
+  its whole refresh is bounded by a deadline shorter than the lease.
+- The write is conditional on the revision read, which also covers writers
+  outside the claim, such as a reconnect.
+- A refused write is authoritative: the refreshed token is returned only once
+  it is stored. Otherwise the current grant decides. No grant means the user
+  disconnected, and the call fails. A different refresh token means a
+  reconnect, whose grant is used; if it must be refreshed, that happens back
+  in the claim loop under a claim of its own, because a disconnect deleted
+  the row the old claim was on. The same refresh
+  token means only the access token was cleared (a 401), so the rotation is
+  written again.
+- An `invalid_grant` counts as revoked only if the reload shows a different,
+  fresh grant.
+
+Returning the refreshed token after a refused write handed a caller a token
+from a grant that was no longer stored: one the user had just replaced by
+reconnecting. Discarding it in every case is wrong too. When only the access
+token was cleared, the grant is unchanged, its old refresh token is already
+spent at a rotating gateway, and dropping the new one strands the grant.
+
+Conditional writes alone were not enough. Against Pomerium v0.34.2, two
+refreshes of one token sent at once both succeeded, and the version check kept
+one. But a review reproduced the other ordering: the loser's `invalid_grant`
+arrived before the winner committed, so its reload found the old grant and it
+reported the user disconnected. A gateway that detects refresh-token reuse may
+also revoke the winner. A per-process lock did nothing across the web and
+Temporal workers.
+
+**A 401 with the user's token is `authorization_required`, never a service
+failure.** It drops the stored access token, so the next use refreshes, and the
+call is not retried (the no-replay rule in AGT-059). With `user_oauth` the
+token is the user's, so the refusal is theirs to fix by connecting again.
+
+**Basic client authentication follows RFC 6749 §2.3.1 unless a proxy opts
+out.** Each value is form-encoded before Basic encoding. Pomerium answered
+"client secret mismatch" to an encoded secret containing `+` and `/`, because it
+compares the decoded header raw. Sending every secret raw would have been
+wrong too: a server that decodes, Authlib's for one, turns a literal `%2F` in a
+secret into `/`. So the workaround is `oauth.client_secret_basic_encoding:
+"unencoded"`, set per proxy, and the dev proxies set it.
+
+**What comes from the MCP SDK.** Metadata, token and registration models
+(`mcp.shared.auth`), discovery URL order, the `WWW-Authenticate` parser, PKCE
+generation and the registration usability check (`mcp.client.auth`). Not its
+`OAuthClientProvider`: it replays the request after authorizing, which AGT-059
+forbids, and has no browser binding, vault or claim. Issuers are compared as
+the server wrote them, not as the SDK's URL type renders them.
+
+**Disconnect deletes whatever revocation answers.** Pomerium v0.34.2 lists
+`/.pomerium/mcp/revoke` in its metadata but registers no handler for it, and
+answers 405 (observed live; its router has no revoke route). Revocation is
+logged when refused rather than blocking the delete: keeping a grant the user
+asked to remove would be worse than leaving the gateway's copy to expire.
+
+**Every response body is read against a size limit, as it streams.** Metadata,
+registration and token responses are refused past 256 KiB without being
+buffered first.
+
+**`MCP_EXTERNAL_CA_FILE` adds to the system trust store; it never replaces it.**
+`SSL_CERT_FILE` would replace the whole bundle for the process, so model APIs and
+everything else Seizu calls would stop verifying.
+
+**Pomerium and refresh-token rotation.** In the dev stack, two routes connected
+in one Pomerium sign-in each hold a copy of the identity provider's refresh
+token, which Pomerium refreshes to re-create the session. Authentik's default
+(`refresh_token_threshold: seconds=0`) replaced and revoked that token at the
+first route's refresh. The second route's refresh then failed with
+`invalid_grant`, every time. With the threshold at seven days (and a 365-day
+lifetime), both routes refreshed repeatedly. This is a property of Pomerium in
+front of any rotating identity provider, so the install guide tells operators to
+configure the provider rather than Seizu working around it.
+
+**Don't:**
+- complete a callback without the initiating cookie;
+- accept discovery metadata from another origin or issuer;
+- store a grant that has no refresh token;
+- derive the redirect URI from a request;
+- accept an authorization response whose `iss` differs, or lacks one the server
+  promised;
+- send a pre-registered client's secret to an issuer it was not configured with;
+- spend a refresh token without holding the grant's refresh claim;
+- overwrite a grant unconditionally after a refresh;
+- return a refreshed access token whose write was refused;
+- treat a user-token 401 as a service-credential failure, or retry the call
+  after one.

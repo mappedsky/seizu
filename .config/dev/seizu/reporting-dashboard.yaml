@@ -1950,6 +1950,11 @@ plugins:
     # running under the external-mcp profile and named in MCP_EXTERNAL_PROXIES.
     # Enabling it otherwise offers the model skills whose tools do not resolve.
     enabled: false
+  external_mcp_checks:
+    source: plugins/external-mcp-checks
+    # A fixture for the external-mcp profile. Each skill depends on one dev
+    # gateway, so it is offered only to a user who has connected that gateway.
+    enabled: true
   report_authoring:
     source: plugins/report-authoring
     enabled: true
