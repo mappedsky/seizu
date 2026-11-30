@@ -1095,6 +1095,18 @@ class SQLModelReportStore(ReportStore):
             )
             return [dict(row._mapping) for row in rows]
 
+    async def list_delegated_tokens_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        columns = (
+            col(DelegatedTokenRecord.user_id),
+            col(DelegatedTokenRecord.proxy_name),
+            col(DelegatedTokenRecord.resource),
+        )
+        async with AsyncSession(_get_engine()) as session:
+            rows = await session.execute(
+                sa_select(*columns).where(col(DelegatedTokenRecord.key_id) != key_id).order_by(*columns)
+            )
+            return [dict(row._mapping) for row in rows]
+
     async def put_delegated_token(self, record: dict[str, Any], *, expected_revision: str | None) -> bool:
         values = {
             "user_id": record["user_id"],
@@ -1193,6 +1205,14 @@ class SQLModelReportStore(ReportStore):
                 )
             ).first()
             return record.model_dump() if record is not None else None
+
+    async def list_oauth_clients_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        columns = (col(OAuthClientRecord.issuer), col(OAuthClientRecord.client_id))
+        async with AsyncSession(_get_engine()) as session:
+            rows = await session.execute(
+                sa_select(*columns).where(col(OAuthClientRecord.key_id) != key_id).order_by(*columns)
+            )
+            return [dict(row._mapping) for row in rows]
 
     async def put_oauth_client(self, record: dict[str, Any]) -> None:
         values = {**record, "created_at": datetime.now(UTC).isoformat()}

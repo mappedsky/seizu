@@ -181,6 +181,10 @@ class ReportStore(ABC):
         """Return this user's grant metadata (proxy, resource, key ID, timestamps), never ciphertext."""
 
     @abstractmethod
+    async def list_delegated_tokens_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        """Return ``user_id``/``proxy_name``/``resource`` of every grant whose key ID is not ``key_id``."""
+
+    @abstractmethod
     async def put_delegated_token(self, record: dict[str, Any], *, expected_revision: str | None) -> bool:
         """Write a delegated grant row carrying ``record["revision"]``; return whether it was written.
 
@@ -217,6 +221,10 @@ class ReportStore(ABC):
     @abstractmethod
     async def find_oauth_client(self, issuer: str, redirect_uri: str) -> dict[str, Any] | None:
         """Return the newest registration for this issuer and redirect URI, or None."""
+
+    @abstractmethod
+    async def list_oauth_clients_not_under(self, key_id: str) -> list[dict[str, Any]]:
+        """Return ``issuer``/``client_id`` of every registration whose key ID is not ``key_id``."""
 
     @abstractmethod
     async def put_oauth_client(self, record: dict[str, Any]) -> None:

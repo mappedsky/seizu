@@ -10,7 +10,9 @@ AUTH_PROFILE := $(shell grep -q 'DEVELOPMENT_ONLY_REQUIRE_AUTH=true' .env 2>/dev
 EXTERNAL_MCP_PROFILE := $(shell grep -q '^MCP_EXTERNAL_ENABLED=true' .env 2>/dev/null && echo '--profile external-mcp --profile auth' || echo '')
 # Automatically include the local trace collector when enabled in .env.
 OTEL_PROFILE := $(shell grep -q '^OTEL_COLLECTOR_ENABLED=true' .env 2>/dev/null && echo '--profile tracing' || echo '')
-COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE)
+# Automatically include the local KMS emulator when `make kms_enable` has run.
+KMS_PROFILE := $(shell grep -q '^KMS_EMULATOR_ENABLED=true' .env 2>/dev/null && echo '--profile kms' || echo '')
+COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE) $(KMS_PROFILE)
 
 # The environment lives in the image, so a dependency change is a rebuild. A
 # `uv sync` in `docker compose run --rm` is discarded with the container it ran
@@ -310,6 +312,20 @@ external_mcp_enable:
 external_mcp_disable:
 	@python3 scripts/dev_external_mcp.py disable
 	@echo "External MCP disabled in .env. Run 'make down && make up' to apply."
+
+.PHONY: kms_enable
+kms_enable:
+	@python3 scripts/dev_kms.py enable
+	@echo "KMS emulator enabled. Run 'make down && make up'; browsers sign in again, and existing vault grants still open."
+
+.PHONY: kms_disable
+kms_disable:
+	@python3 scripts/dev_kms.py disable
+	@echo "KMS emulator disabled in .env. Run 'make down && make up'; anything sealed under it no longer opens."
+
+.PHONY: reseal_vault
+reseal_vault:
+	docker compose $(COMPOSE_PROFILES) run --rm seizu uv run --frozen --no-sync python -m reporting.commands.reseal_vault
 
 .PHONY: apoc_enable
 apoc_enable:

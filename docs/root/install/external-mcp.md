@@ -333,6 +333,7 @@ falls back to another credential.
 | --- | --- |
 | `DELEGATED_TOKEN_ENCRYPTION_KEYS` | Vault keys, separate from the session key. Required by the web service and the Temporal worker. |
 | `SESSION_TOKEN_ENCRYPTION_KEY` | Encrypts the connect cookie, as it does the session cookie. |
+| `DELEGATED_TOKEN_KMS_KEY_ID`, `SESSION_TOKEN_KMS_KEY_ID` | Optional: AWS KMS in place of the two local keys above ([AWS KMS encryption](kms.md)). |
 | `MCP_EXTERNAL_CA_FILE` | Extra CA trusted for proxies and their OAuth endpoints, on top of the system store. |
 | `MCP_EXTERNAL_OAUTH_REDIRECT_URI` | Required. The callback's absolute browser-facing URL, registered with each gateway. |
 

@@ -102,6 +102,27 @@ services:
       - ./.compose/elasticmq/.elasticmq.conf:/opt/elasticmq.conf
     networks:
       database:
+  # ── Local KMS emulator ───────────────────────────────────────────────────
+  # `make kms_enable && make down && make up` points session and vault
+  # encryption at it (scripts/dev_kms.py writes the seed and .env settings).
+  kms:
+    image: nsmithuk/local-kms:3.11.7@sha256:360d7377b6f3687c89a622236791e4fa3f7316366267b437829edbdfa8a5fc60
+    profiles:
+      - kms
+    environment:
+      # Keep in step with ENCRYPTION_KMS_REGION in scripts/dev_kms.py.
+      - KMS_REGION=us-east-1
+      - KMS_SEED_PATH=/init/seed.yaml
+    volumes:
+      # Holds the key material, so ciphertexts outlive the container.
+      - ./.compose/kms/seed.yaml:/init/seed.yaml:ro
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      database:
   neo4j:
     image: neo4j:5.26
     restart: unless-stopped
@@ -396,6 +417,10 @@ services:
         condition: service_healthy
       postgres-create-chat-checkpoint-db:
         condition: service_completed_successfully
+      # Only with the kms profile; startup checks KMS before serving.
+      kms:
+        condition: service_healthy
+        required: false
     environment:
       - NEO4J_URI=bolt://neo4j:7687
       - MCP_GRAPH_QUERY_REJECT_UNINDEXED
@@ -536,6 +561,17 @@ services:
       - MCP_EXTERNAL_PROXIES
       # Token vault keys (id:base64key[,...]); separate from the session key.
       - DELEGATED_TOKEN_ENCRYPTION_KEYS
+      # KMS for the vault (make kms_enable). The worker is deliberately not given
+      # SESSION_TOKEN_KMS_KEY_ID: it never opens browser sessions.
+      - DELEGATED_TOKEN_KMS_KEY_ID
+      - DELEGATED_TOKEN_KMS_CACHE_SECONDS
+      - DELEGATED_TOKEN_KMS_CACHE_MAX_ENTRIES
+      - ENCRYPTION_KMS_REGION
+      - ENCRYPTION_KMS_ENDPOINT_URL
+      - ENCRYPTION_KMS_CA_BUNDLE
+      - ENCRYPTION_KMS_ACCESS_KEY_ID
+      - ENCRYPTION_KMS_SECRET_ACCESS_KEY
+      - ENCRYPTION_KMS_TIMEOUT_SECONDS
       - MCP_EXTERNAL_CA_FILE
       - MCP_EXTERNAL_OAUTH_REDIRECT_URI
       - MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE
@@ -641,6 +677,10 @@ services:
         condition: service_healthy
       postgres-create-chat-checkpoint-db:
         condition: service_completed_successfully
+      # Only with the kms profile; startup checks KMS before serving.
+      kms:
+        condition: service_healthy
+        required: false
     environment:
       - HOST=0.0.0.0
       - ACTION_CONFIRMATION_TTL_SECONDS
@@ -853,6 +893,17 @@ services:
       - MCP_EXTERNAL_PROXIES
       # Token vault keys (id:base64key[,...]); separate from the session key.
       - DELEGATED_TOKEN_ENCRYPTION_KEYS
+      # KMS for the session cookies and the vault (make kms_enable).
+      - SESSION_TOKEN_KMS_KEY_ID
+      - DELEGATED_TOKEN_KMS_KEY_ID
+      - DELEGATED_TOKEN_KMS_CACHE_SECONDS
+      - DELEGATED_TOKEN_KMS_CACHE_MAX_ENTRIES
+      - ENCRYPTION_KMS_REGION
+      - ENCRYPTION_KMS_ENDPOINT_URL
+      - ENCRYPTION_KMS_CA_BUNDLE
+      - ENCRYPTION_KMS_ACCESS_KEY_ID
+      - ENCRYPTION_KMS_SECRET_ACCESS_KEY
+      - ENCRYPTION_KMS_TIMEOUT_SECONDS
       - MCP_EXTERNAL_CA_FILE
       - MCP_EXTERNAL_OAUTH_REDIRECT_URI
       - MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE

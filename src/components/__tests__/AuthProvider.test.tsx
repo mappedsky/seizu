@@ -5,6 +5,7 @@ import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
 import AuthProvider, {
   _resetInflightRefreshForTests,
+  unavailableRetryDelayMs,
 } from 'src/components/AuthProvider';
 
 const AUTH_CONFIG_REQUIRED = {
@@ -156,6 +157,80 @@ describe('AuthProvider', () => {
     });
   });
 
+  it('retries a 503 refresh instead of starting a login', async () => {
+    // The server keeps the cookie on 503 (identity provider or key service
+    // unreachable), so the next attempt can succeed with no login at all.
+    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    refreshSpy
+      .mockRejectedValueOnce(
+        new authClient.AuthRequestError(
+          503,
+          'Encryption service unavailable',
+          3,
+        ),
+      )
+      .mockResolvedValue({
+        access_token: 'AT-AFTER-OUTAGE',
+        expires_in: 300,
+        token_type: 'Bearer',
+      });
+
+    render(
+      <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
+        <AuthProvider>
+          <ChildThatReadsAuth />
+        </AuthProvider>
+      </AuthConfigContext.Provider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('token').textContent).toBe('AT-AFTER-OUTAGE');
+      },
+      { timeout: 10_000 },
+    );
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+    expect(beginLoginSpy).not.toHaveBeenCalled();
+    // Retry-After (3s) outweighs the first backoff step (2s).
+    const scheduledDelays = setTimeoutSpy.mock.calls.map((call) => call[1]);
+    expect(scheduledDelays).toContain(3_000);
+
+    setTimeoutSpy.mockRestore();
+    randomSpy.mockRestore();
+  });
+
+  it('retries when the login endpoint answers 503', async () => {
+    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const assignMock = withMockLocation('http://test/reports/abc');
+    refreshSpy.mockRejectedValue(
+      new authClient.AuthRequestError(401, 'No session'),
+    );
+    beginLoginSpy
+      .mockRejectedValueOnce(
+        new authClient.AuthRequestError(503, 'OIDC provider unavailable'),
+      )
+      .mockResolvedValue({ authorize_url: 'http://idp/authorize?state=1' });
+
+    render(
+      <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
+        <AuthProvider>
+          <ChildThatReadsAuth />
+        </AuthProvider>
+      </AuthConfigContext.Provider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(assignMock).toHaveBeenCalledWith('http://idp/authorize?state=1');
+      },
+      { timeout: 10_000 },
+    );
+    expect(beginLoginSpy).toHaveBeenCalledTimes(2);
+
+    randomSpy.mockRestore();
+  });
+
   it('does not auto-start login on the logged-out page', async () => {
     withMockLocation('http://test/logged-out');
     render(
@@ -242,5 +317,38 @@ describe('AuthProvider', () => {
     expect(scheduledDelays).toContain(270_000);
 
     setTimeoutSpy.mockRestore();
+  });
+});
+
+describe('unavailableRetryDelayMs', () => {
+  let randomSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+  });
+
+  afterEach(() => {
+    randomSpy.mockRestore();
+  });
+
+  it('backs off exponentially up to a minute', () => {
+    expect(unavailableRetryDelayMs(1, null)).toBe(2_000);
+    expect(unavailableRetryDelayMs(2, null)).toBe(4_000);
+    expect(unavailableRetryDelayMs(5, null)).toBe(32_000);
+    expect(unavailableRetryDelayMs(6, null)).toBe(60_000);
+    expect(unavailableRetryDelayMs(30, null)).toBe(60_000);
+  });
+
+  it('never retries sooner than Retry-After, within the same cap', () => {
+    expect(unavailableRetryDelayMs(1, 5)).toBe(5_000);
+    expect(unavailableRetryDelayMs(4, 5)).toBe(16_000);
+    expect(unavailableRetryDelayMs(1, 3_600)).toBe(60_000);
+  });
+
+  it('jitters by up to 20% either way', () => {
+    randomSpy.mockReturnValue(0);
+    expect(unavailableRetryDelayMs(1, null)).toBe(1_600);
+    randomSpy.mockReturnValue(0.999_999);
+    expect(unavailableRetryDelayMs(1, null)).toBe(2_400);
   });
 });

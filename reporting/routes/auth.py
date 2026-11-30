@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from reporting import settings
-from reporting.services import oauth_client, oauth_state_cookie, session_cookie
+from reporting.services import encryption, oauth_client, oauth_state_cookie, session_cookie
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +365,10 @@ async def auth_logout(
             refresh_token = session_payload.refresh_token
             id_token = session_payload.id_token
         except session_cookie.SessionCookieError:
+            refresh_token = None
+        except encryption.CipherUnavailable:
+            # Logout still clears the cookie; only the IDP revocation is lost.
+            logger.warning("Could not open the session cookie on logout; skipping refresh-token revocation")
             refresh_token = None
 
     post_logout_url = await oauth_client.build_post_logout_url(

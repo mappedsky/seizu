@@ -13,9 +13,13 @@ After AES-GCM decryption, the payload is a JSON object with four fields:
                  advertises a fresh lifetime, the auth route rolls this value
                  forward to match the new token.
 
-Wire format: ``base64url(nonce || ciphertext_and_tag)`` where the plaintext
-is the JSON-encoded payload above. AES-GCM provides authenticated encryption,
-so tampering with any byte yields a decryption error.
+Wire format: ``base64url(sealed)``, where ``sealed`` is whatever
+``encryption.session_cipher`` produces from the JSON-encoded payload above:
+``nonce || ciphertext_and_tag`` under the local key, or the KMS envelope format
+under ``SESSION_TOKEN_KMS_KEY_ID``. Both are authenticated, so tampering with
+any byte yields a decryption error. A KMS outage raises
+``encryption.CipherUnavailable`` rather than ``SessionCookieError``, so the
+cookie is never cleared because the key service did not answer.
 """
 
 from __future__ import annotations

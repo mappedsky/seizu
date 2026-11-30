@@ -68,6 +68,7 @@ Documentation
     install/mcp-toolsets
     install/agent-plugins
     install/external-mcp
+    install/kms
 
 .. toctree::
     :caption: Development

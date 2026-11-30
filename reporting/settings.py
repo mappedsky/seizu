@@ -279,11 +279,68 @@ SESSION_TOKEN_ENCRYPTION_KEY = str_env("SESSION_TOKEN_ENCRYPTION_KEY", "")
 #
 # Rotation: prepend a new key, keep the old ones until no stored grant uses
 # them (each row records its key ID, and a grant is re-encrypted with the
-# current key whenever it is rewritten), then drop the old entry. Removing a
+# current key whenever it is rewritten; `python -m
+# reporting.commands.reseal_vault` re-encrypts the rest), then drop the old
+# entry. Not needed when DELEGATED_TOKEN_KMS_KEY_ID is set and nothing is left
+# under it. Removing a
 # key that grants still use makes those grants unreadable: their owners must
 # reconnect. Empty: the vault is unavailable, and anything that reads or
 # writes a grant fails with an error naming this setting.
 DELEGATED_TOKEN_ENCRYPTION_KEYS = str_env("DELEGATED_TOKEN_ENCRYPTION_KEYS", "")
+
+# AWS KMS in place of the local keys above, one setting per purpose. Each takes
+# a key ID, key ARN, alias name (alias/...) or alias ARN of a symmetric
+# encryption key. Every value is sealed under its own data key from KMS, so
+# each encrypt and decrypt is one KMS call, checked by IAM and recorded in
+# CloudTrail. KMS rotates the key's backing material itself; nothing here
+# changes on rotation.
+#
+# Both may name the same key: every call carries the encryption context
+# {"seizu:purpose": "session" | "delegated-token", "seizu:deployment":
+# SEIZU_DEPLOYMENT_ID}, which key policies and IAM conditions can match to
+# give the web service both purposes and the Temporal worker only
+# "delegated-token" (see docs/root/install/kms.md). A grant without a
+# kms:EncryptionContext:seizu:purpose condition opens every purpose.
+#
+# SESSION_TOKEN_KMS_KEY_ID replaces SESSION_TOKEN_ENCRYPTION_KEY; setting or
+# changing it signs every browser out once. Web service only.
+SESSION_TOKEN_KMS_KEY_ID = str_env("SESSION_TOKEN_KMS_KEY_ID", "")
+# DELEGATED_TOKEN_KMS_KEY_ID encrypts new grants. While
+# DELEGATED_TOKEN_ENCRYPTION_KEYS is also set, grants sealed under it still
+# open, and each is re-sealed under KMS when next written; `python -m
+# reporting.commands.reseal_vault` re-seals the rest so that setting can be
+# removed. Web service and Temporal worker.
+DELEGATED_TOKEN_KMS_KEY_ID = str_env("DELEGATED_TOKEN_KMS_KEY_ID", "")
+# How long, in seconds, each process keeps a grant or client registration it
+# opened or wrote under DELEGATED_TOKEN_KMS_KEY_ID, so loading an unchanged row
+# again makes no KMS call. The row is still read on every load, so a refresh,
+# reconnect or disconnect elsewhere takes effect at once; this only bounds how
+# long an opened value stays in memory, and how long a process keeps working
+# through a KMS outage on grants it already holds. 0 decrypts on every load.
+# Unused without KMS.
+DELEGATED_TOKEN_KMS_CACHE_SECONDS = int_env("DELEGATED_TOKEN_KMS_CACHE_SECONDS", 300)
+# Most opened values one process keeps; the least recently used go first.
+DELEGATED_TOKEN_KMS_CACHE_MAX_ENTRIES = int_env("DELEGATED_TOKEN_KMS_CACHE_MAX_ENTRIES", 1000)
+
+# Region of the KMS keys above. Empty uses the AWS default chain
+# (AWS_REGION / AWS_DEFAULT_REGION / config file). Credentials always come
+# from the default chain unless the two emulator-only settings below are set.
+ENCRYPTION_KMS_REGION = str_env("ENCRYPTION_KMS_REGION", "")
+# Endpoint override for a local KMS emulator (e.g. http://kms:8080). Empty
+# uses the AWS endpoint for the region.
+ENCRYPTION_KMS_ENDPOINT_URL = str_env("ENCRYPTION_KMS_ENDPOINT_URL", "")
+# CA bundle file used to verify ENCRYPTION_KMS_ENDPOINT_URL, applied to the KMS
+# client only. Empty uses the system trust store.
+ENCRYPTION_KMS_CA_BUNDLE = str_env("ENCRYPTION_KMS_CA_BUNDLE", "")
+# Static credentials for an emulator that ignores them but still needs a signed
+# request. Leave empty against real KMS, so the default credential chain
+# (role, instance profile, SSO) is used.
+ENCRYPTION_KMS_ACCESS_KEY_ID = str_env("ENCRYPTION_KMS_ACCESS_KEY_ID", "")
+ENCRYPTION_KMS_SECRET_ACCESS_KEY = str_env("ENCRYPTION_KMS_SECRET_ACCESS_KEY", "")
+# Connect and read timeout for each KMS call, in seconds. A login or token
+# refresh waits on it, so keep it short; failed calls are retried up to
+# three attempts in total.
+ENCRYPTION_KMS_TIMEOUT_SECONDS = int_env("ENCRYPTION_KMS_TIMEOUT_SECONDS", 5)
 
 # Name of the session cookie that carries the encrypted IDP refresh token.
 SESSION_COOKIE_NAME = str_env("SESSION_COOKIE_NAME", "seizu_session")

@@ -88,6 +88,10 @@ async def list_delegated_tokens(user_id: str) -> list[dict[str, Any]]:
     return await get_store().list_delegated_tokens(user_id)
 
 
+async def list_delegated_tokens_not_under(key_id: str) -> list[dict[str, Any]]:
+    return await get_store().list_delegated_tokens_not_under(key_id)
+
+
 async def put_delegated_token(record: dict[str, Any], *, expected_revision: str | None) -> bool:
     return await get_store().put_delegated_token(record, expected_revision=expected_revision)
 
@@ -114,6 +118,10 @@ async def get_oauth_client(issuer: str, client_id: str) -> dict[str, Any] | None
 
 async def find_oauth_client(issuer: str, redirect_uri: str) -> dict[str, Any] | None:
     return await get_store().find_oauth_client(issuer, redirect_uri)
+
+
+async def list_oauth_clients_not_under(key_id: str) -> list[dict[str, Any]]:
+    return await get_store().list_oauth_clients_not_under(key_id)
 
 
 async def put_oauth_client(record: dict[str, Any]) -> None:

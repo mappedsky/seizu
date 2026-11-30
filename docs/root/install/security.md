@@ -18,6 +18,7 @@ This page covers the recommended production posture for Seizu and the Neo4j hard
 - Run Seizu and Neo4j behind TLS at the network edge.
 - Keep Seizu, Neo4j, APOC, and base container images patched.
 - Protect graph data, report-store data, logs, backups, and config files with the same care as production credentials.
+- Consider [AWS KMS](kms.md) for session and token-vault encryption, so no long-lived encryption key lives in configuration.
 
 ## Seizu authentication
 
