@@ -949,10 +949,90 @@ cannot satisfy it and gets `session` storage only.
 
 **Remediation stays on E2B.** It needs templates, per-command environments,
 streaming and one sandbox reaching another's port; `agent_config_error` refuses
-it on any other provider before a run starts.
+it on any other provider before a run starts. *Superseded by SBX-022:
+remediation now runs on Bedrock too, on a runtime of its own.*
 
 **Don't:** switch to the command API to drop the image — the CloudWatch logging
 is the reason, not convenience. **Don't** update the runtime on every startup to
 "make sure": with session storage that erases every conversation's files.
 **Don't** drop the marker check because resumes usually work; the failure it
 catches is silent.
+
+## SBX-022 — The coding agent runs on Bedrock on a runtime of its own, through polled `exec` commands
+
+**Applies to:** `reporting/services/sandbox_bedrock.py` (`RuntimeSpec`,
+`BedrockSandboxBackend.run_bash_streaming`),
+`reporting/services/sandbox_bedrock_runtime.py`,
+`reporting/services/sandbox_protocol.py` (`exec_*`, `EXEC_CAPABILITY`),
+`reporting/services/sandbox_agent.py` (`SANDBOX_AGENT_MODEL_PROVIDER`),
+`reporting/services/sandbox_remediation.py`
+
+With the agent on bedrock (`SANDBOX_AGENT_SANDBOX_PROVIDER`, default
+`SANDBOX_PROVIDER`), both remediation sandboxes are sessions of a **second**
+AgentCore runtime (`SANDBOX_AGENT_BEDROCK_*`). It has internet access and no
+storage, and its image lists the `exec` capability. A phase is `exec_start`,
+then `exec_read` long-polled by offset until done, then `exec_kill`. With
+`SANDBOX_AGENT_MODEL_PROVIDER=bedrock` the agent calls models through Bedrock
+using the runtime's role or a Bedrock API key, and the credential proxy is
+refused.
+
+**Why a runtime of its own.** The agent needs three things the chat sandbox
+must not have: internet access, a role that can call `bedrock:InvokeModel`, and
+an image with git, gh, node and the CLI. Network and role belong to the
+runtime, not the session (SBX-021). A shared runtime would hand every chat
+sandbox, and the security-graph results written into it, the agent's reach.
+`settings.sandbox_agent_bedrock_configuration_errors` refuses a configuration
+naming the same runtime for both.
+
+**Why no storage.** Nothing in a run is worth keeping. Session storage is 1 GB,
+and a clone with its installed dependencies exceeds it. S3's object semantics
+break git, which takes its locks by rename. With no mount, a session leaked by
+a dead worker leaves nothing behind once it stops, so there is nothing to reap
+and teardown is a single stop. The session's maximum lifetime is derived from
+`REMEDIATION_TIMEOUT_SECONDS`, the bound E2B is given per sandbox, because
+AgentCore takes it per runtime.
+
+**Why poll instead of holding one invocation.** A synchronous
+`InvokeAgentRuntime` is bounded at 15 minutes, and an agent phase can run for
+`REMEDIATION_TIMEOUT_SECONDS` (30 minutes by default). Holding a streaming
+response open would make a dropped connection end the run with the command's
+state unknown. Polling makes every call retryable without breaking SBX-021's
+rule that code never runs twice. The command id is Seizu's, so a repeated
+`exec_start` starts nothing, and reading by offset or killing twice changes
+nothing. The 20-second wait keeps a quiet command to a few requests a minute;
+`/ping` reports the session busy while a command runs, so the idle timeout
+cannot stop it in between.
+
+**Why the env travels in the request.** This is WF-005's per-command isolation:
+the GitHub token reaches setup, guard and push and never the agent. AgentCore
+does not log `InvokeAgentRuntime` payloads, which is SBX-021's reason for the
+protocol over the command API. The image must neither log the env nor keep it
+once the process has started. The conformance checker tests that an env does
+not reach a later command.
+
+**Why no proxy.** The proxy exists because the Anthropic and OpenAI APIs issue
+no short-lived credentials (WF-007). Bedrock does: the role's credentials come
+from the VM's metadata service and expire within hours, and
+`SANDBOX_AGENT_API_KEY_COMMAND` can mint a short-term Bedrock API key. Either
+way a stolen credential is short-lived, which is what the proxy bought, without
+a third sandbox, a LiteLLM install, or the unverified CLI-to-LiteLLM wire. The
+proxy also needs one sandbox to reach another's port, which AgentCore does not
+offer. The cost is spend: the proxy capped a run in memory, and nothing caps it
+here. Untrusted code can use the role's credentials until they expire, so the
+role must allow `InvokeModel` only on the models the agent uses. Account-level
+Bedrock quotas are the backstop.
+
+**The isolation is unchanged.** The push sandbox is a fresh session, and so a
+fresh microVM that never ran the agent. It carries the same role, but that role
+grants nothing on GitHub.
+
+**Unverified:** that Claude Code and opencode pick up the role's credentials
+from the AgentCore microVM's metadata service (MMDSv2, which the managed runtime
+requires) with no extra configuration. The AWS SDKs both CLIs use support it,
+but no live run has confirmed it yet; until one has, a minted Bedrock API key is
+the path that does not depend on it.
+
+**Don't:** run the agent on the chat sandbox's runtime, or give that runtime's
+role `InvokeModel`. **Don't** mount storage on the agent's runtime: nothing
+deletes it. **Don't** run a phase through `run_bash`: a single invocation bounds it, and
+it has no per-command env.

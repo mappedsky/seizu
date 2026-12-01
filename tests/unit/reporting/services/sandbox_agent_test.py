@@ -26,6 +26,18 @@ def _settings(**overrides: Any) -> ExitStack:
         "ANTHROPIC_API_KEY": "",
         "OPENAI_API_KEY": "",
         "DEEPSEEK_API_KEY": "",
+        "SANDBOX_AGENT_SANDBOX_PROVIDER": "",
+        "SANDBOX_AGENT_MODEL_PROVIDER": "",
+        "SANDBOX_BEDROCK_REGION": "us-west-2",
+        "SANDBOX_BEDROCK_RUNTIME_ARN": "",
+        "SANDBOX_BEDROCK_RUNTIME_NAME": "",
+        "SANDBOX_AGENT_BEDROCK_IMAGE": "123456789012.dkr.ecr.us-west-2.amazonaws.com/seizu-agent:1",
+        "SANDBOX_AGENT_BEDROCK_ROLE_ARN": "arn:aws:iam::123456789012:role/seizu-agent",
+        "SANDBOX_AGENT_BEDROCK_SUBNETS": [],
+        "SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS": [],
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_NAME": "",
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN": "",
+        "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME": True,
     }
     values.update(overrides)
     stack = ExitStack()
@@ -49,10 +61,133 @@ def test_agent_config_error_needs_a_key() -> None:
         assert sandbox_agent.agent_config_error() is None
 
 
-def test_agent_config_error_requires_the_e2b_provider() -> None:
-    """Coding-agent runs need E2B-only features (SBX-021); say so before a run starts."""
+def test_the_agent_follows_the_sandbox_provider_unless_told_otherwise() -> None:
+    with _settings(SANDBOX_PROVIDER="bedrock"):
+        assert sandbox_agent.sandbox_provider() == "bedrock"
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_SANDBOX_PROVIDER="e2b"):
+        assert sandbox_agent.sandbox_provider() == "e2b"
+    with _settings(SANDBOX_AGENT_SANDBOX_PROVIDER="docker", SANDBOX_AGENT_API_KEY="sk-x"):
+        assert "e2b or bedrock" in (sandbox_agent.agent_config_error() or "")
+
+
+def test_the_agent_on_bedrock_needs_its_own_runtime_configured() -> None:
+    """The agent runs on a runtime of its own (SBX-022); a run is refused until it is configured."""
     with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="sk-x"):
-        assert "SANDBOX_PROVIDER=e2b" in (sandbox_agent.agent_config_error() or "")
+        assert sandbox_agent.agent_config_error() is None
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="sk-x", SANDBOX_AGENT_BEDROCK_IMAGE=""):
+        assert "SANDBOX_AGENT_BEDROCK_IMAGE" in (sandbox_agent.agent_config_error() or "")
+    with _settings(
+        SANDBOX_PROVIDER="bedrock",
+        SANDBOX_AGENT_API_KEY="sk-x",
+        SANDBOX_BEDROCK_RUNTIME_NAME="shared",
+        SANDBOX_AGENT_BEDROCK_RUNTIME_NAME="shared",
+    ):
+        assert "cannot share the chat sandbox's runtime" in (sandbox_agent.agent_config_error() or "")
+
+
+def test_the_credential_proxy_is_e2b_only() -> None:
+    with _settings(
+        SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="sk-x", SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True
+    ):
+        assert "runs on E2B only" in (sandbox_agent.agent_config_error() or "")
+
+
+# ---------------------------------------------------------------------------
+# Models through Amazon Bedrock (SANDBOX_AGENT_MODEL_PROVIDER=bedrock)
+# ---------------------------------------------------------------------------
+
+
+def test_bedrock_models_on_a_bedrock_sandbox_need_no_key() -> None:
+    """The runtime's role is the credential, so nothing is configured and nothing is exported."""
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", ANTHROPIC_API_KEY="sk-global"):
+        assert sandbox_agent.agent_config_error() is None
+        provider = sandbox_agent.PROVIDERS["claude"]
+        key_envs, fallback, err = sandbox_agent.resolve_key_envs_and_fallback(provider)
+        # The Anthropic key is never a fallback for Bedrock.
+        assert (key_envs, fallback, err) == (("AWS_BEARER_TOKEN_BEDROCK",), "", None)
+        env = sandbox_agent.build_agent_env(provider, key_envs, "", None)
+    assert env == {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}
+
+
+def test_bedrock_models_with_a_key_export_it_as_a_bedrock_api_key() -> None:
+    with _settings(
+        SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+        SANDBOX_AGENT_API_KEY_COMMAND="mint-bedrock-key",
+        SANDBOX_AGENT_MODEL="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    ):
+        assert sandbox_agent.agent_config_error() is None
+        provider = sandbox_agent.PROVIDERS["claude"]
+        key_envs, _fallback, _err = sandbox_agent.resolve_key_envs_and_fallback(provider)
+        env = sandbox_agent.build_agent_env(provider, key_envs, "bedrock-api-key-x", None)
+    assert env == {
+        "AWS_BEARER_TOKEN_BEDROCK": "bedrock-api-key-x",
+        "AWS_REGION": "us-west-2",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "ANTHROPIC_MODEL": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    }
+
+
+def test_bedrock_models_on_e2b_need_a_bedrock_api_key() -> None:
+    with _settings(SANDBOX_AGENT_MODEL_PROVIDER="bedrock", ANTHROPIC_API_KEY="sk-global"):
+        assert "needs a Bedrock API key" in (sandbox_agent.agent_config_error() or "")
+    with _settings(SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="bedrock-key"):
+        assert sandbox_agent.agent_config_error() is None
+
+
+def test_bedrock_models_need_no_proxy_and_no_gateway() -> None:
+    with _settings(
+        SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True
+    ):
+        assert "CREDENTIAL_PROXY_ENABLED does not apply" in (sandbox_agent.agent_config_error() or "")
+        assert sandbox_agent.use_credential_proxy(sandbox_agent.PROVIDERS["claude"]) is False
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_BASE_URL="u"):
+        assert "BASE_URL does not apply" in (sandbox_agent.agent_config_error() or "")
+
+
+def test_bedrock_models_need_a_region() -> None:
+    with (
+        _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_BEDROCK_REGION=""),
+        patch("boto3.session.Session") as session,
+    ):
+        session.return_value.region_name = None
+        assert "needs an AWS region" in (sandbox_agent.agent_config_error() or "")
+        session.return_value.region_name = "eu-west-1"
+        assert sandbox_agent.agent_config_error() is None
+        assert sandbox_agent.bedrock_model_region() == "eu-west-1"
+
+
+def test_bedrock_models_per_cli() -> None:
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_PROVIDER="codex"):
+        assert "cannot call models through Amazon Bedrock" in (sandbox_agent.agent_config_error() or "")
+    with _settings(
+        SANDBOX_PROVIDER="bedrock",
+        SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+        SANDBOX_AGENT_PROVIDER="opencode",
+        SANDBOX_AGENT_MODEL="deepseek/deepseek-v4-pro",
+    ):
+        assert '"amazon-bedrock/<model id>"' in (sandbox_agent.agent_config_error() or "")
+    model = "amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    with _settings(
+        SANDBOX_PROVIDER="bedrock",
+        SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+        SANDBOX_AGENT_PROVIDER="opencode",
+        SANDBOX_AGENT_MODEL=model,
+    ):
+        assert sandbox_agent.agent_config_error() is None
+        provider = sandbox_agent.PROVIDERS["opencode"]
+        key_envs, _fallback, _err = sandbox_agent.resolve_key_envs_and_fallback(provider)
+        assert sandbox_agent.build_agent_env(provider, key_envs, "", None) == {
+            "AWS_REGION": "us-west-2",
+            "SEIZU_AGENT_MODEL": model,
+        }
+    # The prefix alone does not switch opencode to Bedrock credentials.
+    with _settings(SANDBOX_AGENT_PROVIDER="opencode", SANDBOX_AGENT_MODEL=model, SANDBOX_AGENT_API_KEY="k"):
+        assert "need SANDBOX_AGENT_MODEL_PROVIDER=bedrock" in (sandbox_agent.agent_config_error() or "")
+
+
+def test_an_unknown_model_provider_is_refused() -> None:
+    with _settings(SANDBOX_AGENT_MODEL_PROVIDER="vertex", SANDBOX_AGENT_API_KEY="k"):
+        assert "must be empty or 'bedrock'" in (sandbox_agent.agent_config_error() or "")
 
 
 def test_agent_config_error_proxy_constraints() -> None:

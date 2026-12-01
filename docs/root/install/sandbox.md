@@ -176,8 +176,9 @@ files are kept between turns in AgentCore session storage or in an S3 bucket.
 - **Network access is a property of the runtime.** Run it in VPC mode in private
   subnets without a NAT gateway to keep sandboxes off the internet. Seizu refuses
   to start a PUBLIC-mode runtime unless `SANDBOX_ALLOW_INTERNET=true`.
-- **CVE remediation is not supported.** It needs E2B's templates and
-  inter-sandbox networking; keep it on E2B.
+- **CVE remediation runs on a runtime of its own**, with internet access and
+  an image carrying git, gh and the agent CLI; see
+  [CVE remediation on Bedrock](cve-remediation.md#running-on-amazon-bedrock-agentcore).
 
 #### Sandbox storage
 
@@ -542,9 +543,12 @@ idle sweep described above.
 
 The `cve_dependency_remediation` [workflow](cve-remediation.html)
 drives a sandbox directly, with no chat session involved, to run a coding-agent
-CLI against a cloned repository with phase-isolated credentials. It shares
-`SANDBOX_API_KEY` and `SANDBOX_DOMAIN` and adds its own `REMEDIATION_*`
-settings. It requires `SANDBOX_PROVIDER=e2b`.
+CLI against a cloned repository with phase-isolated credentials. It runs on
+`SANDBOX_PROVIDER` unless `SANDBOX_AGENT_SANDBOX_PROVIDER` says otherwise, so
+chat and remediation can use different providers. On E2B it shares
+`SANDBOX_API_KEY` and `SANDBOX_DOMAIN`; on Bedrock it uses an AgentCore runtime
+of its own (`SANDBOX_AGENT_BEDROCK_*`), never the chat sandbox's, and shares
+only `SANDBOX_BEDROCK_REGION`.
 
 ---
 
