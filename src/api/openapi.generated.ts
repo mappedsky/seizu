@@ -2176,6 +2176,9 @@ export interface paths {
         /**
          * Connect
          * @description Start authorizing Seizu at a user_oauth gateway; the browser must follow the returned URL.
+         *
+         *     ``return_to`` names the app page to come back to after a successful
+         *     connection; without a usable one the browser returns to Chat Connections.
          */
         post: operations["connect_api_v1_chat_connections__proxy_name__connect_post"];
         delete?: never;
@@ -9797,7 +9800,9 @@ export interface operations {
     };
     connect_api_v1_chat_connections__proxy_name__connect_post: {
         parameters: {
-            query?: never;
+            query?: {
+                return_to?: string | null;
+            };
             header?: never;
             path: {
                 proxy_name: string;

@@ -1,11 +1,5 @@
 # External MCP proxies
 
-Per-user gateway delegation and recovery (`user_authorization`) are
-**experimental**. Use only in controlled deployments after validating the
-gateway's identity mapping and per-user authorization. See the
-[validation checklist](https://github.com/mappedsky/seizu/issues/312).
-This designation does not apply to ordinary shared-token external MCP access.
-
 Seizu's chat agent can discover and call tools on external MCP servers through
 an identity-aware proxy. The proxy remains responsible for authenticating to
 the external service, storing or rotating its credentials, and enforcing its
@@ -118,7 +112,7 @@ Each object accepts:
 | `token_env` | Name of the environment variable holding the bearer/M2M credential. The secret is never placed in the JSON. |
 | `client_credentials` | Automatic service-token acquisition for `m2m_jwt`; mutually exclusive with `token_env`. See below. |
 | `oauth` | `user_oauth` only: a pre-registered client (`client_id`, `client_secret_env`) and `scope`. Omit it for dynamic registration. |
-| `user_authorization` | Experimental: opt into per-user gateway access and durable status; contains the gateway's browser-facing `reauthorize_url`. |
+| `user_authorization` | Opt into per-user gateway access and durable status; contains the gateway's browser-facing `reauthorize_url`. |
 | `require_confirmation` | Fallback when a tool's annotations do not give clear confirmation guidance; default `true`. |
 | `enabled` | Disable one entry without deleting it; default `true`. |
 | `connect_timeout_seconds` / `read_timeout_seconds` | Per-operation HTTP bounds; defaults 10/300 seconds. |
@@ -257,7 +251,9 @@ SESSION_TOKEN_ENCRYPTION_KEY=<base64 32-byte key>
 the user's token is the whole identity. `user_authorization` is optional and
 only supplies the origin that URL elicitation recovery links must use.
 
-**Connecting.** **Connect** on Chat Connections:
+**Connecting.** **Connect** on Chat Connections, or on a gateway's page under
+MCP Toolsets when the gateway asks for authentication instead of listing its
+tools:
 
 1. Seizu sends an unauthenticated request to the proxy URL and follows its 401
    to the gateway's protected-resource metadata (RFC 9728) and authorization
@@ -267,6 +263,8 @@ only supplies the origin that URL elicitation recovery links must use.
    gateway as `resource`.
 4. The gateway redirects back to `MCP_EXTERNAL_OAUTH_REDIRECT_URI`. Seizu
    exchanges the code and stores the grant.
+5. The browser returns to the page **Connect** was pressed on. A failed
+   connection returns to Chat Connections, which says why.
 
 The callback is accepted only in the browser that started the connection. A
 short-lived, encrypted `seizu_mcp_connect` cookie, scoped to the callback path,
@@ -363,10 +361,10 @@ route.
 
 ## Per-user gateway contract and recovery
 
-This contract is experimental. A successful connection check or tool call does
-not establish that the gateway selected the correct user's upstream grant.
-Complete the [per-user validation checklist](https://github.com/mappedsky/seizu/issues/312)
-before relying on delegated access. Configuration and recovery behavior may change.
+A successful connection check or tool call does not establish that the gateway
+selected the correct user's upstream grant: Seizu asserts who the user is, and
+the gateway's identity mapping decides whose grant is used. Validate that mapping
+and the gateway's per-user authorization before relying on delegated access.
 
 Setting `user_authorization` opts into this contract for `m2m_jwt` or
 `header_delegation`. The gateway must authenticate Seizu and authorize its ability

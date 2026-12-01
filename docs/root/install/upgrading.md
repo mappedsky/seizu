@@ -191,16 +191,15 @@ page instead of receiving the payload as content.
 3. Deploy the setting the same way on the web service and `seizu-temporal-worker`
    if you run headless/scheduled chats that call confirmation-gated tools.
 
-### Per-user external MCP gateway access is experimental
+### Per-user external MCP gateway access
 
 Adopting `user_authorization` on an external MCP proxy is optional and new
 migrations `0012`/`0013` apply automatically. Read
 [external-mcp.md](external-mcp.md) and
-[AGT-059](../dev/decisions/chat-agent.md) before enabling it in production —
-per-user access is moving to delegated OAuth, tracked in
-[#312](https://github.com/mappedsky/seizu/issues/312). Shared-token external
-access (`bearer`/`m2m_jwt` without `user_authorization`) is unaffected and not
-covered by that caveat.
+[AGT-059](../dev/decisions/chat-agent.md) before enabling it in production;
+per-user access now goes through delegated OAuth (`auth_mode: user_oauth`).
+Shared-token external access (`bearer`/`m2m_jwt` without `user_authorization`)
+is unaffected.
 
 ### Trace content: prompts need a separate opt-in
 

@@ -51,6 +51,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Per-user external MCP access is no longer experimental.** The validation in
+  [#312](https://github.com/mappedsky/seizu/issues/312) is complete, so the
+  Chat Connections page drops its experimental banner and the docs drop the
+  designation. The page is redesigned: gateways are grouped by who has to act
+  (needs your action, not working, connected, not checked), each with its
+  status, recovery action and guidance, and a healthy connection's
+  **Reconnect** and **Disconnect** move into its row menu.
+- **Connect an external gateway from its toolset.** An external MCP toolset
+  whose gateway asks for authentication now shows what is wrong and how to fix
+  it (**Connect**, **Reconnect**, **Reauthorize** or **Check connection**) in
+  place of a placeholder `seizu_authenticate` tool, and a working one names its
+  connection status. A connection started there returns to that page; the
+  connect request takes an optional same-origin `return_to` under `/app/`.
 - **boto3/botocore 1.44.6**, for the AgentCore Runtime `s3BucketMount` API. The
   release is admitted ahead of the one-week cooldown by a dated
   `exclude-newer-package` entry, to be removed once the window passes it.

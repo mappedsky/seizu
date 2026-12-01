@@ -212,6 +212,28 @@ async def _connect(proxy, user=None, iss: str | None = GATEWAY) -> str:
     return start.authorization_url
 
 
+async def test_the_page_that_started_a_connection_comes_back_sealed(gateway, proxy):
+    start = await external_mcp_oauth.begin_connect(
+        proxy, _user(), REDIRECT, return_to="/app/toolsets/__external_deps__/tools"
+    )
+    state = parse_qs(urlsplit(start.authorization_url).query)["state"][0]
+    # Only the sealed cookie carries it: the gateway never sees where the
+    # browser goes back to.
+    assert "toolsets" not in start.authorization_url
+    result = await external_mcp_oauth.complete_connect(
+        start.cookie, state=state, code="the-code", iss=GATEWAY, proxies=[proxy]
+    )
+    assert result.return_to == "/app/toolsets/__external_deps__/tools"
+
+
+async def test_a_connection_started_without_a_page_has_none_to_return_to(gateway, proxy):
+    start, state = await _start(proxy)
+    result = await external_mcp_oauth.complete_connect(
+        start.cookie, state=state, code="the-code", iss=GATEWAY, proxies=[proxy]
+    )
+    assert result.return_to is None
+
+
 def _preregistered(**oauth) -> ExternalMCPProxy:
     return ExternalMCPProxy(
         name="deps",

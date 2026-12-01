@@ -174,7 +174,33 @@ async def test_connect_returns_the_authorization_url_and_binds_the_browser(oauth
     assert cookie.startswith("seizu_mcp_connect=sealed")
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie
     assert "Path=/api/v1/chat/connections/oauth/callback" in cookie
-    begin.assert_awaited_once_with(proxy, current, REDIRECT)
+    begin.assert_awaited_once_with(proxy, current, REDIRECT, return_to=None)
+
+
+@pytest.mark.parametrize(
+    ("requested", "sealed"),
+    [
+        ("/app/toolsets/__external_deps__/tools", "/app/toolsets/__external_deps__/tools"),
+        ("/app/toolsets/x?tab=1", "/app/toolsets/x?tab=1"),
+        ("https://attacker.test/app/", None),
+        ("//attacker.test/app/", None),
+        ("/\\attacker.test", None),
+        ("/api/v1/chat/connections/deps/grant", None),
+        ("app/toolsets", None),
+        ("", None),
+    ],
+)
+async def test_connect_seals_only_an_app_page_to_return_to(oauth_setup, mocker, requested, sealed):
+    app, proxy, current = oauth_setup
+    begin = mocker.patch.object(
+        chat_connections.external_mcp_oauth,
+        "begin_connect",
+        return_value=external_mcp_oauth.ConnectStart(authorization_url="https://deps.gateway.test/a", cookie="c"),
+    )
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        response = await client.post("/api/v1/chat/connections/deps/connect", params={"return_to": requested})
+    assert response.status_code == 200
+    begin.assert_awaited_once_with(proxy, current, REDIRECT, return_to=sealed)
 
 
 @pytest.mark.parametrize(
@@ -256,6 +282,32 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
     assert complete.await_args.kwargs["iss"] == "https://deps.gateway.test"
     invalidate.assert_called_once_with("owner")
     record.assert_awaited_once_with(proxy, "owner", "connected")
+
+
+@pytest.mark.parametrize(
+    ("sealed", "location"),
+    [
+        ("/app/toolsets/__external_deps__/tools", "/app/toolsets/__external_deps__/tools?connected=deps"),
+        ("/app/toolsets/x?tab=1", "/app/toolsets/x?tab=1&connected=deps"),
+        # Never trusted past the app, even from the sealed cookie.
+        ("//attacker.test/app/", "/app/chat/connections?connected=deps"),
+        (None, "/app/chat/connections?connected=deps"),
+    ],
+)
+async def test_callback_success_returns_to_the_page_that_started_it(oauth_setup, mocker, sealed, location):
+    app, _, _ = oauth_setup
+    mocker.patch.object(
+        chat_connections.external_mcp_oauth,
+        "complete_connect",
+        return_value=external_mcp_oauth.ConnectResult(proxy_name="deps", user_id="owner", return_to=sealed),
+    )
+    mocker.patch.object(external_mcp, "invalidate_user_discovery_cache")
+    mocker.patch.object(external_mcp_connections, "record")
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        client.cookies.set("seizu_mcp_connect", "sealed")
+        response = await client.get("/api/v1/chat/connections/oauth/callback?code=c&state=s")
+    assert response.status_code == 303
+    assert response.headers["location"] == location
 
 
 @pytest.mark.parametrize(

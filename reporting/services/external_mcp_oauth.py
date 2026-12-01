@@ -120,6 +120,8 @@ class ConnectStart:
 class ConnectResult:
     proxy_name: str
     user_id: str
+    #: The page that started the connection, as sealed at begin_connect.
+    return_to: str | None = None
 
 
 # ── transport ───────────────────────────────────────────────────────────────
@@ -460,12 +462,16 @@ def _b64url_decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-async def begin_connect(proxy: ExternalMCPProxy, user: CurrentUser, redirect_uri: str) -> ConnectStart:
+async def begin_connect(
+    proxy: ExternalMCPProxy, user: CurrentUser, redirect_uri: str, *, return_to: str | None = None
+) -> ConnectStart:
     """Return where to send the browser, and the cookie that must come back with it.
 
     ``redirect_uri`` must be the configured, trusted callback address, never one
     derived from the request: it is registered with the gateway and receives the
-    authorization code.
+    authorization code. ``return_to`` is an already-validated same-origin path
+    the callback sends the browser back to; it travels sealed in the cookie, so
+    the callback never takes a destination from its own query string.
     """
     if proxy.auth_mode != ExternalMCPAuthMode.USER_OAUTH or not proxy.enabled:
         raise OAuthConnectError("not_connectable", f"proxy {proxy.name!r} is not a user_oauth gateway")
@@ -501,6 +507,8 @@ async def begin_connect(proxy: ExternalMCPProxy, user: CurrentUser, redirect_uri
         "redirect_uri": redirect_uri,
         "exp": int(time.time()) + CONNECT_COOKIE_MAX_AGE_SECONDS,
     }
+    if return_to:
+        payload["return_to"] = return_to
     sealed = await encryption.session_cipher().encrypt(
         json.dumps(payload, separators=(",", ":")).encode(), _CONNECT_AAD
     )
@@ -594,7 +602,10 @@ async def complete_connect(
     )
     user_id = str(payload["user_id"])
     await token_vault.save(user_id, proxy.name, proxy.url, grant)
-    return ConnectResult(proxy_name=proxy.name, user_id=user_id)
+    return_to = payload.get("return_to")
+    return ConnectResult(
+        proxy_name=proxy.name, user_id=user_id, return_to=return_to if isinstance(return_to, str) else None
+    )
 
 
 # ── using a grant ───────────────────────────────────────────────────────────

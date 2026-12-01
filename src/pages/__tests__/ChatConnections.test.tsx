@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthContext } from 'src/auth.context';
@@ -76,11 +77,7 @@ describe('Chat connections', () => {
 
   it('shows the gateway link and checks recovery with authenticated CSRF protection', async () => {
     renderPage();
-    expect(
-      screen.getByText(
-        /Experimental: per-user gateway delegation and recovery/,
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/Experimental/)).not.toBeInTheDocument();
     expect(
       await screen.findByRole('link', { name: 'Reauthorize' }),
     ).toHaveAttribute('href', 'https://gateway.test/accounts');
@@ -93,7 +90,15 @@ describe('Chat connections', () => {
       }),
     });
     fireEvent.click(screen.getByRole('button', { name: 'Check connection' }));
-    expect(await screen.findByText('Connected')).toBeInTheDocument();
+    // The checked gateway moves out of "Needs your action" into "Connected".
+    const healthy = await screen.findByRole('region', { name: /Connected/ });
+    expect(
+      within(healthy).getByText('Connected', { selector: 'span' }),
+    ).toBeInTheDocument();
+    expect(within(healthy).getByText('gateway')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: /Needs your action/ }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: 'Reauthorize' }),
     ).not.toBeInTheDocument();
@@ -300,11 +305,17 @@ describe('Chat connections', () => {
       }),
     }));
     renderPage();
-    expect(await screen.findByText('Connected')).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: 'Reconnect' }),
+      await screen.findByRole('region', { name: /Connected/ }),
+    ).toHaveTextContent('Connected');
+    // A healthy connection keeps reconnecting and disconnecting in its menu.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for deps' }),
+    );
+    expect(
+      screen.getByRole('menuitem', { name: 'Reconnect' }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
     expect(await screen.findByText('Not connected')).toBeInTheDocument();
     const [url, init] = fetchMock.mock.calls.find(([called]) =>
       String(called).endsWith('/grant'),
@@ -312,6 +323,37 @@ describe('Chat connections', () => {
     expect(url).toBe('/api/v1/chat/connections/deps/grant');
     expect(init.method).toBe('DELETE');
     expect(init.headers).toMatchObject({ 'X-Seizu-Csrf': '1' });
+  });
+
+  it('files the gateways waiting on the user ahead of healthy ones', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        connections: [
+          {
+            ...oauthConnection,
+            proxy_name: 'healthy',
+            status: 'connected',
+            has_grant: true,
+          },
+          { ...oauthConnection, proxy_name: 'fresh' },
+        ],
+      }),
+    });
+    renderPage();
+    const action = await screen.findByRole('region', {
+      name: /Needs your action/,
+    });
+    const healthy = screen.getByRole('region', { name: /Connected/ });
+    expect(action).toHaveTextContent('fresh');
+    expect(healthy).toHaveTextContent('healthy');
+    expect(
+      action.compareDocumentPosition(healthy) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'More actions for fresh' }),
+    ).not.toBeInTheDocument();
   });
 
   it('reports the result of a connection attempt from the callback', async () => {

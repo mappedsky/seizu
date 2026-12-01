@@ -2,9 +2,10 @@
 
 import logging
 from datetime import UTC, datetime
-from urllib.parse import urlencode, urlsplit
+from typing import Annotated
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from fastapi.responses import RedirectResponse
 
 from reporting import settings
@@ -17,13 +18,33 @@ from reporting.schema.external_mcp import (
     ExternalMCPConnectionsResponse,
     ExternalMCPProxy,
 )
-from reporting.services import external_mcp, external_mcp_connections, external_mcp_oauth
+from reporting.services import external_mcp, external_mcp_connections, external_mcp_oauth, oauth_state_cookie
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 _CONNECTIONS_PAGE = "/app/chat/connections"
+_APP_PREFIX = "/app/"
+
+
+def _return_path(value: str | None) -> str | None:
+    """A same-origin page inside the app to come back to, or None.
+
+    Anything else -- another origin, an API path, a malformed value -- is
+    dropped rather than refused, and the callback falls back to Chat
+    Connections.
+    """
+    if value and oauth_state_cookie.is_safe_return_to(value) and value.startswith(_APP_PREFIX):
+        return value
+    return None
+
+
+def _with_query(path: str, query: dict[str, str]) -> str:
+    """``path`` with ``query`` added to whatever query it already carries."""
+    parts = urlsplit(path)
+    combined = "&".join(part for part in (parts.query, urlencode(query)) if part)
+    return urlunsplit(("", "", parts.path, combined, ""))
 
 
 def _per_user_proxy(proxy_name: str) -> ExternalMCPProxy:
@@ -105,9 +126,14 @@ async def check_connection(
 async def connect(
     proxy_name: str,
     response: Response,
+    return_to: Annotated[str | None, Query()] = None,
     current: CurrentUser = Depends(require_permission(Permission.CHAT_USE)),
 ) -> ExternalMCPAuthorizationStart:
-    """Start authorizing Seizu at a user_oauth gateway; the browser must follow the returned URL."""
+    """Start authorizing Seizu at a user_oauth gateway; the browser must follow the returned URL.
+
+    ``return_to`` names the app page to come back to after a successful
+    connection; without a usable one the browser returns to Chat Connections.
+    """
     response.headers["Cache-Control"] = "private, no-store"
     proxy = _connectable_proxy(proxy_name)
     redirect_uri = _redirect_uri()
@@ -119,7 +145,7 @@ async def connect(
         )
         raise HTTPException(status_code=503, detail="Connections are not configured. Ask an administrator.")
     try:
-        start = await external_mcp_oauth.begin_connect(proxy, current, redirect_uri)
+        start = await external_mcp_oauth.begin_connect(proxy, current, redirect_uri, return_to=_return_path(return_to))
     except external_mcp_oauth.OAuthConnectError as exc:
         logger.warning("Cannot start connecting proxy %s: %s", proxy.name, exc)
         raise HTTPException(status_code=400, detail="This gateway cannot be connected. Ask an administrator.") from None
@@ -151,8 +177,12 @@ async def oauth_callback(
     error: str | None = None,
     seizu_mcp_connect: str | None = Cookie(default=None),
 ) -> RedirectResponse:
-    """Finish a connection in the browser that started it, then return to Chat Connections."""
+    """Finish a connection in the browser that started it, then return to the page that started it.
+
+    A failure always returns to Chat Connections, which explains it.
+    """
     query: dict[str, str]
+    destination = _CONNECTIONS_PAGE
     if error or not code:
         query = {"connect_error": "denied" if error == "access_denied" else "failed"}
     else:
@@ -173,7 +203,10 @@ async def oauth_callback(
             proxy = next(p for p in settings.MCP_EXTERNAL_PROXIES if p.name == result.proxy_name)
             await external_mcp_connections.record(proxy, result.user_id, "connected")
             query = {"connected": result.proxy_name}
-    redirect = RedirectResponse(f"{_CONNECTIONS_PAGE}?{urlencode(query)}", status_code=303)
+            # Re-validated: the cookie was sealed by this service, but a
+            # destination is only ever a path inside the app.
+            destination = _return_path(result.return_to) or _CONNECTIONS_PAGE
+    redirect = RedirectResponse(_with_query(destination, query), status_code=303)
     redirect.headers["Cache-Control"] = "no-store"
     redirect.delete_cookie(
         key=external_mcp_oauth.CONNECT_COOKIE_NAME,

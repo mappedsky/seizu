@@ -95,6 +95,13 @@ describe('ToolsetTools', () => {
         .mockReturnValue((permission: string) =>
           permission.startsWith('tools:'),
         ),
+      // The external toolset's connection panel reads the caller's
+      // permissions; with the chat features off it never fetches.
+      jest.spyOn(permissionsModule, 'usePermissionState').mockReturnValue({
+        hasPermission: () => false,
+        loading: false,
+        currentUser: null,
+      }),
       jest.spyOn(toolsetsApiModule, 'useToolMutations').mockReturnValue({
         createTool: jest.fn(),
         updateTool: jest.fn(),
@@ -154,5 +161,34 @@ describe('ToolsetTools', () => {
       screen.getByText('ext__github__get_file_contents'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New tool' })).toBeNull();
+  });
+
+  it('shows how to restore a gateway that asked for authentication instead of a placeholder tool', () => {
+    mockUseToolsList.mockReturnValue({
+      tools: [
+        {
+          ...TOOL,
+          tool_id: '__external_ext__github__seizu_authenticate__',
+          toolset_id: '__external_github__',
+          name: 'seizu_authenticate',
+          description:
+            'Check access to external MCP proxy github before using its tools.',
+          parameters: [],
+        },
+      ],
+      loading: false,
+      error: null,
+      refresh: jest.fn(),
+    });
+
+    render(<ToolsetTools />, { wrapper: ExternalWrapper });
+
+    expect(
+      screen.getByRole('heading', {
+        name: 'Seizu cannot authenticate to github',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('seizu_authenticate')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
   });
 });

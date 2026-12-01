@@ -142,14 +142,19 @@ export function useChatConnections(enabled: boolean) {
     return headers;
   };
 
-  // Leaves the page for the gateway's sign-in; the gateway sends the browser
-  // back to Chat Connections with ?connected= or ?connect_error=.
-  const connect = async (name: string) => {
+  // Leaves the page for the gateway's sign-in. A successful connection comes
+  // back to `returnTo` (an /app/ path) with ?connected=, or to Chat
+  // Connections without one; a failure always lands on Chat Connections with
+  // ?connect_error=.
+  const connect = async (name: string, returnTo?: string) => {
     if (!enabled || (auth_required && !accessToken)) return;
     amend((previous) => ({ ...previous, checking: name, error: null }));
+    const query = returnTo
+      ? `?${new URLSearchParams({ return_to: returnTo })}`
+      : '';
     try {
       const response = await fetch(
-        `/api/v1/chat/connections/${encodeURIComponent(name)}/connect`,
+        `/api/v1/chat/connections/${encodeURIComponent(name)}/connect${query}`,
         { method: 'POST', headers: authHeaders() },
       );
       if (!response.ok) throw new Error('Could not start connecting.');
