@@ -1022,14 +1022,26 @@ here. Untrusted code can use the role's credentials until they expire, so the
 role must allow `InvokeModel` only on the models the agent uses. Account-level
 Bedrock quotas are the backstop.
 
+**Why codex's model names its provider.** Codex reaches Bedrock through two
+built-in providers on different endpoints, `amazon-bedrock-runtime`
+(bedrock-runtime, inference-profile ids) and `amazon-bedrock` (bedrock-mantle,
+in-region ids), and a model id alone does not say which: the same model has a
+different id on each. So `SANDBOX_AGENT_MODEL` carries codex's
+provider name as a prefix, as opencode's does, and Seizu writes the
+`~/.codex/config.toml` selecting it; the bare id goes to `--model`. Codex reads
+neither its provider nor its model from an env var, which is why this is the
+one CLI that needs a file for a direct run. The file is written to the agent
+sandbox only and holds no credential.
+
 **The isolation is unchanged.** The push sandbox is a fresh session, and so a
 fresh microVM that never ran the agent. It carries the same role, but that role
 grants nothing on GitHub.
 
-**Unverified:** that Claude Code and opencode pick up the role's credentials
-from the AgentCore microVM's metadata service (MMDSv2, which the managed runtime
-requires) with no extra configuration. The AWS SDKs both CLIs use support it,
-but no live run has confirmed it yet; until one has, a minted Bedrock API key is
+**Unverified:** that Claude Code, Codex and opencode pick up the role's
+credentials from the AgentCore microVM's metadata service (MMDSv2, which the
+managed runtime requires) with no extra configuration. The AWS SDKs all three
+CLIs use support it, and Codex was seen signing with credentials from the
+container endpoint, the same chain, but no live run has confirmed it yet; until one has, a minted Bedrock API key is
 the path that does not depend on it.
 
 **Don't:** run the agent on the chat sandbox's runtime, or give that runtime's

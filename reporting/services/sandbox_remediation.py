@@ -683,7 +683,7 @@ async def _run(
                 await backend.write_file(PR_COMMENT_PATH, "")
             else:
                 await backend.write_file(PR_BODY_PATH, pr_body_fallback)
-            # Proxy config files (e.g. codex/opencode) written before the agent runs.
+            # CLI config files (the proxy's, or codex's Bedrock provider) written before the agent runs.
             for path, content in (extra_files or {}).items():
                 await backend.write_file(path, content)
             await _phase(backend, "install", _agent_install_script(provider.install_cmd), gh_install_env)
@@ -730,7 +730,8 @@ async def _run(
                 setup = sandbox_agent.proxy_agent_setup(provider, key_envs, base_url, vkey, access_token)
                 return await _agent_sandbox(setup.env, extra_files=setup.files)
         return await _agent_sandbox(
-            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None)
+            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None),
+            extra_files=sandbox_agent.agent_files(provider),
         )
 
     async def _run_push() -> str:

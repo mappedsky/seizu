@@ -312,6 +312,28 @@ async def test_a_minted_bedrock_api_key_reaches_only_the_agent_phase() -> None:
     assert "bedrock-key-123" not in result.output_tail
 
 
+async def test_codex_on_bedrock_writes_its_provider_config_and_exports_no_openai_key() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK,
+            SANDBOX_AGENT_PROVIDER="codex",
+            SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+            SANDBOX_AGENT_MODEL="amazon-bedrock-runtime/us.openai.gpt-6-sol",
+            SANDBOX_AGENT_API_KEY="",
+            OPENAI_API_KEY="sk-openai-global",
+        ),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    assert dict(agent.calls)["agent"] == {"AWS_REGION": "us-west-2", "SEIZU_AGENT_MODEL": "us.openai.gpt-6-sol"}
+    assert 'model_provider = "amazon-bedrock-runtime"' in agent.files[sandbox_agent._CODEX_CONFIG_PATH]
+    assert sandbox_agent._CODEX_CONFIG_PATH not in push.files
+
+
 async def test_bedrock_refuses_the_credential_proxy_before_any_sandbox() -> None:
     opens: list[dict[str, Any]] = []
     with _settings(**_BEDROCK, SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True), _patched_open([], opens):

@@ -404,6 +404,8 @@ async def _run_model() -> int:
             await sandbox.write_file(
                 sandbox_agent.PROMPT_PATH, f"Reply with exactly this word and nothing else: {_MODEL_MARKER}"
             )
+            for path, content in sandbox_agent.agent_files(provider).items():
+                await sandbox.write_file(path, content)
             print("\n===== agent =====")
             out = await sandbox.run_bash_streaming(
                 sandbox_agent.agent_run_script(provider, workdir), timeout_seconds=300, on_output=on_output, envs=env

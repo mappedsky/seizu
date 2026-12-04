@@ -4,7 +4,9 @@ The remediation tests exercise these through ``run_remediation``; these cover th
 reusable module's own contract in isolation (it is meant to back other callers).
 """
 
+import subprocess
 from contextlib import ExitStack
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -157,8 +159,6 @@ def test_bedrock_models_need_a_region() -> None:
 
 
 def test_bedrock_models_per_cli() -> None:
-    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_PROVIDER="codex"):
-        assert "cannot call models through Amazon Bedrock" in (sandbox_agent.agent_config_error() or "")
     with _settings(
         SANDBOX_PROVIDER="bedrock",
         SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
@@ -183,6 +183,94 @@ def test_bedrock_models_per_cli() -> None:
     # The prefix alone does not switch opencode to Bedrock credentials.
     with _settings(SANDBOX_AGENT_PROVIDER="opencode", SANDBOX_AGENT_MODEL=model, SANDBOX_AGENT_API_KEY="k"):
         assert "need SANDBOX_AGENT_MODEL_PROVIDER=bedrock" in (sandbox_agent.agent_config_error() or "")
+
+
+_CODEX_BEDROCK: dict[str, Any] = {
+    "SANDBOX_PROVIDER": "bedrock",
+    "SANDBOX_AGENT_MODEL_PROVIDER": "bedrock",
+    "SANDBOX_AGENT_PROVIDER": "codex",
+    "OPENAI_API_KEY": "sk-openai",
+}
+
+
+def test_codex_on_bedrock_needs_a_codex_bedrock_provider_prefix() -> None:
+    for model in ("", "us.openai.gpt-6-sol", "openai/gpt-6-sol", "amazon-bedrock-runtime/"):
+        with _settings(**_CODEX_BEDROCK, SANDBOX_AGENT_MODEL=model):
+            error = sandbox_agent.agent_config_error() or ""
+        assert '"amazon-bedrock-runtime/<model id>" or "amazon-bedrock/<model id>"' in error, model
+
+
+def test_codex_on_bedrock_runtime_selects_the_provider_by_config_and_the_model_by_flag() -> None:
+    with _settings(**_CODEX_BEDROCK, SANDBOX_AGENT_MODEL="amazon-bedrock-runtime/us.openai.gpt-6-sol"):
+        assert sandbox_agent.agent_config_error() is None
+        codex = sandbox_agent.PROVIDERS["codex"]
+        key_envs, fallback, _err = sandbox_agent.resolve_key_envs_and_fallback(codex)
+        # The OpenAI key is never a fallback, and never exported (codex would prefer it).
+        assert (key_envs, fallback) == (("AWS_BEARER_TOKEN_BEDROCK",), "")
+        env = sandbox_agent.build_agent_env(codex, key_envs, "", None)
+        files = sandbox_agent.agent_files(codex)
+    assert env == {"AWS_REGION": "us-west-2", "SEIZU_AGENT_MODEL": "us.openai.gpt-6-sol"}
+    assert files == {
+        sandbox_agent._CODEX_CONFIG_PATH: 'model_provider = "amazon-bedrock-runtime"\nweb_search = "disabled"\n'
+    }
+
+
+def test_codex_on_bedrock_mantle_with_a_bedrock_api_key() -> None:
+    with _settings(
+        **_CODEX_BEDROCK, SANDBOX_AGENT_MODEL="amazon-bedrock/openai.gpt-6-sol", SANDBOX_AGENT_API_KEY="bedrock-key"
+    ):
+        assert sandbox_agent.agent_config_error() is None
+        codex = sandbox_agent.PROVIDERS["codex"]
+        key_envs, _fallback, _err = sandbox_agent.resolve_key_envs_and_fallback(codex)
+        env = sandbox_agent.build_agent_env(codex, key_envs, "bedrock-key", None)
+        files = sandbox_agent.agent_files(codex)
+    assert env == {
+        "AWS_BEARER_TOKEN_BEDROCK": "bedrock-key",
+        "AWS_REGION": "us-west-2",
+        "SEIZU_AGENT_MODEL": "openai.gpt-6-sol",
+    }
+    assert files == {sandbox_agent._CODEX_CONFIG_PATH: 'model_provider = "amazon-bedrock"\n'}
+
+
+def test_codex_bedrock_prefix_needs_bedrock_models() -> None:
+    with _settings(SANDBOX_AGENT_PROVIDER="codex", SANDBOX_AGENT_MODEL="amazon-bedrock/openai.gpt-6-sol"):
+        assert "need SANDBOX_AGENT_MODEL_PROVIDER=bedrock" in (sandbox_agent.agent_config_error() or "")
+
+
+def test_codex_model_reaches_the_cli_and_writes_no_config_off_bedrock() -> None:
+    codex = sandbox_agent.PROVIDERS["codex"]
+    with _settings(SANDBOX_AGENT_PROVIDER="codex", SANDBOX_AGENT_MODEL="gpt-6-sol"):
+        env = sandbox_agent.build_agent_env(codex, ("OPENAI_API_KEY",), "sk-o", None)
+        assert sandbox_agent.agent_files(codex) == {}
+    assert env == {"OPENAI_API_KEY": "sk-o", "SEIZU_AGENT_MODEL": "gpt-6-sol"}
+    # claude and opencode never need a config file for a direct run.
+    with _settings(SANDBOX_PROVIDER="bedrock", SANDBOX_AGENT_MODEL_PROVIDER="bedrock"):
+        assert sandbox_agent.agent_files(sandbox_agent.PROVIDERS["claude"]) == {}
+
+
+def test_codex_run_script_passes_the_model_only_when_set(tmp_path: Path) -> None:
+    """Run the real script under bash with a stand-in codex that prints its argv."""
+    fake = tmp_path / "codex"
+    fake.write_text('#!/bin/bash\nprintf "[%s]" "$@"\nread -r line && echo "STDIN:$line"; echo\n')
+    fake.chmod(0o755)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("fix it")
+    script = sandbox_agent.agent_run_script(sandbox_agent.PROVIDERS["codex"], str(tmp_path)).replace(
+        sandbox_agent.PROMPT_PATH, str(prompt)
+    )
+
+    def run(model: str | None) -> str:
+        env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}
+        if model is not None:
+            env["SEIZU_AGENT_MODEL"] = model
+        done = subprocess.run(["bash", "-c", script], env=env, input="leaked", capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    bypass = "[exec][--dangerously-bypass-approvals-and-sandbox]"
+    assert run(None) == f"{bypass}[fix it]"
+    assert run("") == f"{bypass}[fix it]"
+    assert run("us.openai.gpt-6 sol") == f"{bypass}[--model][us.openai.gpt-6 sol][fix it]"
 
 
 def test_an_unknown_model_provider_is_refused() -> None:
@@ -368,6 +456,7 @@ def test_proxy_agent_setup_per_transport() -> None:
             sandbox_agent.PROVIDERS["codex"], ("OPENAI_API_KEY", "CODEX_API_KEY"), "https://p/v1", "vk", "tok"
         )
     assert setup.env["OPENAI_API_KEY"] == "vk" and setup.env["SEIZU_PROXY_ACCESS_TOKEN"] == "tok"
+    assert "SEIZU_AGENT_MODEL" not in setup.env  # no model configured → the CLI's default
     assert "vk" not in setup.files[sandbox_agent._CODEX_CONFIG_PATH]  # key stays in env
 
     # opencode: an openai-compatible provider config + a namespaced model.

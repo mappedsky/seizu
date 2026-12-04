@@ -534,9 +534,10 @@ SANDBOX_AGENT_API_KEY_COMMAND = str_env("SANDBOX_AGENT_API_KEY_COMMAND", "")
 SANDBOX_AGENT_BASE_URL = str_env("SANDBOX_AGENT_BASE_URL", "")
 
 # Model for the coding-agent CLI. For claude/codex a bare model override
-# (e.g. "claude-sonnet-4-6" for Claude Code's ANTHROPIC_MODEL); empty → the
-# CLI's default. For opencode this is required and takes the form
-# "provider/model" (e.g. "deepseek/deepseek-v4-pro"), passed as --model.
+# (e.g. "claude-sonnet-4-6" for Claude Code's ANTHROPIC_MODEL, codex's --model);
+# empty → the CLI's default. For opencode this is required and takes the form
+# "provider/model" (e.g. "deepseek/deepseek-v4-pro"), passed as --model. With
+# SANDBOX_AGENT_MODEL_PROVIDER=bedrock, see that setting for each CLI's form.
 SANDBOX_AGENT_MODEL = str_env("SANDBOX_AGENT_MODEL", "")
 
 # Ephemeral credential-proxy sandbox. When true (and the provider uses a base
@@ -576,10 +577,12 @@ SANDBOX_AGENT_SANDBOX_PROVIDER = str_env("SANDBOX_AGENT_SANDBOX_PROVIDER", "").s
 
 # Where the coding agent's model calls go. Empty → the CLI's own provider API
 # (Anthropic for claude, OpenAI for codex, the SANDBOX_AGENT_MODEL prefix for
-# opencode). "bedrock" → Amazon Bedrock: Claude Code runs with
-# CLAUDE_CODE_USE_BEDROCK, opencode needs an "amazon-bedrock/<model id>"
-# SANDBOX_AGENT_MODEL, and codex is not supported. SANDBOX_AGENT_MODEL is then a
-# Bedrock model or inference-profile id (e.g. "us.anthropic.claude-sonnet-4-5-20250929-v1:0").
+# opencode). "bedrock" → Amazon Bedrock, and SANDBOX_AGENT_MODEL is a Bedrock
+# model or inference-profile id: bare for Claude Code, which runs with
+# CLAUDE_CODE_USE_BEDROCK (e.g. "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+# "amazon-bedrock/<model id>" for opencode; and for codex, which requires it,
+# prefixed with the codex Bedrock provider to use: "amazon-bedrock-runtime/<inference
+# profile id>" (bedrock-runtime) or "amazon-bedrock/<model id>" (bedrock-mantle).
 # Credentials, in order: a Bedrock API key from SANDBOX_AGENT_API_KEY_COMMAND or
 # SANDBOX_AGENT_API_KEY (exported as AWS_BEARER_TOKEN_BEDROCK); with neither,
 # the sandbox's own AWS credentials, which only a bedrock sandbox has (its

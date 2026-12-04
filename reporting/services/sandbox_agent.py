@@ -167,12 +167,22 @@ _OPENCODE_CONFIG_PATH = "/home/user/.config/opencode/opencode.json"
 _PROXY_PROVIDER_ID = "seizu_proxy"
 
 # --- Models through Amazon Bedrock (SANDBOX_AGENT_MODEL_PROVIDER=bedrock) ---
-# Env var Claude Code and opencode read a Bedrock API key from. With no key the
+# Env var the CLIs read a Bedrock API key from. With no key the
 # CLIs fall back to the AWS credential chain, which in a bedrock sandbox is the
 # runtime's execution role.
 BEDROCK_API_KEY_ENV = "AWS_BEARER_TOKEN_BEDROCK"
 # opencode's provider prefix for Bedrock models ("amazon-bedrock/<model id>").
 _OPENCODE_BEDROCK_PREFIX = "amazon-bedrock"
+# codex's built-in Bedrock providers, named by SANDBOX_AGENT_MODEL's prefix
+# ("<provider>/<model id>"), and the ~/.codex/config.toml selecting each.
+# amazon-bedrock-runtime is the bedrock-runtime endpoint and takes inference
+# profile ids ("us.openai.gpt-6-sol"); amazon-bedrock is the bedrock-mantle
+# endpoint and takes in-region model ids ("openai.gpt-6-sol"). bedrock-runtime
+# serves no hosted web search, so the tool is turned off there.
+_CODEX_BEDROCK_CONFIGS: dict[str, str] = {
+    "amazon-bedrock-runtime": 'model_provider = "amazon-bedrock-runtime"\nweb_search = "disabled"\n',
+    "amazon-bedrock": 'model_provider = "amazon-bedrock"\n',
+}
 
 
 @dataclass(frozen=True)
@@ -256,10 +266,14 @@ class SubagentProvider:
     # back to. The model is passed as a --model flag (via SEIZU_AGENT_MODEL)
     # rather than a provider-specific model env var.
     model_selects_key: bool = False
-    # Whether the CLI can call models through Amazon Bedrock, and the env var
-    # (set to "1") that switches it there. opencode needs no switch: its
-    # "amazon-bedrock/" model prefix selects Bedrock.
-    supports_bedrock: bool = False
+    # How the CLI is pointed at Amazon Bedrock (SANDBOX_AGENT_MODEL_PROVIDER);
+    # None if it cannot be:
+    #   "switch"       — bedrock_switch_env set to "1"; the model is a bare id
+    #   "model_prefix" — opencode: its own "amazon-bedrock/" model prefix
+    #   "codex"        — SANDBOX_AGENT_MODEL's prefix names one of codex's
+    #                    Bedrock providers, selected by a written config.toml
+    #                    (see agent_files); the bare id goes to model_env
+    bedrock_transport: str | None = None
     bedrock_switch_env: str | None = None
 
 
@@ -302,7 +316,7 @@ PROVIDERS: dict[str, SubagentProvider] = {
         proxy_llm_namespace="anthropic",  # LiteLLM serves the Anthropic /v1/messages shape
         proxy_header_env="ANTHROPIC_CUSTOM_HEADERS",  # lets the proxy stay non-public
         proxy_transport="header",
-        supports_bedrock=True,
+        bedrock_transport="switch",
         bedrock_switch_env="CLAUDE_CODE_USE_BEDROCK",
     ),
     "codex": SubagentProvider(
@@ -310,15 +324,25 @@ PROVIDERS: dict[str, SubagentProvider] = {
         install_cmd=(
             "command -v codex >/dev/null 2>&1 || npm install -g @openai/codex || sudo npm install -g @openai/codex"
         ),
-        run_cmd=f'codex exec --full-auto "$(cat {PROMPT_PATH})"',
+        # The sandbox is the isolation boundary, as with claude's
+        # --dangerously-skip-permissions. The model, when set, is a --model flag:
+        # codex reads no model env var. stdin is closed, or codex exec waits to
+        # append it to the prompt.
+        run_cmd=(
+            "codex exec --dangerously-bypass-approvals-and-sandbox "
+            '${SEIZU_AGENT_MODEL:+--model "$SEIZU_AGENT_MODEL"} '
+            f'"$(cat {PROMPT_PATH})" </dev/null'
+        ),
         # The codex CLI reads OPENAI_API_KEY; E2B's prebuilt template documents
         # CODEX_API_KEY. Set both so either resolution path works.
         api_key_envs=("OPENAI_API_KEY", "CODEX_API_KEY"),
         default_template="codex",
+        model_env="SEIZU_AGENT_MODEL",
         base_url_env="OPENAI_BASE_URL",
         proxy_llm_namespace="openai",  # OpenAI clients expect a /v1 base
         proxy_base_suffix="/v1",
         proxy_transport="codex",
+        bedrock_transport="codex",
     ),
     "opencode": SubagentProvider(
         name="opencode",
@@ -347,7 +371,7 @@ PROVIDERS: dict[str, SubagentProvider] = {
         # proxy_namespace), so no static proxy_llm_namespace here.
         proxy_base_suffix="/v1",
         proxy_transport="opencode",
-        supports_bedrock=True,
+        bedrock_transport="model_prefix",
     ),
 }
 
@@ -418,6 +442,15 @@ def bedrock_runtime_configured() -> bool:
     )
 
 
+def _bedrock_model_prefixes(provider: SubagentProvider) -> tuple[str, ...]:
+    """The prefixes ``SANDBOX_AGENT_MODEL`` must carry when the CLI calls Bedrock (none for claude)."""
+    if provider.bedrock_transport == "model_prefix":
+        return (_OPENCODE_BEDROCK_PREFIX,)
+    if provider.bedrock_transport == "codex":
+        return tuple(_CODEX_BEDROCK_CONFIGS)
+    return ()
+
+
 def resolve_key_envs_and_fallback(provider: SubagentProvider) -> tuple[tuple[str, ...], str, str | None]:
     """Return ``(env var names to set, global fallback key, error)``.
 
@@ -431,15 +464,20 @@ def resolve_key_envs_and_fallback(provider: SubagentProvider) -> tuple[tuple[str
     """
     from reporting import settings
 
+    model = settings.SANDBOX_AGENT_MODEL.strip()
+    prefix, _, model_id = model.partition("/")
+    prefix = prefix.lower()
+    bedrock_prefixes = _bedrock_model_prefixes(provider)
     if uses_bedrock_models():
-        if not provider.supports_bedrock:
+        if provider.bedrock_transport is None:
             return (), "", f"{provider.name} cannot call models through Amazon Bedrock (SANDBOX_AGENT_MODEL_PROVIDER)"
-        if provider.model_selects_key:
-            prefix = settings.SANDBOX_AGENT_MODEL.strip().split("/", 1)[0].lower()
-            if prefix != _OPENCODE_BEDROCK_PREFIX:
-                wanted = f'"{_OPENCODE_BEDROCK_PREFIX}/<model id>"'
-                return (), "", f"{provider.name} on Bedrock requires SANDBOX_AGENT_MODEL as {wanted}"
+        if bedrock_prefixes and (prefix not in bedrock_prefixes or not model_id):
+            wanted = " or ".join(f'"{p}/<model id>"' for p in bedrock_prefixes)
+            return (), "", f"{provider.name} on Bedrock requires SANDBOX_AGENT_MODEL as {wanted}"
         return (BEDROCK_API_KEY_ENV,), "", None
+
+    if model_id and prefix in bedrock_prefixes:
+        return (), "", f"{prefix} models need SANDBOX_AGENT_MODEL_PROVIDER=bedrock"
 
     if not provider.model_selects_key:
         # Fall back to the global provider key matching one of the CLI's key env
@@ -447,12 +485,8 @@ def resolve_key_envs_and_fallback(provider: SubagentProvider) -> tuple[tuple[str
         fallback = next((v for env in provider.api_key_envs if (v := getattr(settings, env, ""))), "")
         return provider.api_key_envs, fallback, None
 
-    model = settings.SANDBOX_AGENT_MODEL.strip()
     if not model:
         return (), "", f"{provider.name} requires SANDBOX_AGENT_MODEL (e.g. deepseek/deepseek-v4-pro)"
-    prefix = model.split("/", 1)[0].lower()
-    if prefix == _OPENCODE_BEDROCK_PREFIX:
-        return (), "", f"{_OPENCODE_BEDROCK_PREFIX} models need SANDBOX_AGENT_MODEL_PROVIDER=bedrock"
     mapping = _OPENCODE_MODEL_PROVIDERS.get(prefix)
     if mapping is None:
         return (), "", f"model provider {prefix!r} is not supported for {provider.name}"
@@ -492,12 +526,16 @@ def build_agent_env(
     if uses_bedrock_models():
         env = {e: key_value for e in key_envs if key_value}
         env["AWS_REGION"] = bedrock_model_region()
+        model = settings.SANDBOX_AGENT_MODEL.strip()
         if provider.bedrock_switch_env:
             env[provider.bedrock_switch_env] = "1"
-        if provider.model_selects_key:
-            env["SEIZU_AGENT_MODEL"] = settings.SANDBOX_AGENT_MODEL.strip()
-        elif settings.SANDBOX_AGENT_MODEL and provider.model_env:
-            env[provider.model_env] = settings.SANDBOX_AGENT_MODEL
+        if provider.bedrock_transport == "model_prefix":
+            env["SEIZU_AGENT_MODEL"] = model
+        elif provider.bedrock_transport == "codex" and provider.model_env:
+            # The prefix chose the config file (agent_files); the CLI gets the id.
+            env[provider.model_env] = model.partition("/")[2]
+        elif model and provider.model_env:
+            env[provider.model_env] = model
         return env
 
     env = {e: key_value for e in key_envs}
@@ -509,6 +547,22 @@ def build_agent_env(
     if base_url and provider.base_url_env:
         env[provider.base_url_env] = base_url
     return env
+
+
+def agent_files(provider: SubagentProvider) -> dict[str, str]:
+    """Config files to write into the agent sandbox before a direct (non-proxy) run.
+
+    codex on Bedrock gets a ``~/.codex/config.toml`` selecting the Bedrock
+    provider ``SANDBOX_AGENT_MODEL``'s prefix names. Nothing else needs one;
+    the credential proxy writes its own (:func:`proxy_agent_setup`).
+    """
+    from reporting import settings
+
+    if not uses_bedrock_models() or provider.bedrock_transport != "codex":
+        return {}
+    prefix = settings.SANDBOX_AGENT_MODEL.strip().partition("/")[0].lower()
+    config = _CODEX_BEDROCK_CONFIGS.get(prefix)
+    return {_CODEX_CONFIG_PATH: config} if config else {}
 
 
 async def mint_agent_api_key(fallback: str) -> str:
@@ -836,6 +890,8 @@ def proxy_agent_setup(
         return ProxyAgentSetup(env=env)
     if provider.proxy_transport == "codex":
         env = {e: agent_key for e in key_envs} | {_PROXY_ACCESS_TOKEN_ENV: access_token}
+        if settings.SANDBOX_AGENT_MODEL and provider.model_env:
+            env[provider.model_env] = settings.SANDBOX_AGENT_MODEL
         return ProxyAgentSetup(env=env, files={_CODEX_CONFIG_PATH: _codex_proxy_config(base_url)})
     if provider.proxy_transport == "opencode":
         # Send the BARE model ("deepseek/deepseek-v4-pro" → "deepseek-v4-pro"): the
