@@ -64,7 +64,7 @@ cartography_contract_test: build_cartography_worker
 # the temporal worker service so it inherits the SANDBOX_*/REMEDIATION_* config.
 # Default: the two-sandbox git auth+handoff path (install gh, clone, extract a
 #   patch, push it from a fresh sandbox, delete the branch).
-#   Requires SANDBOX_API_KEY + REMEDIATION_GITHUB_TOKEN. Usage:
+#   Requires REMEDIATION_GITHUB_TOKEN (+ SANDBOX_API_KEY on E2B). Usage:
 #     make remediation_smoke SMOKE_REPO=org/repo
 # SMOKE_FORK=1 (or REMEDIATION_USE_FORK=true in .env): exercise the fork path —
 #   ensure the bot fork, push the branch to the fork, delete it there. SMOKE_REPO
@@ -74,9 +74,15 @@ cartography_contract_test: build_cartography_worker
 #   mint a key, reach it from a second sandbox). Requires SANDBOX_AGENT_* with a
 #   real provider key (+ SANDBOX_AGENT_MODEL for opencode). Usage:
 #     make remediation_smoke SMOKE_PROXY=1
+# SMOKE_MODEL=1: run the coding-agent CLI once with a run's real env and check
+#   its model answers -- the model credentials, including Bedrock role
+#   credentials (SANDBOX_AGENT_MODEL_PROVIDER=bedrock). Usage:
+#     make remediation_smoke SMOKE_MODEL=1
+# Sandboxes open where a run's would: E2B, or on bedrock the coding agent's own
+#   runtime (SANDBOX_AGENT_BEDROCK_*).
 remediation_smoke:
 	docker compose run --rm --no-deps -e SMOKE_REPO="$(SMOKE_REPO)" -e SMOKE_FORK="$(SMOKE_FORK)" \
-		-e SMOKE_PROXY="$(SMOKE_PROXY)" \
+		-e SMOKE_PROXY="$(SMOKE_PROXY)" -e SMOKE_MODEL="$(SMOKE_MODEL)" \
 		seizu-temporal-worker uv run --frozen --no-sync python -m scripts.remediation_smoke
 
 # Builds the E2B template the credential-proxy sandbox runs on, from the
