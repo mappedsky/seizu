@@ -579,7 +579,7 @@ SANDBOX_AGENT_SANDBOX_PROVIDER = str_env("SANDBOX_AGENT_SANDBOX_PROVIDER", "").s
 # (Anthropic for claude, OpenAI for codex, the SANDBOX_AGENT_MODEL prefix for
 # opencode). "bedrock" → Amazon Bedrock, and SANDBOX_AGENT_MODEL is a Bedrock
 # model or inference-profile id: bare for Claude Code, which runs with
-# CLAUDE_CODE_USE_BEDROCK (e.g. "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
+# CLAUDE_CODE_USE_BEDROCK (e.g. "us.anthropic.claude-sonnet-4-6");
 # "amazon-bedrock/<model id>" for opencode; and for codex, which requires it,
 # prefixed with the codex Bedrock provider to use: "amazon-bedrock-runtime/<inference
 # profile id>" (bedrock-runtime) or "amazon-bedrock/<model id>" (bedrock-mantle).
