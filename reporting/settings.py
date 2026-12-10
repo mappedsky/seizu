@@ -507,6 +507,8 @@ SANDBOX_AGENT_PROVIDER = str_env("SANDBOX_AGENT_PROVIDER", "claude")
 # installs the CLI itself). Ignored on self-hosted backends (SANDBOX_DOMAIN set)
 # since templates are an E2B-cloud feature; the install step covers those.
 # The template provides tools only, not credentials — phase isolation is intact.
+# Ignored on bedrock, where the agent runtime's image (SANDBOX_AGENT_BEDROCK_IMAGE)
+# carries the tools.
 SANDBOX_AGENT_TEMPLATE = str_env("SANDBOX_AGENT_TEMPLATE", "")
 
 # API key for the coding-agent CLI (exported only to the agent phase, e.g. as
@@ -532,9 +534,10 @@ SANDBOX_AGENT_API_KEY_COMMAND = str_env("SANDBOX_AGENT_API_KEY_COMMAND", "")
 SANDBOX_AGENT_BASE_URL = str_env("SANDBOX_AGENT_BASE_URL", "")
 
 # Model for the coding-agent CLI. For claude/codex a bare model override
-# (e.g. "claude-sonnet-4-6" for Claude Code's ANTHROPIC_MODEL); empty → the
-# CLI's default. For opencode this is required and takes the form
-# "provider/model" (e.g. "deepseek/deepseek-v4-pro"), passed as --model.
+# (e.g. "claude-sonnet-4-6" for Claude Code's ANTHROPIC_MODEL, codex's --model);
+# empty → the CLI's default. For opencode this is required and takes the form
+# "provider/model" (e.g. "deepseek/deepseek-v4-pro"), passed as --model. With
+# SANDBOX_AGENT_MODEL_PROVIDER=bedrock, see that setting for each CLI's form.
 SANDBOX_AGENT_MODEL = str_env("SANDBOX_AGENT_MODEL", "")
 
 # Ephemeral credential-proxy sandbox. When true (and the provider uses a base
@@ -567,6 +570,66 @@ SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE = str_env("SANDBOX_AGENT_CREDEN
 # manage. Empty → the base image plus a run-time install from the lock.
 SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE = str_env("SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE", "")
 
+# Sandbox provider the coding agent runs on: "e2b" or "bedrock" (Amazon Bedrock
+# AgentCore Runtime, on the runtime the SANDBOX_AGENT_BEDROCK_* settings below
+# describe -- never the chat sandbox's). Empty → SANDBOX_PROVIDER.
+SANDBOX_AGENT_SANDBOX_PROVIDER = str_env("SANDBOX_AGENT_SANDBOX_PROVIDER", "").strip().lower()
+
+# Where the coding agent's model calls go. Empty → the CLI's own provider API
+# (Anthropic for claude, OpenAI for codex, the SANDBOX_AGENT_MODEL prefix for
+# opencode). "bedrock" → Amazon Bedrock, and SANDBOX_AGENT_MODEL is a Bedrock
+# model or inference-profile id: bare for Claude Code, which runs with
+# CLAUDE_CODE_USE_BEDROCK (e.g. "us.anthropic.claude-sonnet-4-6");
+# "amazon-bedrock/<model id>" for opencode; and for codex, which requires it,
+# prefixed with the codex Bedrock provider to use: "amazon-bedrock-runtime/<inference
+# profile id>" (bedrock-runtime) or "amazon-bedrock/<model id>" (bedrock-mantle).
+# Credentials, in order: a Bedrock API key from SANDBOX_AGENT_API_KEY_COMMAND or
+# SANDBOX_AGENT_API_KEY (exported as AWS_BEARER_TOKEN_BEDROCK); with neither,
+# the sandbox's own AWS credentials, which only a bedrock sandbox has (its
+# runtime's execution role). The global *_API_KEY settings are never used, and
+# neither is the credential proxy. Region: SANDBOX_BEDROCK_REGION, else the
+# worker's default AWS region.
+SANDBOX_AGENT_MODEL_PROVIDER = str_env("SANDBOX_AGENT_MODEL_PROVIDER", "").strip().lower()
+
+# --- The coding agent on Amazon Bedrock AgentCore Runtime ---------------------
+# Used when SANDBOX_AGENT_SANDBOX_PROVIDER (or SANDBOX_PROVIDER) is "bedrock".
+# A runtime of its own, separate from the chat sandbox's: it needs internet
+# access, an image with git, gh and the agent CLI, and -- to call Bedrock
+# models with its role -- bedrock:InvokeModel, none of which the chat sandbox
+# may have. Its sandboxes keep no files after a run (no storage is mounted).
+# Shares SANDBOX_BEDROCK_REGION with the chat sandbox's runtime.
+
+# ECR URI of a linux/arm64 seizu-sandbox/1 image listing the "exec" capability,
+# with git, gh and the agent CLI on PATH: an ECR copy of
+# ghcr.io/mappedsky/seizu-bedrock-sandbox-image-agent, pinned by digest, or an
+# image built from it. Required unless SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME is
+# false. Changing it updates the runtime.
+SANDBOX_AGENT_BEDROCK_IMAGE = str_env("SANDBOX_AGENT_BEDROCK_IMAGE", "")
+# IAM role the runtime runs as. Untrusted repository code can read its
+# credentials, so grant only ECR pull, CloudWatch Logs and -- when the agent
+# calls Bedrock with the role -- bedrock:InvokeModel* on the models it uses.
+# Required unless SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME is false.
+SANDBOX_AGENT_BEDROCK_ROLE_ARN = str_env("SANDBOX_AGENT_BEDROCK_ROLE_ARN", "")
+# Comma-separated subnet and security-group ids. Both set → VPC mode, which
+# needs a route to the internet (a NAT gateway): the agent clones, installs and
+# calls its model API. Both empty → PUBLIC mode.
+SANDBOX_AGENT_BEDROCK_SUBNETS = [v.strip() for v in list_env("SANDBOX_AGENT_BEDROCK_SUBNETS", []) if v.strip()]
+SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS = [
+    v.strip() for v in list_env("SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS", []) if v.strip()
+]
+# Runtime name. Empty derives "seizu_agent_<deployment id>".
+SANDBOX_AGENT_BEDROCK_RUNTIME_NAME = str_env("SANDBOX_AGENT_BEDROCK_RUNTIME_NAME", "")
+# ARN of a runtime an operator manages (SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME=false),
+# read directly instead of found by name.
+SANDBOX_AGENT_BEDROCK_RUNTIME_ARN = str_env("SANDBOX_AGENT_BEDROCK_RUNTIME_ARN", "").strip()
+# Runtime endpoint invoked; DEFAULT follows the latest version.
+SANDBOX_AGENT_BEDROCK_QUALIFIER = str_env("SANDBOX_AGENT_BEDROCK_QUALIFIER", "DEFAULT")
+# Whether Seizu creates and updates the runtime (from the Temporal worker).
+# false: an operator manages it, and Seizu only checks that the version the
+# endpoint serves speaks HTTP and mounts no workspace. The session lifetime is
+# REMEDIATION_TIMEOUT_SECONDS plus a margin, capped at 8 hours.
+SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME = bool_env("SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME", True)
+
 # Hard timeout for one remediation run (all sandbox phases). A full clone →
 # upgrade → test → PR cycle on a large repo can take tens of minutes.
 REMEDIATION_TIMEOUT_SECONDS = int_env("REMEDIATION_TIMEOUT_SECONDS", 1800)
@@ -595,7 +658,8 @@ REMEDIATION_CI_QUEUED_STUCK_SECONDS = int_env("REMEDIATION_CI_QUEUED_STUCK_SECON
 # this bounds spend). 0 → watch and record the CI outcome but never fix.
 REMEDIATION_CI_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CI_FIX_MAX_ATTEMPTS", 1)
 
-# Optional expected SHA-256 of the pinned gh linux_amd64 release tarball. When
+# Optional expected SHA-256 of the pinned gh release tarball for the sandbox's
+# architecture (linux_amd64 on E2B, linux_arm64 on Bedrock). When
 # set, the install verifies gh against this out-of-band digest (an independent
 # pin) instead of the release's own checksums file. Since the installed gh later
 # handles the GitHub token, set this (or bake gh into a pinned sandbox image) for
@@ -1353,7 +1417,9 @@ SANDBOX_ENABLED = bool_env("SANDBOX_ENABLED", False)
 # Which provider runs sandboxes: "e2b" (E2B cloud, or an E2B-compatible
 # self-hosted service via SANDBOX_DOMAIN) or "bedrock" (Amazon Bedrock AgentCore
 # Runtime, configured by the SANDBOX_BEDROCK_* settings below). CVE remediation
-# runs on E2B only. See docs/root/install/sandbox.md#providers.
+# follows it unless SANDBOX_AGENT_SANDBOX_PROVIDER says otherwise, and on
+# bedrock runs on a runtime of its own (SANDBOX_AGENT_BEDROCK_*).
+# See docs/root/install/sandbox.md#providers.
 SANDBOX_PROVIDER = str_env("SANDBOX_PROVIDER", "e2b").strip().lower()
 
 # Hostname of the sandbox API (no scheme, no trailing slash).
@@ -1602,6 +1668,47 @@ def sandbox_configuration_errors() -> list[str]:
             errors.append(
                 "SANDBOX_SESSION_TIMEOUT_SECONDS is the Bedrock runtime's idle timeout and must be between 60 "
                 "and SANDBOX_BEDROCK_MAX_LIFETIME_SECONDS"
+            )
+    return errors
+
+
+def sandbox_agent_bedrock_configuration_errors() -> list[str]:
+    """Every reason the coding agent's Bedrock runtime settings cannot work, or ``[]``.
+
+    Not a startup check: the coding agent is enabled by configuration (WF-007),
+    so these are reported when a run is refused, and logged by the Temporal
+    worker, rather than stopping a process that may never run one.
+    """
+    errors: list[str] = []
+    if SANDBOX_AGENT_BEDROCK_RUNTIME_ARN:
+        match = _SANDBOX_BEDROCK_RUNTIME_ARN_RE.match(SANDBOX_AGENT_BEDROCK_RUNTIME_ARN)
+        if SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME:
+            errors.append(
+                "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN names an operator-managed runtime; it requires "
+                "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME=false"
+            )
+        if match is None:
+            errors.append(
+                "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN must be an AgentCore runtime ARN "
+                "(arn:aws:bedrock-agentcore:<region>:<account>:runtime/<id>)"
+            )
+        elif SANDBOX_BEDROCK_REGION and match["region"] != SANDBOX_BEDROCK_REGION:
+            errors.append(
+                f"SANDBOX_AGENT_BEDROCK_RUNTIME_ARN is in {match['region']}, but SANDBOX_BEDROCK_REGION is "
+                f"{SANDBOX_BEDROCK_REGION}"
+            )
+        if SANDBOX_AGENT_BEDROCK_RUNTIME_ARN == SANDBOX_BEDROCK_RUNTIME_ARN:
+            errors.append("the coding agent cannot share the chat sandbox's runtime (SANDBOX_BEDROCK_RUNTIME_ARN)")
+    if SANDBOX_AGENT_BEDROCK_RUNTIME_NAME and SANDBOX_AGENT_BEDROCK_RUNTIME_NAME == SANDBOX_BEDROCK_RUNTIME_NAME:
+        errors.append("the coding agent cannot share the chat sandbox's runtime (SANDBOX_BEDROCK_RUNTIME_NAME)")
+    if SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME:
+        if not SANDBOX_AGENT_BEDROCK_IMAGE:
+            errors.append("the coding agent on bedrock requires SANDBOX_AGENT_BEDROCK_IMAGE")
+        if not SANDBOX_AGENT_BEDROCK_ROLE_ARN:
+            errors.append("the coding agent on bedrock requires SANDBOX_AGENT_BEDROCK_ROLE_ARN")
+        if bool(SANDBOX_AGENT_BEDROCK_SUBNETS) != bool(SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS):
+            errors.append(
+                "SANDBOX_AGENT_BEDROCK_SUBNETS and SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS must be set together"
             )
     return errors
 

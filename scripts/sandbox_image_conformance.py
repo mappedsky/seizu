@@ -13,6 +13,10 @@ docs/root/dev/sandbox-image-protocol.md and schema/sandbox-protocol-v1.json in
 the Seizu repository; this checks behaviour the schema cannot express
 (interpreter state, the marker rule, timeouts, concurrency, ``/ping``).
 
+The ``exec`` operations are checked when the image lists the ``exec``
+capability in ``hello``; ``--require-exec`` makes listing it a check of its own,
+for an image meant to run the coding agent.
+
 The checks wipe the workspace: never point this at a sandbox holding data.
 """
 
@@ -28,6 +32,7 @@ from collections.abc import Callable
 from typing import Any
 
 PROTOCOL = "seizu-sandbox/1"
+EXEC_CAPABILITY = "exec"
 
 
 class CheckFailed(AssertionError):
@@ -103,7 +108,96 @@ def _marker(thread: str) -> dict[str, str]:
     }
 
 
-def build_checks(client: Client, *, home: str, workspace: str, timeouts: bool) -> list[tuple[str, Callable[[], None]]]:
+def _exec_until_done(client: Client, command_id: str, *, limit: float = 60) -> tuple[bytes, Any, int]:
+    """Read a command's output to the end: ``(output, exit_code, reads)``."""
+    output = b""
+    offset = 0
+    reads = 0
+    deadline = time.monotonic() + limit
+    while True:
+        result = client.call("exec_read", {"id": command_id, "offset": offset, "wait_seconds": 5}, timeout_seconds=15)
+        data = base64.b64decode(result.get("output_b64", ""))
+        expect(
+            result.get("next_offset") == offset + len(data),
+            f"next_offset {result.get('next_offset')!r} after {len(data)} byte(s) from {offset}",
+        )
+        output += data
+        offset = result["next_offset"]
+        reads += 1
+        if result.get("done") is True:
+            return output, result.get("exit_code"), reads
+        expect(result.get("exit_code") is None, "exit_code must stay null until done")
+        expect(time.monotonic() < deadline, f"command {command_id} did not finish within {limit}s")
+
+
+def build_exec_checks(client: Client, *, home: str) -> list[tuple[str, Callable[[], None]]]:
+    """Checks of the ``exec_*`` operations, for an image listing the ``exec`` capability."""
+
+    def exec_output_and_exit() -> None:
+        started = client.call(
+            "exec_start", {"id": "conf-out", "command": "echo out; echo err >&2; sleep 1; printf 'h\\xc3\\xa9'; exit 4"}
+        )
+        expect(started.get("started") is True, f"exec_start {started!r}")
+        output, exit_code, _ = _exec_until_done(client, "conf-out")
+        text = output.decode("utf-8")
+        expect("out\n" in text and "err\n" in text, f"stdout and stderr must both be captured: {text!r}")
+        expect(text.endswith("h\u00e9"), f"output must be the command's bytes: {text!r}")
+        expect(exit_code == 4, f"exit_code {exit_code!r}")
+        client.call("exec_kill", {"id": "conf-out"})
+
+    def exec_env_is_per_command() -> None:
+        secret = {"SEIZU_CONFORMANCE_SECRET": "s3cr3t"}
+        client.call("exec_start", {"id": "conf-env", "command": 'echo "[$SEIZU_CONFORMANCE_SECRET]"', "env": secret})
+        output, _, _ = _exec_until_done(client, "conf-env")
+        expect(output == b"[s3cr3t]\n", f"env did not reach its command: {output!r}")
+        client.call("exec_start", {"id": "conf-noenv", "command": 'echo "[$SEIZU_CONFORMANCE_SECRET]"'})
+        output, _, _ = _exec_until_done(client, "conf-noenv")
+        expect(output == b"[]\n", f"one command's env reached the next: {output!r}")
+        out = client.call("run_bash", {"command": 'echo "[$SEIZU_CONFORMANCE_SECRET]"'})
+        expect(out.get("stdout") == "[]\n", f"an exec env reached run_bash: {out!r}")
+        for command_id in ("conf-env", "conf-noenv"):
+            client.call("exec_kill", {"id": command_id})
+
+    def exec_start_is_idempotent() -> None:
+        command = 'echo once >> "$HOME/conformance-exec-once"'
+        first = client.call("exec_start", {"id": "conf-once", "command": command})
+        again = client.call("exec_start", {"id": "conf-once", "command": command})
+        expect(first.get("started") is True and again.get("started") is False, f"exec_start {first!r}, {again!r}")
+        _exec_until_done(client, "conf-once")
+        content = base64.b64decode(client.call("read_file", {"path": f"{home}/conformance-exec-once"})["content_b64"])
+        expect(content == b"once\n", f"a repeated exec_start ran the command again: {content!r}")
+        client.call("exec_kill", {"id": "conf-once"})
+
+    def exec_outlives_its_request_and_is_killed() -> None:
+        client.call("exec_start", {"id": "conf-long", "command": "sleep 30", "cwd": home})
+        status = client.ping().get("status")
+        expect(status == "HealthyBusy", f"/ping while a command runs returned {status!r}, expected HealthyBusy")
+        started = time.monotonic()
+        result = client.call("exec_read", {"id": "conf-long", "offset": 0, "wait_seconds": 1}, timeout_seconds=15)
+        expect(time.monotonic() - started < 10, "exec_read ignored wait_seconds")
+        expect(result.get("done") is False, f"a running command reported done: {result!r}")
+        killed = client.call("exec_kill", {"id": "conf-long"})
+        expect(killed.get("killed") is True, f"exec_kill {killed!r}")
+        expect(client.ping().get("status") == "Healthy", "/ping must return Healthy once commands are killed")
+        code = client.error("exec_read", {"id": "conf-long", "offset": 0})
+        expect(code == "not_found", f"a killed command's output must be released; exec_read gave {code!r}")
+
+    def exec_unknown_id_is_not_found() -> None:
+        code = client.error("exec_read", {"id": "conf-never-started", "offset": 0})
+        expect(code == "not_found", f"error code {code!r}")
+
+    return [
+        ("exec output, stderr and exit code", exec_output_and_exit),
+        ("exec env reaches only its own command", exec_env_is_per_command),
+        ("exec_start is idempotent per id", exec_start_is_idempotent),
+        ("exec outlives its request, keeps /ping busy, and is killed", exec_outlives_its_request_and_is_killed),
+        ("exec_read of an unknown id is not_found", exec_unknown_id_is_not_found),
+    ]
+
+
+def build_checks(
+    client: Client, *, home: str, workspace: str, timeouts: bool, require_exec: bool = False
+) -> list[tuple[str, Callable[[], None]]]:
     def ping_healthy() -> None:
         status = client.ping().get("status")
         expect(status in {"Healthy", "HealthyBusy"}, f"/ping status {status!r}")
@@ -232,14 +326,35 @@ def build_checks(client: Client, *, home: str, workspace: str, timeouts: bool) -
             ("python timeout restarts the interpreter", python_timeout_restarts),
             ("bash timeout", bash_timeout),
         ]
+    try:
+        has_exec = EXEC_CAPABILITY in (client.call("hello").get("capabilities") or [])
+    except Exception:
+        has_exec = False  # reported by the hello check itself
+    if require_exec:
+
+        def lists_exec() -> None:
+            expect(has_exec, f"hello must list the {EXEC_CAPABILITY!r} capability")
+
+        checks.append((f"lists the {EXEC_CAPABILITY!r} capability", lists_exec))
+    if has_exec:
+        checks += build_exec_checks(client, home=home)
     checks.append(("wipe removes the marker", wipe_removes_marker))
     return checks
 
 
-def run(url: str, *, home: str, workspace: str, timeouts: bool = True, out: Any = sys.stdout) -> bool:
+def run(
+    url: str,
+    *,
+    home: str,
+    workspace: str,
+    timeouts: bool = True,
+    require_exec: bool = False,
+    out: Any = sys.stdout,
+) -> bool:
     client = Client(url, request_timeout=60)
     failures = 0
-    for name, check in build_checks(client, home=home, workspace=workspace, timeouts=timeouts):
+    checks = build_checks(client, home=home, workspace=workspace, timeouts=timeouts, require_exec=require_exec)
+    for name, check in checks:
         try:
             check()
         except Exception as exc:
@@ -257,8 +372,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--home", default="/home/user", help="$HOME the image must report.")
     parser.add_argument("--workspace", default="/mnt/workspace", help="Where $HOME must resolve to.")
     parser.add_argument("--skip-timeouts", action="store_true", help="Skip the slower timeout checks.")
+    parser.add_argument(
+        "--require-exec",
+        action="store_true",
+        help="Fail unless the image lists the 'exec' capability (an image for the coding agent).",
+    )
     args = parser.parse_args(argv)
-    return 0 if run(args.url, home=args.home, workspace=args.workspace, timeouts=not args.skip_timeouts) else 1
+    passed = run(
+        args.url,
+        home=args.home,
+        workspace=args.workspace,
+        timeouts=not args.skip_timeouts,
+        require_exec=args.require_exec,
+    )
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

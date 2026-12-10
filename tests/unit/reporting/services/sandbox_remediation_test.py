@@ -159,6 +159,9 @@ def _settings(**overrides: Any) -> ExitStack:
         "SANDBOX_API_KEY": "e2b-key",
         "SANDBOX_DOMAIN": "",
         "SANDBOX_MAX_OUTPUT_BYTES": 50_000,
+        "SANDBOX_PROVIDER": "e2b",
+        "SANDBOX_AGENT_SANDBOX_PROVIDER": "",
+        "SANDBOX_AGENT_MODEL_PROVIDER": "",
     }
     values.update(overrides)
     stack = ExitStack()
@@ -216,6 +219,135 @@ async def test_two_sandboxes_isolate_the_token_from_the_agent() -> None:
 
     assert result.status == "completed"
     assert result.pr_url == "https://github.com/org/app/pull/42"
+
+
+# ---------------------------------------------------------------------------
+# On Bedrock AgentCore (SBX-022)
+# ---------------------------------------------------------------------------
+
+_BEDROCK: dict[str, Any] = {
+    "SANDBOX_PROVIDER": "bedrock",
+    "SANDBOX_BEDROCK_REGION": "us-west-2",
+    "SANDBOX_BEDROCK_RUNTIME_ARN": "",
+    "SANDBOX_BEDROCK_RUNTIME_NAME": "",
+    "SANDBOX_AGENT_BEDROCK_IMAGE": "123456789012.dkr.ecr.us-west-2.amazonaws.com/seizu-agent:1",
+    "SANDBOX_AGENT_BEDROCK_ROLE_ARN": "arn:aws:iam::123456789012:role/seizu-agent",
+    "SANDBOX_AGENT_BEDROCK_SUBNETS": [],
+    "SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS": [],
+    "SANDBOX_AGENT_BEDROCK_RUNTIME_NAME": "",
+    "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN": "",
+    "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME": True,
+}
+
+
+async def test_on_bedrock_both_sandboxes_open_on_the_agent_runtime() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    opens: list[dict[str, Any]] = []
+    with _settings(**_BEDROCK), _patched_open([agent, push], opens):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    # Still two sandboxes -- the push one a fresh session that never ran the agent.
+    assert len(opens) == 2
+    assert all(o["sandbox_provider"] == "bedrock" and o["bedrock_runtime"] == "agent" for o in opens)
+    assert all(o["allow_internet"] is True for o in opens)
+    envs = dict(agent.calls)
+    assert "GH_TOKEN" not in envs["agent"] and "GH_TOKEN" not in envs["extract"]
+    assert dict(push.calls)["push"]["GH_TOKEN"] == _GH_TOKEN
+
+
+async def test_remediation_can_run_on_e2b_while_chat_runs_on_bedrock() -> None:
+    opens: list[dict[str, Any]] = []
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(**{**_BEDROCK, "SANDBOX_AGENT_SANDBOX_PROVIDER": "e2b"}),
+        _patched_open([_FakeBackend(), push], opens),
+    ):
+        result = await run_remediation(**_TARGET)
+    assert result.status == "completed", result.error
+    assert [o["sandbox_provider"] for o in opens] == ["e2b", "e2b"]
+
+
+async def test_bedrock_models_with_the_runtime_role_carry_no_key(caplog: pytest.LogCaptureFixture) -> None:
+    """No key anywhere: the agent uses its sandbox's role, and nothing long-lived is exposed."""
+    sandbox_agent._warned_static_key = False
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK, SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="", ANTHROPIC_API_KEY="sk-g"
+        ),
+        _patched_open([agent, push], []),
+        caplog.at_level(logging.WARNING),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    assert dict(agent.calls)["agent"] == {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}
+    assert not any("long-lived API key" in r.message for r in caplog.records)
+    sandbox_agent._warned_static_key = False
+
+
+async def test_a_minted_bedrock_api_key_reaches_only_the_agent_phase() -> None:
+    agent = _FakeBackend(outputs={"agent": "using bedrock-key-123\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK,
+            SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+            SANDBOX_AGENT_API_KEY="",
+            SANDBOX_AGENT_API_KEY_COMMAND="mint",
+        ),
+        patch.object(sandbox_agent, "mint_agent_api_key", AsyncMock(return_value="bedrock-key-123")),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    envs = dict(agent.calls)
+    assert envs["agent"]["AWS_BEARER_TOKEN_BEDROCK"] == "bedrock-key-123"
+    assert all("AWS_BEARER_TOKEN_BEDROCK" not in env for phase, env in agent.calls if phase != "agent")
+    assert all("AWS_BEARER_TOKEN_BEDROCK" not in env for _, env in push.calls)
+    assert "bedrock-key-123" not in result.output_tail
+
+
+async def test_codex_on_bedrock_writes_its_provider_config_and_exports_no_openai_key() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK,
+            SANDBOX_AGENT_PROVIDER="codex",
+            SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+            SANDBOX_AGENT_MODEL="amazon-bedrock-runtime/us.openai.gpt-6-sol",
+            SANDBOX_AGENT_API_KEY="",
+            OPENAI_API_KEY="sk-openai-global",
+        ),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    assert dict(agent.calls)["agent"] == {"AWS_REGION": "us-west-2", "SEIZU_AGENT_MODEL": "us.openai.gpt-6-sol"}
+    assert 'model_provider = "amazon-bedrock-runtime"' in agent.files[sandbox_agent._CODEX_CONFIG_PATH]
+    assert sandbox_agent._CODEX_CONFIG_PATH not in push.files
+
+
+async def test_bedrock_refuses_the_credential_proxy_before_any_sandbox() -> None:
+    opens: list[dict[str, Any]] = []
+    with _settings(**_BEDROCK, SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True), _patched_open([], opens):
+        result = await run_remediation(**_TARGET)
+    assert result.status == "failed"
+    assert "runs on E2B only" in (result.error or "")
+    assert opens == []
+
+
+def test_gh_install_fetches_the_sandbox_architecture() -> None:
+    script = sandbox_remediation._GH_INSTALL
+    assert "uname -m" in script
+    assert "linux_${GH_ARCH}.tar.gz" in script
+    assert "linux_amd64" not in script
 
 
 async def test_credential_proxy_keeps_real_key_out_of_the_agent_sandbox() -> None:

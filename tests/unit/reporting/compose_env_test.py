@@ -105,3 +105,14 @@ def test_web_and_worker_receive_the_sandbox_provider_settings() -> None:
     for service in ("seizu", "seizu-temporal-worker"):
         missing = set(_SANDBOX_PROVIDER_SETTINGS) - _service_environment(service)
         assert not missing, f"{service} lacks {sorted(missing)}"
+
+
+def test_the_worker_receives_every_coding_agent_and_remediation_setting() -> None:
+    """Remediation runs only in the worker, and its coding agent is configured
+    entirely by the SANDBOX_AGENT_* and REMEDIATION_* families. Read from
+    settings.py, so a setting added there must also be passed through here."""
+    from reporting import settings
+
+    wanted = {name for name in vars(settings) if re.match(r"(SANDBOX_AGENT|REMEDIATION)_[A-Z0-9_]+$", name)}
+    missing = wanted - _service_environment("seizu-temporal-worker")
+    assert not missing, f"seizu-temporal-worker lacks {sorted(missing)}"

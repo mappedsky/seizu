@@ -55,6 +55,13 @@ fast-forward pushed from a fresh push sandbox — or writes a PR-comment file
 explaining why the failures are unrelated, which the caller posts via the
 GitHub API from the worker (never from a sandbox).
 
+Both sandboxes run on the coding agent's sandbox provider
+(:func:`sandbox_agent.sandbox_provider`): E2B, or a Bedrock AgentCore runtime
+of the agent's own, whose image runs each phase through the protocol's ``exec``
+operations. The isolation is the same on both -- each sandbox is its own
+microVM, and the push sandbox is a fresh session that never ran the agent
+(SBX-022).
+
 The pushed branch still requires human PR review to land — keep branch
 protection enabled on target repositories.
 
@@ -115,13 +122,20 @@ _PUSH_TIMEOUT_SECONDS = 300
 # expected linux_amd64 tarball digest (an independent, out-of-band pin verified
 # via SEIZU_GH_SHA256) or bake gh into a pinned sandbox image. When no digest is
 # given we fall back to the release's own checksums (integrity, not provenance).
+# The tarball is the sandbox's own architecture (E2B is amd64, Bedrock arm64),
+# so a digest pin names that architecture's tarball.
 # The version comes from REMEDIATION_GH_VERSION via SEIZU_GH_VERSION (required;
 # `set -u` in the wrappers fails the install loudly if a caller forgets to pass
 # it). Plain (non-f) string so its literal shell ${...} needs no escaping.
 _GH_INSTALL = """\
 if ! command -v gh >/dev/null 2>&1; then
   GH_VER="${SEIZU_GH_VERSION}"
-  GH_TAR="gh_${GH_VER}_linux_amd64.tar.gz"
+  case "$(uname -m)" in
+    x86_64 | amd64) GH_ARCH=amd64 ;;
+    aarch64 | arm64) GH_ARCH=arm64 ;;
+    *) echo "no gh release for $(uname -m)" >&2; exit 1 ;;
+  esac
+  GH_TAR="gh_${GH_VER}_linux_${GH_ARCH}.tar.gz"
   GH_BASE="https://github.com/cli/cli/releases/download/v${GH_VER}"
   curl -fsSL "$GH_BASE/$GH_TAR" -o "/tmp/$GH_TAR"
   if [ -n "${SEIZU_GH_SHA256:-}" ]; then
@@ -523,7 +537,9 @@ async def _run(
         if proxy_real_key:
             mask_secrets.append(proxy_real_key)
     else:
-        if not settings.SANDBOX_AGENT_API_KEY_COMMAND:
+        # A Bedrock agent with no key uses its sandbox's short-lived role
+        # credentials, so only a configured static key is long-lived.
+        if not settings.SANDBOX_AGENT_API_KEY_COMMAND and (settings.SANDBOX_AGENT_API_KEY or key_fallback):
             sandbox_agent.warn_long_lived_agent_key()
         try:
             api_key = await sandbox_agent.mint_agent_api_key(key_fallback)
@@ -630,7 +646,9 @@ async def _run(
         teardown failure on the body's.
         """
         _step(name)
-        async with open_backend(**kwargs) as backend:
+        async with open_backend(
+            sandbox_provider=sandbox_agent.sandbox_provider(), bedrock_runtime="agent", **kwargs
+        ) as backend:
             yield backend
             # Reached only when the body completed, so anything that fails from
             # here is teardown, not the work.
@@ -665,7 +683,7 @@ async def _run(
                 await backend.write_file(PR_COMMENT_PATH, "")
             else:
                 await backend.write_file(PR_BODY_PATH, pr_body_fallback)
-            # Proxy config files (e.g. codex/opencode) written before the agent runs.
+            # CLI config files (the proxy's, or codex's Bedrock provider) written before the agent runs.
             for path, content in (extra_files or {}).items():
                 await backend.write_file(path, content)
             await _phase(backend, "install", _agent_install_script(provider.install_cmd), gh_install_env)
@@ -712,7 +730,8 @@ async def _run(
                 setup = sandbox_agent.proxy_agent_setup(provider, key_envs, base_url, vkey, access_token)
                 return await _agent_sandbox(setup.env, extra_files=setup.files)
         return await _agent_sandbox(
-            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None)
+            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None),
+            extra_files=sandbox_agent.agent_files(provider),
         )
 
     async def _run_push() -> str:

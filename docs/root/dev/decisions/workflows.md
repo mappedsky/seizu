@@ -136,6 +136,10 @@ admin-managed and `scheduled_queries:write` is re-checked per run.
 **Unverified:** the LiteLLM↔CLI wire. `make remediation_smoke SMOKE_PROXY=1`
 probes it — smoke-test before production.
 
+With models on Bedrock none of this applies: the agent holds a short-lived
+Bedrock credential, minted per run or the runtime role's own, and the proxy is
+refused (SBX-022).
+
 Keeping CVE ids out of PRs is prompt-only (they are public). Workflow-supplied
 repo/branch values are regex-validated and reach scripts only via env vars. PR
 review is the gate.
