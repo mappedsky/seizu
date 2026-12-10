@@ -144,9 +144,16 @@ Keeping CVE ids out of PRs is prompt-only (they are public). Workflow-supplied
 repo/branch values are regex-validated and reach scripts only via env vars. PR
 review is the gate.
 
-## WF-008 — The proxy sandbox runs a hash-locked requirement set
+## WF-008 — The proxy sandbox runs a hash-locked requirement set — partly superseded by WF-011
 
-**Applies to:** `sandbox_agent.proxy_install_plan`,
+**Superseded in part by:** WF-011. The requirement set is still hash-locked,
+with FastAPI pinned as a ceiling and the import checked, but in the proxy image
+of mappedsky/seizu-e2b-sandbox-image, and the proxy runs only from a template of
+it. The run-time install, the lock file in this repository, its runtime header
+and `make lock_proxy_requirements` / `make build_proxy_template` are gone. The
+rest of this entry records why the set is pinned at all.
+
+**Applies to (formerly):** `sandbox_agent.proxy_install_plan`,
 `reporting/services/sandbox_proxy_requirements.txt`,
 `SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE` / `_TEMPLATE`
 
@@ -306,3 +313,60 @@ resolving only in the eventual run activity allows catalog edits between
 dispatch and execution to change the run. The loading/build activity is the
 last deterministic-history boundary at which mutable configuration can be
 captured once.
+
+## WF-011 — The agent's and the proxy's E2B templates are built outside Seizu, and required
+
+**Applies to:** `sandbox_agent.agent_template`, `sandbox_agent.proxy_template`,
+`sandbox_agent.agent_config_error`, `sandbox_remediation.run_remediation`,
+`SANDBOX_AGENT_E2B_TEMPLATE`, `SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE`,
+mappedsky/seizu-e2b-sandbox-image
+
+On E2B cloud a remediation run's sandboxes come from two templates built from
+images of
+[mappedsky/seizu-e2b-sandbox-image](https://github.com/mappedsky/seizu-e2b-sandbox-image),
+the counterpart of the Bedrock images (SBX-021, SBX-022): the agent template
+(git, gh, Node.js, uv and the three CLIs) for both the agent and the push
+sandbox, and the proxy template (LiteLLM's proxy, hash-locked, and curl). A run
+is refused without the one it needs. Seizu installs nothing into either at run
+time. The repository publishes attested images to GHCR; its builder turns one,
+named by digest, into a template in the operator's E2B team and checks it in a
+sandbox. Operators pin the result as `<name>:<build id>`.
+
+**Why:**
+
+- **The defaults ran unpinned images.** With `SANDBOX_AGENT_TEMPLATE` empty,
+  the agent ran on E2B's first-party `claude`/`codex`/`opencode` templates,
+  which E2B can rebuild at any time, and every E2B push sandbox downloaded `gh`
+  from GitHub releases at run time. Bedrock already required one pinned image;
+  E2B now matches it, so both providers' supply chain is a set of pinned files
+  Dependabot watches, in repositories whose CI builds and checks them.
+- **The proxy's run-time install was the risky path, not a fallback.** It
+  installed LiteLLM from PyPI, on every run, into the sandbox holding the real
+  provider key (~33 s from create to serving, against ~12 s from a template,
+  measured on E2B cloud), and WF-008's lock header, runtime probe and mismatch
+  check existed only to make that install safe. In an image the set is resolved
+  once, for the image's own interpreter, and the image's CI starts the proxy
+  from Seizu's config shape before anything is published.
+- **An image, not a template defined in E2B's SDK.** A Dockerfile lets CI build
+  and check both images with no E2B key, so pull requests from forks are
+  checked too. Publishing attests the digest, and E2B builds only from an
+  attested digest: the publish workflow verifies the attestation first, and the
+  builder refuses an image named by tag.
+- **Build ids, not tags.** E2B tags can be reassigned by anyone holding the
+  team's API key, and Seizu holds one. A build id cannot be.
+- **The push sandbox moves onto the agent template.** Its isolation is that it
+  is fresh and never ran the agent (WF-005), not that its image lacks the CLIs.
+  Bedrock's push sandbox was already a session of the agent's runtime.
+- **Removed settings refuse a run** rather than being ignored. An empty
+  `SANDBOX_AGENT_TEMPLATE` meant "E2B's template", and a set
+  `SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE` meant "install this", so a
+  silently ignored leftover would run something other than what it says.
+
+**Cost:** a self-hosted E2B backend (`SANDBOX_DOMAIN`) ignores templates. The
+agent still runs there, because the install step (`command -v` guarded, `gh`
+pinned by version and checksum) is kept for it, but the credential proxy does
+not: nothing installs LiteLLM at run time any more.
+
+**Don't:** reinstall LiteLLM at run time, or install over a template "to make
+sure"; default the agent template to E2B's first-party ones; build a template
+from a tag.

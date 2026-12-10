@@ -25,6 +25,31 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
+## Unreleased
+
+### E2B templates for CVE remediation
+
+Applies if you run CVE remediation on E2B cloud. A run is refused until this is
+done; nothing else in Seizu is affected.
+
+1. Build the agent template, and the proxy template if
+   `SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=true`, into the E2B team of your
+   `SANDBOX_API_KEY`, as
+   [the CVE remediation guide](cve-remediation.md#the-agent-template) shows.
+2. On the Temporal worker, set `SANDBOX_AGENT_E2B_TEMPLATE` (and
+   `SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE`) to the `<name>:<build id>`
+   the builder printed.
+3. Remove `SANDBOX_AGENT_TEMPLATE`, `SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE`
+   and `SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE`. A run is refused
+   while any of them is set, with a message naming its replacement.
+4. Run `make remediation_smoke SMOKE_REPO=org/repo`, and
+   `make remediation_smoke SMOKE_PROXY=1` if you use the proxy.
+
+A self-hosted E2B backend (`SANDBOX_DOMAIN`) ignores templates and needs none:
+the run installs `gh` and the agent CLI as before. The credential proxy no
+longer runs there, because nothing installs LiteLLM at run time. Use
+`SANDBOX_AGENT_API_KEY_COMMAND` for short-lived keys instead.
+
 ## 5.7.0
 
 One additive schema migration (`0015`) and no new or removed settings.
