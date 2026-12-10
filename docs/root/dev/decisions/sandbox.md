@@ -1037,12 +1037,16 @@ sandbox only and holds no credential.
 fresh microVM that never ran the agent. It carries the same role, but that role
 grants nothing on GitHub.
 
-**Unverified:** that Claude Code, Codex and opencode pick up the role's
-credentials from the AgentCore microVM's metadata service (MMDSv2, which the
-managed runtime requires) with no extra configuration. The AWS SDKs all three
-CLIs use support it, and Codex was seen signing with credentials from the
-container endpoint, the same chain, but no live run has confirmed it yet; until one has, a minted Bedrock API key is
-the path that does not depend on it.
+**Verified for Claude Code only:** the CLI picks up the role's credentials
+from the AgentCore microVM's metadata service (MMDSv2, which the managed
+runtime requires) with no extra configuration. A live `make remediation_smoke
+SMOKE_MODEL=1` run on an AgentCore runtime got an answer from Claude Sonnet 4.6
+that way (2026-12-07). Codex's live run reached Bedrock's Responses endpoint
+and was refused only because the account was not enabled for the OpenAI model,
+so its credentials are likely found too, but no answer has confirmed it.
+opencode has not been run live. The AWS SDKs all three use support the metadata
+service; for a CLI not yet confirmed, a minted Bedrock API key is the path that
+does not depend on it.
 
 **Don't:** run the agent on the chat sandbox's runtime, or give that runtime's
 role `InvokeModel`. **Don't** mount storage on the agent's runtime: nothing
