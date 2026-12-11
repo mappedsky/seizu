@@ -59,6 +59,7 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileConfig, ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
+from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -136,6 +137,93 @@ class OAuthClientRecord(SQLModel, table=True):  # type: ignore[call-arg]
     key_id: str
     ciphertext: str = Field(sa_column=Column(Text, nullable=False))
     created_at: str
+
+
+class RemediationForkRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """The fork remediation pushes to, per target repository and fork owner (WF-012)."""
+
+    __tablename__ = "remediation_forks"
+
+    github_host: str = Field(primary_key=True)
+    repo: str = Field(primary_key=True)
+    fork_owner: str = Field(primary_key=True)
+    fork_full_name: str
+    fork_github_id: int | None = None
+    created_at: str
+    verified_at: str
+
+
+class RemediationPullRequestRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """One pull request remediation opened or adopted (WF-012)."""
+
+    __tablename__ = "remediation_pull_requests"
+    __table_args__ = (
+        UniqueConstraint("github_host", "repo", "pr_number", name="uq_remediation_pull_requests_pr"),
+        Index("ix_remediation_pull_requests_dependency", "github_host", "repo", "package"),
+        Index("ix_remediation_pull_requests_state", "state"),
+    )
+
+    remediation_id: str = Field(primary_key=True)
+    github_host: str
+    repo: str
+    pr_number: int
+    pr_url: str
+    pr_node_id: str = ""
+    base_branch: str = ""
+    head_repo: str = ""
+    head_branch: str = ""
+    ecosystem: str = ""
+    package: str
+    from_version: str | None = None
+    to_version: str | None = None
+    cve_ids: list[str] = Field(default=[], sa_column=Column(JSON, nullable=False))
+    state: str = "open"
+    head_sha: str = ""
+    ci_state: str = ""
+    mergeable_state: str = ""
+    ci_fix_attempts: int = 0
+    ci_fix_head_sha: str = ""
+    conflict_fix_attempts: int = 0
+    rebased_onto_sha: str = ""
+    creator_user_id: str = ""
+    scheduled_query_id: str = ""
+    workflow_id: str = ""
+    workflow_run_id: str = ""
+    activity_id: str = ""
+    superseded_by: str | None = None
+    created_at: str
+    updated_at: str
+    closed_at: str | None = None
+    reconciled_at: str | None = None
+
+
+class RemediationEventRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """Append-only lifecycle history of a tracked remediation pull request."""
+
+    __tablename__ = "remediation_events"
+    __table_args__ = (Index("ix_remediation_events_remediation_id", "remediation_id", "created_at"),)
+
+    event_id: str = Field(primary_key=True)
+    remediation_id: str
+    kind: str
+    detail: dict[str, Any] = Field(default={}, sa_column=Column(JSON, nullable=False))
+    created_at: str
+
+
+#: Fields a later observation of the same pull request must not overwrite: its
+#: identity, when it was first recorded, and the lifecycle Seizu accumulated.
+_REMEDIATION_PR_KEPT_FIELDS = frozenset(
+    {
+        "remediation_id",
+        "created_at",
+        "ci_fix_attempts",
+        "ci_fix_head_sha",
+        "conflict_fix_attempts",
+        "rebased_onto_sha",
+        "superseded_by",
+        "closed_at",
+    }
+)
 
 
 _engine: AsyncEngine | None = None
@@ -1241,6 +1329,200 @@ class SQLModelReportStore(ReportStore):
             )
             await session.commit()
             return _rowcount(result) > 0
+
+    async def get_remediation_fork(self, github_host: str, repo: str, fork_owner: str) -> RemediationFork | None:
+        async with AsyncSession(_get_engine()) as session:
+            record = (
+                await session.scalars(
+                    select(RemediationForkRecord).where(
+                        RemediationForkRecord.github_host == github_host,
+                        func.lower(RemediationForkRecord.repo) == repo.lower(),
+                        func.lower(RemediationForkRecord.fork_owner) == fork_owner.lower(),
+                    )
+                )
+            ).first()
+            return RemediationFork.model_validate(record.model_dump()) if record is not None else None
+
+    async def put_remediation_fork(self, fork: RemediationFork) -> None:
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(
+                text(
+                    "INSERT INTO remediation_forks "
+                    "(github_host, repo, fork_owner, fork_full_name, fork_github_id, created_at, verified_at) "
+                    "VALUES (:github_host, :repo, :fork_owner, :fork_full_name, :fork_github_id, "
+                    ":created_at, :verified_at) "
+                    "ON CONFLICT (github_host, repo, fork_owner) DO UPDATE SET "
+                    "fork_full_name = excluded.fork_full_name, fork_github_id = excluded.fork_github_id, "
+                    "verified_at = excluded.verified_at"
+                ),
+                fork.model_dump(),
+            )
+            await session.commit()
+
+    async def delete_remediation_fork(self, github_host: str, repo: str, fork_owner: str) -> None:
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(
+                delete(RemediationForkRecord).where(
+                    col(RemediationForkRecord.github_host) == github_host,
+                    func.lower(col(RemediationForkRecord.repo)) == repo.lower(),
+                    func.lower(col(RemediationForkRecord.fork_owner)) == fork_owner.lower(),
+                )
+            )
+            await session.commit()
+
+    @staticmethod
+    def _remediation_pr_by_number(github_host: str, repo: str, pr_number: int) -> Any:
+        return select(RemediationPullRequestRecord).where(
+            RemediationPullRequestRecord.github_host == github_host,
+            func.lower(RemediationPullRequestRecord.repo) == repo.lower(),
+            RemediationPullRequestRecord.pr_number == pr_number,
+        )
+
+    async def record_remediation_pull_request(self, pull_request: RemediationPullRequest) -> RemediationPullRequest:
+        now = datetime.now(UTC).isoformat()
+        for _ in range(2):
+            async with AsyncSession(_get_engine()) as session:
+                existing = (
+                    await session.scalars(
+                        self._remediation_pr_by_number(
+                            pull_request.github_host, pull_request.repo, pull_request.pr_number
+                        )
+                    )
+                ).first()
+                if existing is None:
+                    record = RemediationPullRequestRecord.model_validate(
+                        {**pull_request.model_dump(), "created_at": now, "updated_at": now}
+                    )
+                else:
+                    record = existing
+                    for key, value in pull_request.model_dump().items():
+                        if key in _REMEDIATION_PR_KEPT_FIELDS:
+                            continue
+                        if key == "cve_ids":
+                            value = sorted({*existing.cve_ids, *value})
+                        setattr(record, key, value)
+                    record.updated_at = now
+                session.add(record)
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    # Another writer recorded the same pull request first: go
+                    # round again and update its row instead.
+                    await session.rollback()
+                    continue
+                await session.refresh(record)
+                return RemediationPullRequest.model_validate(record.model_dump())
+        raise RuntimeError(f"could not record {pull_request.repo}#{pull_request.pr_number}")
+
+    async def get_remediation_pull_request(self, remediation_id: str) -> RemediationPullRequest | None:
+        async with AsyncSession(_get_engine()) as session:
+            record = await session.get(RemediationPullRequestRecord, remediation_id)
+            return RemediationPullRequest.model_validate(record.model_dump()) if record is not None else None
+
+    async def find_remediation_pull_request(
+        self, github_host: str, repo: str, pr_number: int
+    ) -> RemediationPullRequest | None:
+        async with AsyncSession(_get_engine()) as session:
+            record = (await session.scalars(self._remediation_pr_by_number(github_host, repo, pr_number))).first()
+            return RemediationPullRequest.model_validate(record.model_dump()) if record is not None else None
+
+    async def list_remediation_pull_requests(
+        self,
+        *,
+        github_host: str | None = None,
+        repo: str | None = None,
+        package: str | None = None,
+        states: list[str] | None = None,
+        limit: int = 500,
+    ) -> list[RemediationPullRequest]:
+        statement = select(RemediationPullRequestRecord)
+        if github_host is not None:
+            statement = statement.where(RemediationPullRequestRecord.github_host == github_host)
+        if repo is not None:
+            statement = statement.where(func.lower(RemediationPullRequestRecord.repo) == repo.lower())
+        if package is not None:
+            statement = statement.where(func.lower(RemediationPullRequestRecord.package) == package.lower())
+        if states:
+            statement = statement.where(col(RemediationPullRequestRecord.state).in_(states))
+        statement = statement.order_by(
+            col(RemediationPullRequestRecord.created_at).desc(), col(RemediationPullRequestRecord.remediation_id)
+        ).limit(max(1, limit))
+        async with AsyncSession(_get_engine()) as session:
+            records = await session.scalars(statement)
+            return [RemediationPullRequest.model_validate(record.model_dump()) for record in records]
+
+    async def update_remediation_pull_request(
+        self, remediation_id: str, changes: dict[str, Any]
+    ) -> RemediationPullRequest | None:
+        async with AsyncSession(_get_engine()) as session:
+            record = await session.get(RemediationPullRequestRecord, remediation_id)
+            if record is None:
+                return None
+            for key, value in changes.items():
+                if key in ("remediation_id", "created_at") or not hasattr(record, key):
+                    raise ValueError(f"cannot update remediation pull request field {key!r}")
+                setattr(record, key, value)
+            record.updated_at = datetime.now(UTC).isoformat()
+            session.add(record)
+            await session.commit()
+            await session.refresh(record)
+            return RemediationPullRequest.model_validate(record.model_dump())
+
+    async def record_remediation_fix_attempt(self, remediation_id: str, head_sha: str) -> int | None:
+        async with AsyncSession(_get_engine()) as session:
+            result = await session.execute(
+                update(RemediationPullRequestRecord)
+                .where(col(RemediationPullRequestRecord.remediation_id) == remediation_id)
+                .values(
+                    ci_fix_attempts=RemediationPullRequestRecord.ci_fix_attempts + 1,
+                    ci_fix_head_sha=head_sha,
+                    updated_at=datetime.now(UTC).isoformat(),
+                )
+                .returning(col(RemediationPullRequestRecord.ci_fix_attempts))
+            )
+            attempts = result.scalar_one_or_none()
+            await session.commit()
+            return int(attempts) if attempts is not None else None
+
+    async def record_remediation_rebase(
+        self, remediation_id: str, base_sha: str, *, conflict: bool
+    ) -> RemediationPullRequest | None:
+        values: dict[str, Any] = {"rebased_onto_sha": base_sha, "updated_at": datetime.now(UTC).isoformat()}
+        if conflict:
+            values["conflict_fix_attempts"] = RemediationPullRequestRecord.conflict_fix_attempts + 1
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(
+                update(RemediationPullRequestRecord)
+                .where(col(RemediationPullRequestRecord.remediation_id) == remediation_id)
+                .values(**values)
+            )
+            await session.commit()
+        return await self.get_remediation_pull_request(remediation_id)
+
+    async def append_remediation_event(
+        self, remediation_id: str, kind: str, detail: dict[str, Any] | None = None
+    ) -> RemediationEvent:
+        record = RemediationEventRecord(
+            event_id=generate_report_id(),
+            remediation_id=remediation_id,
+            kind=kind,
+            detail=detail or {},
+            created_at=datetime.now(UTC).isoformat(),
+        )
+        event = RemediationEvent.model_validate(record.model_dump())
+        async with AsyncSession(_get_engine()) as session:
+            session.add(record)
+            await session.commit()
+        return event
+
+    async def list_remediation_events(self, remediation_id: str) -> list[RemediationEvent]:
+        async with AsyncSession(_get_engine()) as session:
+            records = await session.scalars(
+                select(RemediationEventRecord)
+                .where(RemediationEventRecord.remediation_id == remediation_id)
+                .order_by(col(RemediationEventRecord.created_at), col(RemediationEventRecord.event_id))
+            )
+            return [RemediationEvent.model_validate(record.model_dump()) for record in records]
 
     def generate_id(self) -> str:
         return generate_report_id()

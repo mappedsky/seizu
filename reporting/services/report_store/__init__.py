@@ -32,6 +32,7 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
+from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -130,6 +131,69 @@ async def put_oauth_client(record: dict[str, Any]) -> None:
 
 async def replace_oauth_client(record: dict[str, Any], *, expected_ciphertext: str) -> bool:
     return await get_store().replace_oauth_client(record, expected_ciphertext=expected_ciphertext)
+
+
+async def get_remediation_fork(github_host: str, repo: str, fork_owner: str) -> RemediationFork | None:
+    return await get_store().get_remediation_fork(github_host, repo, fork_owner)
+
+
+async def put_remediation_fork(fork: RemediationFork) -> None:
+    await get_store().put_remediation_fork(fork)
+
+
+async def delete_remediation_fork(github_host: str, repo: str, fork_owner: str) -> None:
+    await get_store().delete_remediation_fork(github_host, repo, fork_owner)
+
+
+async def record_remediation_pull_request(pull_request: RemediationPullRequest) -> RemediationPullRequest:
+    return await get_store().record_remediation_pull_request(pull_request)
+
+
+async def get_remediation_pull_request(remediation_id: str) -> RemediationPullRequest | None:
+    return await get_store().get_remediation_pull_request(remediation_id)
+
+
+async def find_remediation_pull_request(github_host: str, repo: str, pr_number: int) -> RemediationPullRequest | None:
+    return await get_store().find_remediation_pull_request(github_host, repo, pr_number)
+
+
+async def list_remediation_pull_requests(
+    *,
+    github_host: str | None = None,
+    repo: str | None = None,
+    package: str | None = None,
+    states: list[str] | None = None,
+    limit: int = 500,
+) -> list[RemediationPullRequest]:
+    return await get_store().list_remediation_pull_requests(
+        github_host=github_host, repo=repo, package=package, states=states, limit=limit
+    )
+
+
+async def update_remediation_pull_request(
+    remediation_id: str, changes: dict[str, Any]
+) -> RemediationPullRequest | None:
+    return await get_store().update_remediation_pull_request(remediation_id, changes)
+
+
+async def record_remediation_fix_attempt(remediation_id: str, head_sha: str) -> int | None:
+    return await get_store().record_remediation_fix_attempt(remediation_id, head_sha)
+
+
+async def record_remediation_rebase(
+    remediation_id: str, base_sha: str, *, conflict: bool
+) -> RemediationPullRequest | None:
+    return await get_store().record_remediation_rebase(remediation_id, base_sha, conflict=conflict)
+
+
+async def append_remediation_event(
+    remediation_id: str, kind: str, detail: dict[str, Any] | None = None
+) -> RemediationEvent:
+    return await get_store().append_remediation_event(remediation_id, kind, detail)
+
+
+async def list_remediation_events(remediation_id: str) -> list[RemediationEvent]:
+    return await get_store().list_remediation_events(remediation_id)
 
 
 def is_initialized() -> bool:

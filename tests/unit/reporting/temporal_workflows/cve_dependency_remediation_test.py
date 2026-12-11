@@ -139,7 +139,7 @@ async def test_ci_watch_records_passed_after_pending():
 
 async def test_ci_watch_runs_fix_then_records_fixed():
     status, status_calls = _status_activity(
-        [PrCiStatusResult(state="failure", failing=_FAILING), PrCiStatusResult(state="success")]
+        [PrCiStatusResult(state="failure", head_sha="head-1", failing=_FAILING), PrCiStatusResult(state="success")]
     )
     fix, fix_calls = _fix_activity("pushed")
     result = await _run_workflow(_watch_input(), [_mock_remediation, status, fix], "wf-ci-fix")
@@ -151,6 +151,8 @@ async def test_ci_watch_runs_fix_then_records_fixed():
     assert fix_calls[0].branch_name == "seizu/dependency-update/pip-requests-2.32.4"
     assert fix_calls[0].base_branch == "main"
     assert [c.name for c in fix_calls[0].failing] == ["tests"]
+    # The failing head is what the PR's tracked fix budget is spent on.
+    assert fix_calls[0].head_sha == "head-1"
     # After the fix push, the watch resumed and saw success.
     assert len(status_calls) == 2
 

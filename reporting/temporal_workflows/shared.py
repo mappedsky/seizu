@@ -228,6 +228,17 @@ class DependencyRemediationResult:
     # no_checks | merged | pr_closed | error.
     ci_status: str = ""
     ci_detail: str = ""
+    # The tracked PR row this result refers to (RemediationPullRequest
+    # remediation_id), "" when none was recorded.
+    tracking_id: str = ""
+    # Why a "skipped" run did not run the agent: open_pr | newer_open_pr |
+    # merged | declined (decided from tracked PRs), or "" for a skip found by
+    # the sandbox guard.
+    skip_reason: str = ""
+    # URLs of older open PRs this run's PR replaced and closed.
+    superseded: list[str] = field(default_factory=list)
+    # Why recording the PR failed; the PR itself exists when pr_url is set.
+    tracking_error: str = ""
 
 
 @dataclass
@@ -261,6 +272,9 @@ class PrCiStatusResult:
     # Checks the watch will not wait on (queued past the stuck threshold, or
     # cancelled/stale runs), with a "name (reason)" label each.
     ignored: list[str] = field(default_factory=list)
+    # GitHub's mergeable_state for the PR (clean, behind, dirty, …; "" when
+    # GitHub has not computed it yet or the PR is no longer open).
+    mergeable_state: str = ""
 
 
 @dataclass
@@ -274,6 +288,9 @@ class CiFixInput:
     creator_user_id: str
     scheduled_query_id: str
     ignored: list[str] = field(default_factory=list)
+    # The head the failures were observed on, counted against the tracked PR's
+    # fix budget so the same failing head is not fixed twice.
+    head_sha: str = ""
 
 
 @dataclass
@@ -283,6 +300,32 @@ class CiFixResult:
     # pushed | commented | pushed_and_commented | none
     action: str
     comment_url: str | None = None
+    error: str | None = None
+    output_tail: str = ""
+
+
+@dataclass
+class ConflictFixInput:
+    """An existing remediation PR whose branch must be rebuilt on its moved base branch."""
+
+    remediation_id: str
+    repo: str
+    package: str
+    pr_url: str
+    base_branch: str
+    creator_user_id: str
+    scheduled_query_id: str
+    # The head observed when the conflict was found; the rebuilt branch
+    # replaces it only while the branch is still there.
+    head_sha: str
+
+
+@dataclass
+class ConflictFixResult:
+    repo: str
+    package: str
+    # pushed | none
+    action: str
     error: str | None = None
     output_tail: str = ""
 
@@ -344,6 +387,46 @@ class SessionReapResult:
     sandboxes_seen: int = 0
     orphans_reaped: int = 0
     failed: int = 0
+
+
+@dataclass
+class RemediationReconcileInput:
+    remediation_id: str
+
+
+@dataclass
+class RemediationReconcileOutcome:
+    """What one tracked PR's reconciliation found, and the CI fix to run, if any."""
+
+    remediation_id: str
+    pr_url: str = ""
+    # The row's state after the pass: open | merged | closed | superseded | unneeded.
+    state: str = ""
+    ci_state: str = ""
+    # Set when the PR's CI is failing on a head no fix has been spent on and
+    # the PR still has fix budget; the workflow runs run_dependency_ci_fix.
+    fix: CiFixInput | None = None
+    # Set when the PR's branch conflicts with its base and the PR still has
+    # conflict-fix budget; the workflow runs run_dependency_conflict_fix.
+    conflict_fix: ConflictFixInput | None = None
+    # GitHub rebased the branch onto its moved base during this pass.
+    rebased: bool = False
+    error: str = ""
+
+
+@dataclass
+class RemediationReconcileResult:
+    """What one reconciliation pass did, kept in workflow history."""
+
+    pull_requests_seen: int = 0
+    merged: int = 0
+    closed: int = 0
+    unneeded: int = 0
+    fixes_started: int = 0
+    rebased: int = 0
+    conflict_fixes_started: int = 0
+    failed: int = 0
+    outcomes: list[RemediationReconcileOutcome] = field(default_factory=list)
 
 
 @dataclass

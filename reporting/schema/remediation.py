@@ -1,0 +1,96 @@
+"""Records of what CVE remediation created on GitHub: forks, pull requests, events.
+
+The report store holds these so the ``cve_dependency_remediation`` workflow and
+its reconciliation schedule can own the lifecycle of what they opened, rather
+than rediscovering it from branch-name conventions on every run (WF-012).
+
+CVE identifiers live here and nowhere public: PR titles, bodies, branches and
+comments never name one.
+"""
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+#: ``open`` until GitHub reports it merged or closed. ``superseded`` and
+#: ``unneeded`` are closures Seizu made itself (a newer PR replaced it, or the
+#: graph shows the vulnerability gone); ``closed`` is a closure Seizu did not
+#: make, which it treats as a maintainer declining that version.
+RemediationPullRequestState = Literal["open", "merged", "closed", "superseded", "unneeded"]
+
+#: The states a row leaves only by being opened again.
+TERMINAL_STATES: frozenset[str] = frozenset({"merged", "closed", "superseded", "unneeded"})
+
+
+class RemediationFork(BaseModel):
+    """The one fork Seizu pushes to for a target repository and fork owner."""
+
+    github_host: str
+    repo: str
+    fork_owner: str
+    fork_full_name: str
+    fork_github_id: int | None = None
+    created_at: str
+    verified_at: str
+
+
+class RemediationPullRequest(BaseModel):
+    """One pull request Seizu opened (or found already open) for a dependency."""
+
+    remediation_id: str
+    github_host: str
+    repo: str
+    pr_number: int
+    pr_url: str
+    pr_node_id: str = ""
+    base_branch: str = ""
+    head_repo: str = ""
+    head_branch: str = ""
+    ecosystem: str = ""
+    package: str
+    from_version: str | None = None
+    to_version: str | None = None
+    cve_ids: list[str] = Field(default_factory=list)
+    state: RemediationPullRequestState = "open"
+    head_sha: str = ""
+    # Last classified check-suite state (PrCiStatusResult.state) and GitHub's
+    # mergeable_state, as of the last observation.
+    ci_state: str = ""
+    mergeable_state: str = ""
+    # Coding-agent CI-fix runs spent on this PR, across every workflow run and
+    # reconciliation pass, and the head they were last spent on.
+    ci_fix_attempts: int = 0
+    ci_fix_head_sha: str = ""
+    # Coding-agent merge-conflict resolutions spent on this PR, and the base
+    # branch commit the last rebase of either kind was made onto.
+    conflict_fix_attempts: int = 0
+    rebased_onto_sha: str = ""
+    creator_user_id: str = ""
+    scheduled_query_id: str = ""
+    workflow_id: str = ""
+    workflow_run_id: str = ""
+    activity_id: str = ""
+    superseded_by: str | None = None
+    created_at: str
+    updated_at: str
+    closed_at: str | None = None
+    reconciled_at: str | None = None
+
+
+class RemediationEvent(BaseModel):
+    """One append-only lifecycle entry for a tracked pull request."""
+
+    event_id: str
+    remediation_id: str
+    kind: str
+    detail: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class RemediationPullRequestList(BaseModel):
+    pull_requests: list[RemediationPullRequest]
+
+
+class RemediationPullRequestDetail(BaseModel):
+    pull_request: RemediationPullRequest
+    events: list[RemediationEvent]

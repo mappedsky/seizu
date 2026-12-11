@@ -698,6 +698,44 @@ REMEDIATION_FORK_ORG = str_env("REMEDIATION_FORK_ORG", "")
 REMEDIATION_GIT_USER = str_env("REMEDIATION_GIT_USER", "seizu-remediation-bot")
 REMEDIATION_GIT_EMAIL = str_env("REMEDIATION_GIT_EMAIL", "seizu-remediation@localhost")
 
+# --- Remediation reconciliation ------------------------------------------
+# A Temporal Schedule revisits every open remediation PR Seizu tracks: it
+# records merges, closes and CI state, resumes CI-fix runs within the PR's
+# REMEDIATION_CI_FIX_MAX_ATTEMPTS budget, rebases PRs whose base branch has
+# moved (below), and closes PRs whose vulnerability is gone. It runs when
+# REMEDIATION_GITHUB_TOKEN is set.
+
+# Rebase a PR onto its moved base branch when GitHub reports it must be up to
+# date to merge (mergeable_state "behind", which only a base branch requiring
+# up-to-date branches produces). GitHub performs the rebase; nothing runs in a
+# sandbox. At most once per base-branch commit. False leaves such PRs behind.
+REMEDIATION_REBASE_WHEN_BEHIND = bool_env("REMEDIATION_REBASE_WHEN_BEHIND", True)
+
+# Max coding-agent sessions per PR spent resolving merge conflicts with its
+# base branch (mergeable_state "dirty", or a rebase GitHub refused). A conflict
+# is retried only after the base branch moves again. A change that re-applies
+# cleanly to the base is pushed without the agent and still counts. 0 → never
+# resolve conflicts.
+REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS", 2)
+
+# Seconds between reconciliation passes. 0 removes the schedule.
+REMEDIATION_RECONCILE_INTERVAL_SECONDS = int_env("REMEDIATION_RECONCILE_INTERVAL_SECONDS", 3600)
+
+# Cypher asking whether an open PR is still needed. Receives $repo (owner/name),
+# $package and $ecosystem ("" when unknown) and returns one row whose first
+# value is a count of open vulnerabilities (or a boolean). 0/false closes the PR
+# as no longer needed; no row (e.g. the repository is not in the graph) or a
+# query error leaves it open. Empty disables closing PRs as unneeded. The
+# default reads the open SecurityIssue nodes cartography's GitHub module syncs.
+REMEDIATION_OPEN_VULNERABILITIES_CYPHER = str_env(
+    "REMEDIATION_OPEN_VULNERABILITIES_CYPHER",
+    "MATCH (r:GitHubRepository) WHERE toLower(r.fullname) = toLower($repo) "
+    "OPTIONAL MATCH (r)-[:FOUND_IN]-(s:SecurityIssue {state: 'open'}) "
+    "WHERE toLower(s.dependency_package_name) = toLower($package) "
+    "AND ($ecosystem = '' OR toLower(coalesce(s.dependency_package_ecosystem, '')) = toLower($ecosystem)) "
+    "RETURN count(s) AS open_vulnerabilities",
+)
+
 # Timeout in seconds for overall FastAPI request handling and the Gunicorn
 # worker watchdog. Ordinary requests that exceed this limit receive a 504.
 API_REQUEST_TIMEOUT = int_env("API_REQUEST_TIMEOUT", 60)

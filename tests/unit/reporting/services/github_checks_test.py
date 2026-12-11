@@ -10,13 +10,22 @@ import httpx
 import pytest
 
 from reporting.services.github_checks import (
+    RebaseRefused,
     _paginate,
     api_base_url,
+    branch_head_sha,
     classify_checks,
-    ensure_fork,
+    close_pull,
+    create_fork,
     fetch_pr_head,
+    get_repository,
+    graphql_url,
+    is_fork_of,
     parse_pr_number,
+    rebase_pull,
     render_agent_pr_comment,
+    token_login,
+    wait_for_fork_ready,
 )
 from reporting.temporal_workflows.shared import PrCiCheck
 
@@ -315,52 +324,57 @@ def _fork_client(handler: Callable[[httpx.Request], httpx.Response]) -> Any:
     return patch("reporting.services.github_checks._client", _make)
 
 
-async def test_ensure_fork_creates_the_fork_and_waits_for_git_data() -> None:
-    # POST /forks answers immediately with the fork's (API-authoritative) full
-    # name, but a brand-new fork's git data appears asynchronously — the commits
-    # endpoint answers 409 until then.
-    posted: list[dict[str, Any]] = []
-    commit_probes = iter([409, 404, 200])
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST" and request.url.path == "/repos/org/app/forks":
-            posted.append(json.loads(request.content or b"{}"))
-            return httpx.Response(202, json={"full_name": "seizu-bot/app"})
-        if request.method == "GET" and request.url.path == "/repos/seizu-bot/app/commits":
-            return httpx.Response(next(commit_probes), json=[])
-        raise AssertionError(f"unexpected request {request.method} {request.url}")
-
-    with _fork_client(handler), patch("reporting.services.github_checks._FORK_READY_POLL_SECONDS", 0):
-        assert await ensure_fork("org/app") == "seizu-bot/app"
-    assert posted == [{}]  # no organization → the token user's account
-
-
-async def test_ensure_fork_forks_into_the_configured_org() -> None:
+async def test_create_fork_returns_the_name_github_gave_it() -> None:
+    # Forking into an org that already holds a fork creates another one, so
+    # the name is the API's answer (app-1), never the one assumed.
     posted: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            posted.append(json.loads(request.content))
-            return httpx.Response(202, json={"full_name": "bots-inc/app"})
-        return httpx.Response(200, json=[])  # existing fork: ready on first probe
+        assert request.method == "POST" and request.url.path == "/repos/org/app/forks"
+        posted.append(json.loads(request.content or b"{}"))
+        return httpx.Response(202, json={"full_name": "bots-inc/app-1", "id": 9})
 
     with _fork_client(handler):
-        assert await ensure_fork("org/app", org="bots-inc") == "bots-inc/app"
+        fork = await create_fork("org/app", org="bots-inc")
+    assert fork["full_name"] == "bots-inc/app-1"
     assert posted == [{"organization": "bots-inc"}]
 
 
-async def test_ensure_fork_rejects_a_response_without_full_name() -> None:
+async def test_create_fork_without_org_forks_into_the_token_user() -> None:
+    posted: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content or b"{}"))
+        return httpx.Response(202, json={"full_name": "seizu-bot/app"})
+
+    with _fork_client(handler):
+        await create_fork("org/app")
+    assert posted == [{}]
+
+
+async def test_create_fork_rejects_a_response_without_full_name() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(202, json={})
 
     with _fork_client(handler), pytest.raises(RuntimeError, match="no full_name"):
-        await ensure_fork("org/app")
+        await create_fork("org/app")
 
 
-async def test_ensure_fork_times_out_when_git_data_never_appears() -> None:
+async def test_wait_for_fork_ready_polls_until_git_data_appears() -> None:
+    # A brand-new fork's git data appears asynchronously: the commits endpoint
+    # answers 409/404 until then.
+    commit_probes = iter([409, 404, 200])
+
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            return httpx.Response(202, json={"full_name": "seizu-bot/app"})
+        assert request.url.path == "/repos/seizu-bot/app/commits"
+        return httpx.Response(next(commit_probes), json=[])
+
+    with _fork_client(handler), patch("reporting.services.github_checks._FORK_READY_POLL_SECONDS", 0):
+        await wait_for_fork_ready("seizu-bot/app")
+
+
+async def test_wait_for_fork_ready_times_out_when_git_data_never_appears() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(409, json={"message": "Git Repository is empty."})
 
     with (
@@ -368,14 +382,124 @@ async def test_ensure_fork_times_out_when_git_data_never_appears() -> None:
         patch("reporting.services.github_checks._FORK_READY_TIMEOUT_SECONDS", 0),
         pytest.raises(TimeoutError, match="no git data"),
     ):
-        await ensure_fork("org/app")
+        await wait_for_fork_ready("seizu-bot/app")
 
 
-async def test_ensure_fork_raises_on_api_errors() -> None:
+async def test_wait_for_fork_ready_raises_on_api_errors() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            return httpx.Response(202, json={"full_name": "seizu-bot/app"})
         return httpx.Response(403, json={"message": "rate limited"})
 
     with _fork_client(handler), pytest.raises(httpx.HTTPStatusError):
-        await ensure_fork("org/app")
+        await wait_for_fork_ready("seizu-bot/app")
+
+
+async def test_get_repository_is_none_when_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/seizu-bot/gone":
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(200, json={"full_name": "seizu-bot/app", "fork": True})
+
+    with _fork_client(handler):
+        assert await get_repository("seizu-bot/gone") is None
+        assert (await get_repository("seizu-bot/app"))["full_name"] == "seizu-bot/app"
+
+
+def test_is_fork_of_matches_parent_or_source_case_insensitively() -> None:
+    assert is_fork_of({"fork": True, "parent": {"full_name": "Org/App"}}, "org/app")
+    assert is_fork_of({"fork": True, "parent": {"full_name": "x/app"}, "source": {"full_name": "org/app"}}, "org/app")
+    assert not is_fork_of({"fork": False, "parent": {"full_name": "org/app"}}, "org/app")
+    assert not is_fork_of({"fork": True, "parent": {"full_name": "other/app"}}, "org/app")
+
+
+async def test_token_login_reads_the_user() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/user"
+        return httpx.Response(200, json={"login": "seizu-bot"})
+
+    with _fork_client(handler):
+        assert await token_login() == "seizu-bot"
+
+
+async def test_close_pull_comments_then_closes_and_leaves_the_branch() -> None:
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, json.loads(request.content or b"{}")))
+        return httpx.Response(200, json={})
+
+    with _fork_client(handler):
+        await close_pull("org/app", 7, "Superseded by #9")
+    assert calls == [
+        ("POST", "/repos/org/app/issues/7/comments", {"body": "Superseded by #9"}),
+        ("PATCH", "/repos/org/app/pulls/7", {"state": "closed"}),
+    ]
+    # No ref is ever deleted.
+    assert not any(method == "DELETE" for method, _, _ in calls)
+
+
+def test_classify_checks_carries_mergeable_state() -> None:
+    pull = {**_pull(), "mergeable_state": "dirty"}
+    assert _classify([_run("tests")], pull=pull).mergeable_state == "dirty"
+
+
+# ---------------------------------------------------------------------------
+# Rebasing a PR branch onto its moved base
+# ---------------------------------------------------------------------------
+
+
+def test_graphql_url_github_and_ghes() -> None:
+    with patch("reporting.settings.REMEDIATION_GITHUB_HOST", "github.com"):
+        assert graphql_url() == "https://api.github.com/graphql"
+    with patch("reporting.settings.REMEDIATION_GITHUB_HOST", "github.example.com"):
+        assert graphql_url() == "https://github.example.com/api/graphql"
+
+
+async def test_branch_head_sha_reads_the_ref() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/repos/org/app/git/ref/heads/main"
+        return httpx.Response(200, json={"object": {"sha": "b" * 40}})
+
+    with _fork_client(handler):
+        assert await branch_head_sha("org/app", "main") == "b" * 40
+
+
+def _graphql_handler(
+    answer: dict[str, Any], seen: list[dict[str, Any]], status: int = 200
+) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            assert request.url.path == "/repos/org/app/pulls/7"
+            return httpx.Response(200, json={"node_id": "PR_node7"})
+        assert str(request.url) == "https://api.github.com/graphql"
+        seen.append(json.loads(request.content))
+        return httpx.Response(status, json=answer)
+
+    return handler
+
+
+async def test_rebase_pull_asks_github_to_rebase_at_the_observed_head() -> None:
+    seen: list[dict[str, Any]] = []
+    answer = {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "c" * 40}}}}
+    with (
+        patch("reporting.settings.REMEDIATION_GITHUB_HOST", "github.com"),
+        _fork_client(_graphql_handler(answer, seen)),
+    ):
+        assert await rebase_pull("org/app", 7, "a" * 40) == "c" * 40
+    assert "updateMethod: REBASE" in seen[0]["query"]
+    assert seen[0]["variables"] == {"pullRequestId": "PR_node7", "expectedHeadOid": "a" * 40}
+
+
+async def test_rebase_pull_raises_refused_on_a_graphql_error() -> None:
+    answer = {"data": {"updatePullRequestBranch": None}, "errors": [{"message": "Merge conflict"}]}
+    with patch("reporting.settings.REMEDIATION_GITHUB_HOST", "github.com"), _fork_client(_graphql_handler(answer, [])):
+        with pytest.raises(RebaseRefused, match="Merge conflict"):
+            await rebase_pull("org/app", 7, "a" * 40)
+
+
+async def test_rebase_pull_propagates_http_errors() -> None:
+    with (
+        patch("reporting.settings.REMEDIATION_GITHUB_HOST", "github.com"),
+        _fork_client(_graphql_handler({"message": "Bad credentials"}, [], status=401)),
+    ):
+        with pytest.raises(httpx.HTTPStatusError):
+            await rebase_pull("org/app", 7, "a" * 40)

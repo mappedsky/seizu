@@ -14,6 +14,7 @@ from reporting.services.sandbox_remediation import (
     RemediationRunResult,
     config_error,
     run_ci_fix,
+    run_conflict_fix,
     run_remediation,
     validate_target,
 )
@@ -88,6 +89,8 @@ def _phase_of(cmd: str) -> str:
         return "push"  # push-sandbox script (clone + apply + commit + push + PR)
     if "gh pr view" in cmd and "git push origin" in cmd:
         return "push"  # fix-mode push (existing PR: fast-forward push, no create)
+    if "--force-with-lease" in cmd:
+        return "push"  # conflict-mode push (replaces the existing PR branch)
     if "git clone" in cmd or "git checkout -b" in cmd:
         return "setup"  # agent-sandbox clone + branch (no PR)
     if "cli/cli/releases" in cmd:
@@ -763,7 +766,7 @@ async def test_github_enterprise_host() -> None:
 
 
 def _patched_fork(mock: AsyncMock) -> Any:
-    return patch("reporting.services.github_checks.ensure_fork", mock)
+    return patch("reporting.services.remediation_tracking.ensure_fork", mock)
 
 
 async def test_fork_mode_pushes_to_the_fork_and_opens_a_cross_repo_pr() -> None:
@@ -1408,4 +1411,164 @@ def test_fix_push_script_fast_forwards_without_force_or_pr_create() -> None:
     assert "gh pr create" not in push  # the PR already exists
     assert "--force" not in push  # fast-forward only; a race fails loudly
     assert "gh pr view" in push and "SEIZU_PR_URL=" in push
+    assert "$GH_TOKEN" not in push
+
+
+# ---------------------------------------------------------------------------
+# Conflict mode: rebuild an existing PR's change on its moved base branch
+# ---------------------------------------------------------------------------
+
+_HEAD_SHA = "a" * 40
+_BASE_SHA = "b" * 40
+_CONFLICT_TARGET: dict[str, Any] = {
+    "repo": "org/app",
+    "base_branch": "main",
+    "branch_name": "seizu/dependency-update/pip-requests-2.32.4",
+    "head_repo": "seizu-bot/app",
+    "expected_head_sha": _HEAD_SHA,
+    "prompt": "Resolve the conflicts.",
+    "commit_title": "Bump requests from 2.31.0 to 2.32.4",
+}
+_CONFLICTED_SETUP = f"SEIZU_BASE_SHA={_BASE_SHA}\nConflicting files:\nuv.lock\n"
+
+
+async def test_conflict_fix_keeps_the_token_out_of_the_agent_and_pushes_from_a_fresh_sandbox() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent, push], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 2
+    assert [p for p, _ in agent.calls] == ["install", "setup", "agent", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    envs = dict(agent.calls)
+    assert envs["setup"]["GH_TOKEN"] == _GH_TOKEN  # before any untrusted code
+    assert envs["setup"]["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert envs["setup"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert envs["agent"] == {"ANTHROPIC_API_KEY": _AGENT_KEY}
+    assert "GH_TOKEN" not in envs["extract"]
+    push_env = dict(push.calls)["push"]
+    assert push_env["GH_TOKEN"] == _GH_TOKEN
+    assert push_env["SEIZU_BASE_SHA"] == _BASE_SHA  # the base the change was rebuilt on
+    assert push_env["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert push_env["SEIZU_COMMIT_TITLE"] == "Bump requests from 2.31.0 to 2.32.4"
+    assert push_env["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert push_env["SEIZU_REPO"] == "org/app"
+    assert result.status == "completed"
+    assert result.pushed is True
+    assert result.pr_url == "https://github.com/org/app/pull/42"
+
+
+async def test_conflict_fix_without_conflicts_skips_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert [p for p, _ in agent.calls] == ["install", "setup", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    assert result.status == "completed"
+
+
+async def test_conflict_fix_prompt_carries_the_conflict_footer() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent, _FakeBackend()], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+
+    prompt = " ".join(agent.files[sandbox_agent.PROMPT_PATH].split())
+    assert "Security boundary" in prompt
+    assert "git merge --squash" in prompt
+    assert "Leave no conflict markers" in prompt
+    assert "do NOT push" in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in agent.files
+
+
+@pytest.mark.parametrize(
+    ("phase", "output", "message"),
+    [
+        ("setup", "SEIZU_HEAD_MOVED\n", "moved after it was observed"),
+        ("setup", "SEIZU_NO_MERGE_BASE\n", "shares no history"),
+        ("setup", f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CHANGES\n", "already on the base branch"),
+        ("extract", "SEIZU_UNRESOLVED_CONFLICTS\n", "left merge conflicts unresolved"),
+    ],
+)
+async def test_conflict_fix_reports_why_it_stopped(phase: str, output: str, message: str) -> None:
+    outputs = {"setup": _CONFLICTED_SETUP, phase: output}
+    agent = _FakeBackend(outputs=outputs, fail_phase=phase)
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 1  # nothing was pushed
+    assert result.status == "failed"
+    assert message in (result.error or "")
+    assert (result.error or "").startswith(f"{phase} phase:")
+
+
+async def test_conflict_fix_ignores_markers_quoted_by_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP, "agent": "echo SEIZU_HEAD_MOVED\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert result.status == "failed"
+    assert "moved" not in (result.error or "")
+    assert (result.error or "").startswith("push phase:")
+
+
+async def test_conflict_fix_needs_the_base_commit_from_setup() -> None:
+    agent = _FakeBackend(outputs={"setup": "Conflicting files:\nuv.lock\n"})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+    assert result.status == "failed"
+    assert "no base commit" in (result.error or "")
+    assert [p for p, _ in agent.calls] == ["install", "setup"]
+
+
+@pytest.mark.parametrize("head_sha", ["", "abc", "A" * 40, "a" * 39 + ";"])
+async def test_conflict_fix_refuses_an_invalid_head_before_any_sandbox(head_sha: str) -> None:
+    backend = _FakeBackend()
+    with _settings(), _patched_backend(backend):
+        result = await run_conflict_fix(**{**_CONFLICT_TARGET, "expected_head_sha": head_sha})
+    assert result.status == "failed"
+    assert backend.calls == []
+
+
+async def test_conflict_fix_never_ensures_a_fork() -> None:
+    ensure = AsyncMock(return_value="seizu-bot/other")
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend()
+    with _settings(REMEDIATION_USE_FORK=True), _patched_fork(ensure), _patched_open([agent, push], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+    ensure.assert_not_called()
+    assert dict(push.calls)["push"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+
+
+def test_conflict_setup_rebuilds_the_change_on_the_base_without_pushing() -> None:
+    setup = sandbox_remediation._CONFLICT_SETUP_SCRIPT
+    assert '--branch "$SEIZU_BASE_BRANCH"' in setup
+    assert '"$SEIZU_EXPECTED_HEAD"' in setup  # the observed head is checked first
+    assert "git merge --squash" in setup
+    assert "SEIZU_BASE_SHA=" in setup
+    assert "git push" not in setup
+    assert "github.com" not in setup
+
+
+def test_conflict_extract_has_no_token_and_rejects_conflict_markers() -> None:
+    extract = sandbox_remediation._CONFLICT_EXTRACT_SCRIPT
+    assert "$GH_TOKEN" not in extract
+    assert "--diff-filter=U" in extract
+    assert "<<<<<<<" in extract
+    assert "origin/$SEIZU_BASE_BRANCH..HEAD" in extract
+
+
+def test_conflict_push_replaces_the_branch_only_at_the_observed_head() -> None:
+    push = sandbox_remediation._CONFLICT_PUSH_SCRIPT
+    assert 'LEASE="refs/heads/$SEIZU_BRANCH:$SEIZU_EXPECTED_HEAD"' in push
+    assert push.count('--force-with-lease="$LEASE"') == 2  # the full-history retry is leased too
+    assert 'git checkout -q -b "$SEIZU_BRANCH" "$SEIZU_BASE_SHA"' in push
+    assert "git apply" in push
+    assert "gh pr create" not in push
     assert "$GH_TOKEN" not in push

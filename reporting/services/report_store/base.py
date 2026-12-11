@@ -34,6 +34,7 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
+from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -236,6 +237,77 @@ class ReportStore(ABC):
 
         Returns False, writing nothing, when the row is gone or was rewritten.
         """
+
+    @abstractmethod
+    async def get_remediation_fork(self, github_host: str, repo: str, fork_owner: str) -> RemediationFork | None:
+        """Return the recorded fork of ``repo`` owned by ``fork_owner``, or None (case-insensitive)."""
+
+    @abstractmethod
+    async def put_remediation_fork(self, fork: RemediationFork) -> None:
+        """Insert or replace the fork row for its (host, repo, owner); ``created_at`` is kept on replace."""
+
+    @abstractmethod
+    async def delete_remediation_fork(self, github_host: str, repo: str, fork_owner: str) -> None:
+        """Forget a recorded fork (the row only; nothing on GitHub is touched)."""
+
+    @abstractmethod
+    async def record_remediation_pull_request(self, pull_request: RemediationPullRequest) -> RemediationPullRequest:
+        """Insert the pull request, or update the row already recorded for its (host, repo, number).
+
+        An update keeps the row's id, ``created_at``, CI-fix budget, ``superseded_by``
+        and ``closed_at``, and unions ``cve_ids``, so a retried or repeated
+        recording converges on one row. ``created_at``/``updated_at`` on the
+        argument are ignored. Returns the stored row.
+        """
+
+    @abstractmethod
+    async def get_remediation_pull_request(self, remediation_id: str) -> RemediationPullRequest | None:
+        """Return one tracked pull request, or None."""
+
+    @abstractmethod
+    async def find_remediation_pull_request(
+        self, github_host: str, repo: str, pr_number: int
+    ) -> RemediationPullRequest | None:
+        """Return the tracked row for a pull request by its GitHub identity, or None."""
+
+    @abstractmethod
+    async def list_remediation_pull_requests(
+        self,
+        *,
+        github_host: str | None = None,
+        repo: str | None = None,
+        package: str | None = None,
+        states: list[str] | None = None,
+        limit: int = 500,
+    ) -> list[RemediationPullRequest]:
+        """Return tracked pull requests, newest first; repo and package match case-insensitively."""
+
+    @abstractmethod
+    async def update_remediation_pull_request(
+        self, remediation_id: str, changes: dict[str, Any]
+    ) -> RemediationPullRequest | None:
+        """Apply ``changes`` to one row and stamp ``updated_at``; None when the row does not exist."""
+
+    @abstractmethod
+    async def record_remediation_fix_attempt(self, remediation_id: str, head_sha: str) -> int | None:
+        """Atomically count one CI-fix run against the row's budget; return the new count, or None."""
+
+    @abstractmethod
+    async def record_remediation_rebase(
+        self, remediation_id: str, base_sha: str, *, conflict: bool
+    ) -> RemediationPullRequest | None:
+        """Atomically record a rebase onto ``base_sha``, counting it against the
+        conflict-fix budget when ``conflict``; return the updated row, or None."""
+
+    @abstractmethod
+    async def append_remediation_event(
+        self, remediation_id: str, kind: str, detail: dict[str, Any] | None = None
+    ) -> RemediationEvent:
+        """Append one lifecycle event for a tracked pull request."""
+
+    @abstractmethod
+    async def list_remediation_events(self, remediation_id: str) -> list[RemediationEvent]:
+        """Return a tracked pull request's events, oldest first."""
 
     @abstractmethod
     def generate_id(self) -> str:
