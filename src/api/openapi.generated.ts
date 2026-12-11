@@ -667,6 +667,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/remediation/pull-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Remediation Pull Requests
+         * @description List tracked remediation pull requests, newest first.
+         */
+        get: operations["list_remediation_pull_requests_api_v1_remediation_pull_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/remediation/pull-requests/{remediation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Remediation Pull Request
+         * @description One tracked pull request with its lifecycle events, oldest first.
+         */
+        get: operations["get_remediation_pull_request_api_v1_remediation_pull_requests__remediation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reports": {
         parameters: {
             query?: never;
@@ -3725,6 +3765,160 @@ export interface components {
             token_type: string;
         };
         /**
+         * RemediationEvent
+         * @description One append-only lifecycle entry for a tracked pull request.
+         */
+        RemediationEvent: {
+            /** Event Id */
+            event_id: string;
+            /** Remediation Id */
+            remediation_id: string;
+            /** Kind */
+            kind: string;
+            /** Detail */
+            detail?: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string;
+        };
+        /**
+         * RemediationPullRequest
+         * @description One pull request Seizu opened (or found already open) for a dependency.
+         */
+        RemediationPullRequest: {
+            /** Remediation Id */
+            remediation_id: string;
+            /** Github Host */
+            github_host: string;
+            /** Repo */
+            repo: string;
+            /** Pr Number */
+            pr_number: number;
+            /** Pr Url */
+            pr_url: string;
+            /**
+             * Pr Node Id
+             * @default
+             */
+            pr_node_id: string;
+            /**
+             * Base Branch
+             * @default
+             */
+            base_branch: string;
+            /**
+             * Head Repo
+             * @default
+             */
+            head_repo: string;
+            /**
+             * Head Branch
+             * @default
+             */
+            head_branch: string;
+            /**
+             * Ecosystem
+             * @default
+             */
+            ecosystem: string;
+            /** Package */
+            package: string;
+            /** From Version */
+            from_version?: string | null;
+            /** To Version */
+            to_version?: string | null;
+            /** Cve Ids */
+            cve_ids?: string[];
+            /**
+             * State
+             * @default open
+             * @enum {string}
+             */
+            state: "open" | "merged" | "closed" | "superseded" | "unneeded";
+            /**
+             * Head Sha
+             * @default
+             */
+            head_sha: string;
+            /**
+             * Ci State
+             * @default
+             */
+            ci_state: string;
+            /**
+             * Mergeable State
+             * @default
+             */
+            mergeable_state: string;
+            /**
+             * Ci Fix Attempts
+             * @default 0
+             */
+            ci_fix_attempts: number;
+            /**
+             * Ci Fix Head Sha
+             * @default
+             */
+            ci_fix_head_sha: string;
+            /**
+             * Conflict Fix Attempts
+             * @default 0
+             */
+            conflict_fix_attempts: number;
+            /**
+             * Rebased Onto Sha
+             * @default
+             */
+            rebased_onto_sha: string;
+            /**
+             * Creator User Id
+             * @default
+             */
+            creator_user_id: string;
+            /**
+             * Scheduled Query Id
+             * @default
+             */
+            scheduled_query_id: string;
+            /**
+             * Workflow Id
+             * @default
+             */
+            workflow_id: string;
+            /**
+             * Workflow Run Id
+             * @default
+             */
+            workflow_run_id: string;
+            /**
+             * Activity Id
+             * @default
+             */
+            activity_id: string;
+            /** Superseded By */
+            superseded_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Reconciled At */
+            reconciled_at?: string | null;
+        };
+        /** RemediationPullRequestDetail */
+        RemediationPullRequestDetail: {
+            pull_request: components["schemas"]["RemediationPullRequest"];
+            /** Events */
+            events: components["schemas"]["RemediationEvent"][];
+        };
+        /** RemediationPullRequestList */
+        RemediationPullRequestList: {
+            /** Pull Requests */
+            pull_requests: components["schemas"]["RemediationPullRequest"][];
+        };
+        /**
          * RenderSkillRequest
          * @description Request body for rendering a skill template.
          */
@@ -6570,6 +6764,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueryHistoryItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_remediation_pull_requests_api_v1_remediation_pull_requests_get: {
+        parameters: {
+            query?: {
+                /** @description Only rows in these states. */
+                state?: ("open" | "merged" | "closed" | "superseded" | "unneeded")[] | null;
+                /** @description Target repository, owner/name. */
+                repo?: string | null;
+                package?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemediationPullRequestList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_remediation_pull_request_api_v1_remediation_pull_requests__remediation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                remediation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemediationPullRequestDetail"];
                 };
             };
             /** @description Validation Error */
