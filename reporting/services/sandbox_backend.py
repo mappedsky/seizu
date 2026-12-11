@@ -572,11 +572,12 @@ async def _open_e2b_backend(
     per-command ``envs`` on :meth:`SandboxBackend.run_bash_streaming`, scoped to
     a single phase.
 
-    ``template`` selects a prebuilt E2B template (e.g. the official ``claude``
-    image with the CLI preinstalled).  Templates are an E2B-cloud feature, so it
-    is ignored when ``domain`` is set (self-hosted backends such as OpenKruise
-    Agents); callers keep an idempotent install step so the base image still
-    works.  The template only provides tools — no credentials — so credential
+    ``template`` selects an E2B template (e.g. the coding agent's, built from
+    mappedsky/seizu-e2b-sandbox-image), as ``name``, ``name:tag`` or
+    ``name:<build id>``.  Templates are an E2B-cloud feature, so it is ignored
+    when ``domain`` is set (self-hosted backends such as OpenKruise Agents);
+    callers that need tools keep an idempotent install step for those.  A
+    template provides tools only — no credentials — so credential
     phase-isolation is unaffected.
 
     ``allow_public_traffic`` opens the sandbox's exposed ports to the internet

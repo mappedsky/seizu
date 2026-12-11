@@ -630,15 +630,19 @@ services:
       # drives the sandbox directly from this worker; the coding agent phase
       # never sees REMEDIATION_GITHUB_TOKEN. Configured = enabled.
       - SANDBOX_AGENT_PROVIDER
-      - SANDBOX_AGENT_TEMPLATE
+      - SANDBOX_AGENT_E2B_TEMPLATE
       - SANDBOX_AGENT_API_KEY
       - SANDBOX_AGENT_API_KEY_COMMAND
       - SANDBOX_AGENT_BASE_URL
       - SANDBOX_AGENT_MODEL
       - SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED
       - SANDBOX_AGENT_CREDENTIAL_PROXY_MAX_BUDGET
-      - SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE
+      - SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE
+      # Removed settings, still forwarded so a leftover in .env refuses a run
+      # with the name of its replacement instead of being silently dropped.
+      - SANDBOX_AGENT_TEMPLATE
       - SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE
+      - SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE
       # The coding agent on Amazon Bedrock AgentCore (SBX-022): its sandbox
       # provider, where its model calls go, and its own runtime, which this
       # worker creates and updates.

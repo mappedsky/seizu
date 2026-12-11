@@ -1,12 +1,14 @@
 """Tests for the phase-isolated sandbox remediation service."""
 
 import logging
+import os
 from contextlib import ExitStack, asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from reporting import settings
 from reporting.services import sandbox_agent, sandbox_remediation
 from reporting.services.sandbox_remediation import (
     RemediationRunResult,
@@ -74,9 +76,6 @@ def _phase_of(cmd: str) -> str:
     # specific markers (agent CLI, gh pr create) before the generic clone check.
     if "litellm --config" in cmd:
         return "proxy_start"
-    # The install reads the hash-locked file; it never names a requirement.
-    if "--require-hashes" in cmd:
-        return "proxy_install"
     if "npm install -g" in cmd:
         return "install"  # agent-sandbox install (gh + provider CLI)
     if "gh pr list --head" in cmd:
@@ -147,9 +146,8 @@ def _settings(**overrides: Any) -> ExitStack:
         "REMEDIATION_GH_SHA256": "",
         "SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED": False,
         "SANDBOX_AGENT_CREDENTIAL_PROXY_MAX_BUDGET": "5",
-        "SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE": "",
-        "SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE": "",
-        "SANDBOX_AGENT_TEMPLATE": "",
+        "SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE": "seizu-litellm-proxy:build-1",
+        "SANDBOX_AGENT_E2B_TEMPLATE": "seizu-agent:build-1",
         "REMEDIATION_GITHUB_HOST": "github.com",
         "REMEDIATION_GITHUB_TOKEN": _GH_TOKEN,
         "REMEDIATION_USE_FORK": False,
@@ -165,6 +163,11 @@ def _settings(**overrides: Any) -> ExitStack:
     }
     values.update(overrides)
     stack = ExitStack()
+    # Removed settings are read from the environment, which a developer's .env
+    # may still carry.
+    stack.enter_context(patch.dict(os.environ))
+    for name in settings._REMOVED_SANDBOX_AGENT_SETTINGS:
+        os.environ.pop(name, None)
     for name, value in values.items():
         stack.enter_context(patch(f"reporting.settings.{name}", value))
     return stack
@@ -210,12 +213,13 @@ async def test_two_sandboxes_isolate_the_token_from_the_agent() -> None:
     assert push_env["SEIZU_PR_TITLE"] == _TARGET["pr_title"]
     assert "ANTHROPIC_API_KEY" not in push_env
 
-    # No secrets at creation for either sandbox; the agent sandbox uses the
-    # provider template, the push sandbox uses the base image (no agent CLI).
+    # No secrets at creation for either sandbox. Both come from the agent
+    # template (git, gh and the CLIs, pinned): the push sandbox is fresh, not a
+    # different image.
     assert all("envs" not in o for o in opens)
-    assert opens[0]["template"] == "claude"
+    assert opens[0]["template"] == "seizu-agent:build-1"
     assert opens[0]["allow_internet"] is True
-    assert opens[1]["template"] is None
+    assert opens[1]["template"] == "seizu-agent:build-1"
 
     assert result.status == "completed"
     assert result.pr_url == "https://github.com/org/app/pull/42"
@@ -365,11 +369,16 @@ async def test_credential_proxy_keeps_real_key_out_of_the_agent_sandbox() -> Non
         result = await run_remediation(**_TARGET)
 
     # Three sandboxes: proxy, agent, push. claude can send a custom header, so
-    # the proxy stays PRIVATE (not publicly reachable) and uses no agent template.
+    # the proxy stays PRIVATE (not publicly reachable). It runs from the proxy
+    # template as built -- never the agent's -- and nothing is installed into it.
     assert len(opens) == 3
     assert opens[0]["allow_public_traffic"] is False
-    assert opens[0].get("template") is None
-    assert [p for p, _ in proxy.calls] == ["proxy_install", "proxy_start"]
+    assert opens[0]["template"] == "seizu-litellm-proxy:build-1"
+    assert opens[1]["template"] == "seizu-agent:build-1"
+    assert [p for p, _ in proxy.calls] == ["proxy_start"]
+    # Only the LiteLLM config, which is per-run (namespace, budget) and cannot
+    # come from an image.
+    assert list(proxy.files) == [sandbox_agent.LITELLM_CONFIG_PATH]
 
     # The REAL key only ever seeds the proxy sandbox; the config caps spend.
     proxy_start_env = dict(proxy.calls)["proxy_start"]
@@ -449,89 +458,34 @@ async def test_credential_proxy_conflicts_with_base_url() -> None:
         assert "mutually exclusive" in (config_error() or "")
 
 
-async def test_credential_proxy_installs_the_hash_locked_set_without_a_template() -> None:
-    # With no template the run provisions the base image itself, and installs
-    # the checked-in hash lock — every transitive package pinned, not just the
-    # top-level one, in the sandbox holding the real provider key.
-    proxy = _FakeBackend()
-    agent = _FakeBackend()
-    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
-    with (
-        _settings(SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True, SANDBOX_AGENT_API_KEY="real-anthropic-key"),
-        _patched_open([proxy, agent, push], []),
-    ):
-        result = await run_remediation(**_TARGET)
-
-    lock = proxy.files[sandbox_agent._PROXY_LOCK_SANDBOX_PATH]
-    assert lock.startswith("# Generated by `make lock_proxy_requirements`")
-    assert "litellm==1.100.4" in lock and "--hash=sha256:" in lock
-    # pip reads the file; the env only carries the runtime the lock was
-    # resolved for, which the script checks the sandbox against.
-    assert set(dict(proxy.calls)["proxy_install"]) == {"SEIZU_LOCK_PYTHON", "SEIZU_LOCK_MACHINE"}
-    assert result.status == "completed"
-
-
-async def test_run_refuses_before_any_sandbox_when_the_lock_is_unusable() -> None:
-    # A proxy run creates sandboxes and hands one the real provider key, so a
-    # missing lock must stop it before any of that — not at install time.
+async def test_run_refuses_before_any_sandbox_without_a_proxy_template() -> None:
+    # A proxy run creates sandboxes and hands one the real provider key, and
+    # nothing installs LiteLLM at run time: with no template it must stop before
+    # any of that.
     opens: list[dict[str, Any]] = []
     with (
         _settings(
             SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
             SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE="/nonexistent/lock.txt",
+            SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE="",
         ),
         _patched_open([], opens),
     ):
         result = await run_remediation(**_TARGET)
 
     assert result.status == "failed"
-    assert "lock" in (result.error or "")
+    assert "SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE" in (result.error or "")
     assert opens == []
 
 
-async def test_credential_proxy_uses_a_template_as_built() -> None:
-    # A template is the operator's own build from the locked requirements, so
-    # the run uses it as it is: no install phase, nothing written into the
-    # sandbox for one. (Keeping the template current is then their job.)
-    proxy = _FakeBackend()
-    agent = _FakeBackend()
-    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+async def test_run_refuses_before_any_sandbox_without_an_agent_template() -> None:
     opens: list[dict[str, Any]] = []
-    with (
-        _settings(
-            SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
-            SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE="seizu-litellm-proxy",
-        ),
-        _patched_open([proxy, agent, push], opens),
-    ):
+    with _settings(SANDBOX_AGENT_E2B_TEMPLATE=""), _patched_open([], opens):
         result = await run_remediation(**_TARGET)
 
-    # The proxy sandbox gets the proxy template — never the agent CLI's.
-    assert opens[0]["template"] == "seizu-litellm-proxy"
-    assert opens[1]["template"] == "claude"
-    assert [p for p, _ in proxy.calls] == ["proxy_start"]
-    assert sandbox_agent._PROXY_LOCK_SANDBOX_PATH not in proxy.files
-    # Only the LiteLLM config, which is per-run (namespace, budget) and cannot
-    # come from an image.
-    assert list(proxy.files) == [sandbox_agent.LITELLM_CONFIG_PATH]
-    assert result.status == "completed"
-
-
-def test_proxy_install_script_verifies_the_import() -> None:
-    script = sandbox_agent._PROXY_LOCKED_INSTALL
-    # No literal requirement in the script (it comes from the lock file), and no
-    # "skip if litellm already exists" short-circuit — an unrelated litellm in
-    # the image says nothing about whether its proxy imports.
-    assert "litellm[proxy]" not in script
-    assert "command -v litellm" not in script
-    # The import is what actually broke; check it here rather than letting the
-    # CLI die at boot behind a health-check timeout.
-    assert "import litellm.proxy.proxy_server" in script
-    # --no-deps: the lock is the whole closure, and the sandbox image's pip
-    # rejects the install outright if asked to re-derive dependencies.
-    assert "pip install --no-deps --require-hashes -r" in script
+    assert result.status == "failed"
+    assert "SANDBOX_AGENT_E2B_TEMPLATE" in (result.error or "")
+    assert opens == []
 
 
 async def test_guard_skips_agent_and_push_when_open_pr_exists() -> None:
@@ -653,21 +607,20 @@ async def test_agent_base_url_exported_to_agent_phase() -> None:
     assert agent_env["ANTHROPIC_BASE_URL"] == "https://llm-gateway.internal"
 
 
-async def test_template_none_uses_base_image() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_TEMPLATE="none"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    # "none" → base image for the agent sandbox; install installs the CLI itself.
-    assert opens[0]["template"] is None
+async def test_a_self_hosted_backend_installs_the_tools_itself() -> None:
+    # A self-hosted backend ignores templates (open_backend drops them), so no
+    # template is required there, and the install phase provides gh and the CLI.
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    with (
+        _settings(SANDBOX_AGENT_E2B_TEMPLATE="", SANDBOX_DOMAIN="sandbox.internal"),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
 
-
-async def test_template_explicit_override() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_TEMPLATE="my-pinned-claude"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    # The agent sandbox uses the operator's template; the push sandbox stays base.
-    assert opens[0]["template"] == "my-pinned-claude"
-    assert opens[1]["template"] is None
+    assert result.status == "completed"
+    assert [p for p, _ in agent.calls][0] == "install"
+    assert [p for p, _ in push.calls][0] == "push_install"
 
 
 async def test_codex_provider_sets_both_api_key_envs() -> None:
@@ -676,7 +629,7 @@ async def test_codex_provider_sets_both_api_key_envs() -> None:
         result = await run_remediation(**_TARGET)
 
     agent_env = next(envs for phase, envs in backend.calls if phase == "agent")
-    # codex reads OPENAI_API_KEY; E2B's template documents CODEX_API_KEY — set both.
+    # codex reads OPENAI_API_KEY and also documents CODEX_API_KEY — set both.
     assert agent_env["OPENAI_API_KEY"] == _AGENT_KEY
     assert agent_env["CODEX_API_KEY"] == _AGENT_KEY
     # Still no GitHub token in the agent phase.
@@ -700,15 +653,20 @@ async def test_codex_falls_back_to_global_openai_key() -> None:
     assert result.status == "completed"
 
 
-async def test_codex_provider_uses_codex_template() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_PROVIDER="codex"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    assert opens[0]["template"] == "codex"
+async def test_every_provider_runs_on_the_one_agent_template() -> None:
+    # The agent image carries every CLI, so the provider does not pick the image.
+    for provider in ("codex", "opencode"):
+        opens: list[dict[str, Any]] = []
+        with (
+            _settings(SANDBOX_AGENT_PROVIDER=provider, SANDBOX_AGENT_MODEL="deepseek/deepseek-v4-pro"),
+            _patched_open([], opens),
+        ):
+            await run_remediation(**_TARGET)
+        assert opens[0]["template"] == "seizu-agent:build-1"
 
 
 async def test_install_command_is_idempotent() -> None:
-    # Guarded with `command -v` so a prebuilt-template CLI is not reinstalled.
+    # Guarded with `command -v` so the agent image's CLI is not reinstalled.
     for provider in sandbox_agent.PROVIDERS.values():
         assert provider.install_cmd.startswith("command -v ")
 
@@ -736,7 +694,7 @@ async def test_opencode_deepseek_sets_provider_key_env_and_model() -> None:
     # Still no GitHub token in the agent phase, and no unrelated provider keys.
     assert "GH_TOKEN" not in agent_env
     assert "ANTHROPIC_API_KEY" not in agent_env
-    assert opens[0]["template"] == "opencode"
+    assert opens[0]["template"] == "seizu-agent:build-1"
     assert result.status == "completed"
 
 
@@ -1020,9 +978,12 @@ async def test_sandbox_creation_failure_names_the_sandbox_not_the_last_command()
     # on whatever ran last in the *previous* sandbox is worse than useless.
     agent = _FakeBackend()
 
+    opened: list[dict[str, Any]] = []
+
     @asynccontextmanager
     async def _ctx(**kwargs: Any):  # type: ignore[misc]
-        if kwargs.get("template") is None:  # the push sandbox
+        opened.append(kwargs)
+        if len(opened) == 2:  # the push sandbox
             raise RuntimeError("template not found")
         yield agent
 
@@ -1045,7 +1006,6 @@ async def test_proxy_sandbox_creation_failure_is_attributed_to_the_proxy() -> No
         _settings(
             SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
             SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE="seizu-litellm-proxy",
         ),
         _patch_open_backend(_ctx),
     ):
@@ -1077,8 +1037,8 @@ async def test_command_timeout_reports_its_own_bound_not_the_run_deadline() -> N
 
     assert result.status == "failed"
     error = result.error or ""
-    assert error.startswith("proxy_install phase: ")
-    assert f"{sandbox_agent._PROXY_INSTALL_TIMEOUT_SECONDS}s" in error
+    assert error.startswith("proxy_start phase: ")
+    assert f"{sandbox_agent._PROXY_START_TIMEOUT_SECONDS}s" in error
     assert "1800s" not in error
 
 
@@ -1344,7 +1304,7 @@ async def test_ci_fix_pushes_new_commits_with_same_token_isolation() -> None:
     push_env = dict(push.calls)["push"]
     assert push_env["GH_TOKEN"] == _GH_TOKEN
     assert push_env["SEIZU_COMMIT_TITLE"] == _FIX_TARGET["commit_title"]
-    assert opens[1]["template"] is None  # fresh base-image push sandbox
+    assert opens[1]["template"] == "seizu-agent:build-1"  # a fresh sandbox of the agent template
 
     assert result.status == "completed"
     assert result.pushed is True

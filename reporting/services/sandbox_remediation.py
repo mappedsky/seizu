@@ -116,12 +116,14 @@ _PUSH_TIMEOUT_SECONDS = 300
 # constants; literal shell ${...} in .format()ed templates uses doubled braces.
 # File paths are hardcoded to the module constants above; keep them in sync.
 
-# Pinned gh install (verified against the release's checksums) instead of
-# "latest" — removes version drift and detects a corrupted download. Operators
-# wanting the strongest guarantee should either set REMEDIATION_GH_SHA256 to the
-# expected linux_amd64 tarball digest (an independent, out-of-band pin verified
-# via SEIZU_GH_SHA256) or bake gh into a pinned sandbox image. When no digest is
-# given we fall back to the release's own checksums (integrity, not provenance).
+# Pinned gh install, for a sandbox whose image has no gh: on E2B cloud and
+# bedrock the agent's image carries gh and this is a no-op, so it runs only on a
+# self-hosted E2B backend, which ignores templates. Verified against the
+# release's checksums instead of "latest" — removes version drift and detects a
+# corrupted download. Operators wanting the strongest guarantee set
+# REMEDIATION_GH_SHA256 to the expected tarball digest (an independent,
+# out-of-band pin verified via SEIZU_GH_SHA256). When no digest is given we fall
+# back to the release's own checksums (integrity, not provenance).
 # The tarball is the sandbox's own architecture (E2B is amd64, Bedrock arm64),
 # so a digest pin names that architecture's tarball.
 # The version comes from REMEDIATION_GH_VERSION via SEIZU_GH_VERSION (required;
@@ -147,8 +149,9 @@ if ! command -v gh >/dev/null 2>&1; then
   sudo tar -xzf "/tmp/$GH_TAR" -C /usr/local --strip-components=1
 fi"""
 
-# Push sandbox install: pinned gh only. No npm, no agent CLI, no test code ever
-# runs in the push sandbox — that is the whole point (see run_remediation).
+# Push sandbox install: pinned gh only. Nothing but gh, git and the patch ever
+# runs in the push sandbox — no npm, no agent CLI, no test code — which is the
+# whole point (see run_remediation). The image may carry more; it is not run.
 _PUSH_INSTALL = f"""\
 set -euo pipefail
 {_GH_INSTALL}
@@ -582,7 +585,10 @@ async def _run(
     if settings.REMEDIATION_GH_SHA256:
         gh_install_env["SEIZU_GH_SHA256"] = settings.REMEDIATION_GH_SHA256
 
-    template = sandbox_agent.resolve_template(provider)
+    # One template for both sandboxes, as on bedrock both are sessions of one
+    # runtime: the push sandbox needs only git and gh, and it is fresh, never
+    # having run the agent, whatever else the image carries (WF-005).
+    template = sandbox_agent.agent_template()
     sandbox_timeout = timeout + sandbox_agent.SANDBOX_LIFETIME_SLACK_SECONDS
 
     if fix_mode:
@@ -743,7 +749,7 @@ async def _run(
             domain=settings.SANDBOX_DOMAIN,
             allow_internet=True,
             timeout_seconds=_PUSH_TIMEOUT_SECONDS + sandbox_agent.SANDBOX_LIFETIME_SLACK_SECONDS,
-            template=None,  # base image + pinned gh only; no agent CLI, no npm
+            template=template,
         ) as backend:
             _step("push_files")
             await backend.write_file(CHANGES_B64_PATH, handoff["patch"])
