@@ -11,6 +11,7 @@ import hashlib
 import inspect
 import logging
 import re
+from datetime import UTC, datetime, timedelta
 from html import escape
 from typing import Any, Literal
 
@@ -24,6 +25,7 @@ from reporting.authnz.headless import HeadlessIdentityError, resolve_stored_user
 from reporting.authnz.permissions import Permission
 from reporting.schema.chat import ScheduledChatItem
 from reporting.schema.model_profiles import ResolvedModelProfile
+from reporting.schema.remediation import RemediationPullRequest
 from reporting.schema.reporting_config import ScheduledQueryAction, ScheduledQueryWatchScan
 from reporting.services import (
     agent_run,
@@ -31,6 +33,7 @@ from reporting.services import (
     chat_turns,
     github_checks,
     model_profiles,
+    remediation_tracking,
     report_store,
     sandbox_remediation,
     session_reaper,
@@ -65,10 +68,14 @@ from reporting.temporal_workflows.shared import (
     ConfiguredStage,
     ConfiguredWorkflowDefinition,
     ConfiguredWorkflowInvocation,
+    ConflictFixInput,
+    ConflictFixResult,
     DependencyRemediationInput,
     DependencyRemediationResult,
     PrCiStatusInput,
     PrCiStatusResult,
+    RemediationReconcileInput,
+    RemediationReconcileOutcome,
     RepoChatInput,
     RepoChatResult,
     ScheduledChatDefinition,
@@ -557,29 +564,14 @@ def _version_slug(version: str) -> str:
     return slug or "0"
 
 
-def _version_key(version: str) -> tuple[int, ...]:
-    """Dependency-free numeric ordering key (2.10.0 > 2.9.0). Ignores non-numeric
-    suffixes; a deterministic fallback for versions ``packaging`` can't parse."""
-    return tuple(int(p) for p in re.findall(r"\d+", version)) or (0,)
-
-
 def _target_version(rows: list[dict[str, object]]) -> str | None:
     """Highest known ``patched_version`` across the rows, or None if none known.
 
-    Uses ``packaging.version`` (correct PEP 440 ordering, incl. pre-releases) when
-    every version parses; falls back to :func:`_version_key` for ecosystems it
-    doesn't understand (npm ranges, etc.). Only picks a deterministic branch-name
-    label — the agent installs the actual version.
+    Ordered by ``remediation_tracking.compare_versions`` (PEP 440 where both
+    sides parse, a numeric key otherwise). Picks the branch-name label
+    and the tracked target -- the agent installs the actual version.
     """
-    versions = sorted({str(r["patched_version"]).strip() for r in rows if r.get("patched_version")})
-    if not versions:
-        return None
-    try:
-        from packaging.version import Version
-
-        return max(versions, key=Version)
-    except Exception:
-        return max(versions, key=_version_key)
+    return remediation_tracking.highest_version([str(r["patched_version"]) for r in rows if r.get("patched_version")])
 
 
 def _cve_ids(rows: list[dict[str, object]]) -> list[str]:
@@ -654,6 +646,39 @@ async def run_dependency_remediation(input: DependencyRemediationInput) -> Depen
 
     base_branch = next((str(r["default_branch"]) for r in input.cves if r.get("default_branch")), "main")
     branch_name = _remediation_branch(input.cves, input.package)
+    ecosystem = _ecosystem(input.cves)
+    target_version = _target_version(input.cves)
+
+    # Converge on what earlier runs opened before paying for an agent run (WF-012).
+    decision = await remediation_tracking.decide(
+        repo=input.repo,
+        ecosystem=ecosystem,
+        package=input.package,
+        target_version=target_version,
+        branch_name=branch_name,
+    )
+    if not decision.run and decision.existing is not None:
+        logger.info(
+            "Dependency remediation converged on a tracked pull request",
+            extra={
+                "type": "AUDIT",
+                "scheduled_query_id": input.scheduled_query_id,
+                "repo": input.repo,
+                "package": input.package,
+                "reason": decision.reason,
+                "pr_url": decision.existing.pr_url,
+            },
+        )
+        return DependencyRemediationResult(
+            repo=input.repo,
+            package=input.package,
+            pr_url=decision.existing.pr_url,
+            status="skipped",
+            base_branch=decision.existing.base_branch or base_branch,
+            branch_name=decision.existing.head_branch or branch_name,
+            tracking_id=decision.existing.remediation_id,
+            skip_reason=decision.reason,
+        )
     prompt = f"{_UNTRUSTED_REMEDIATION_INSTRUCTION}\n\n" + _REMEDIATION_TASK_TEMPLATE.format(
         repo=escape(input.repo),
         package=escape(input.package),
@@ -693,7 +718,7 @@ async def run_dependency_remediation(input: DependencyRemediationInput) -> Depen
             "error": result.error,
         },
     )
-    return DependencyRemediationResult(
+    remediation_result = DependencyRemediationResult(
         repo=input.repo,
         package=input.package,
         pr_url=result.pr_url,
@@ -705,6 +730,69 @@ async def run_dependency_remediation(input: DependencyRemediationInput) -> Depen
         base_branch=base_branch,
         branch_name=branch_name,
     )
+    if result.pr_url and result.status in ("completed", "skipped"):
+        await _track_pull_request(
+            remediation_result,
+            input,
+            ecosystem=ecosystem,
+            target_version=target_version,
+            supersedes=decision.supersedes if result.status == "completed" else [],
+        )
+    return remediation_result
+
+
+def _ecosystem(rows: list[dict[str, object]]) -> str:
+    return next((str(r["ecosystem"]) for r in rows if r.get("ecosystem")), "")
+
+
+def _run_identity(creator_user_id: str, scheduled_query_id: str) -> remediation_tracking.RunIdentity:
+    info = activity.info()
+    return remediation_tracking.RunIdentity(
+        creator_user_id=creator_user_id,
+        scheduled_query_id=scheduled_query_id,
+        workflow_id=info.workflow_id or "",
+        workflow_run_id=info.workflow_run_id or "",
+        activity_id=info.activity_id,
+    )
+
+
+async def _track_pull_request(
+    result: DependencyRemediationResult,
+    input: DependencyRemediationInput,
+    *,
+    ecosystem: str,
+    target_version: str | None,
+    supersedes: list[RemediationPullRequest],
+) -> None:
+    """Record the PR a run opened (or its guard found) and close what it replaces.
+
+    Never raises: the PR exists whatever happens here, and failing the activity
+    after an agent run would hide it from the workflow. A failure is carried
+    on ``result.tracking_error`` instead.
+    """
+    assert result.pr_url is not None
+    try:
+        row = await remediation_tracking.record_pull_request(
+            repo=input.repo,
+            pr_url=result.pr_url,
+            ecosystem=ecosystem,
+            package=input.package,
+            to_version=target_version,
+            cve_ids=_cve_ids(input.cves),
+            identity=_run_identity(input.creator_user_id, input.scheduled_query_id),
+            event="opened" if result.status == "completed" else "adopted",
+        )
+    except Exception as exc:
+        logger.exception("could not record remediation PR %s", result.pr_url)
+        result.tracking_error = f"could not record the pull request: {exc}"
+        return
+    result.tracking_id = row.remediation_id
+    if supersedes:
+        replaced = [old.pr_url for old in supersedes if old.remediation_id != row.remediation_id]
+        failed = await remediation_tracking.supersede(supersedes, row)
+        result.superseded = [url for url in replaced if url not in failed]
+        if failed:
+            result.tracking_error = "could not close superseded pull requests: " + ", ".join(failed)
 
 
 @activity.defn
@@ -724,6 +812,13 @@ async def get_pr_ci_status(input: PrCiStatusInput) -> PrCiStatusResult:
     status = await github_checks.fetch_pr_ci_status(
         input.repo, pr_number, queued_stuck_seconds=input.queued_stuck_seconds
     )
+    try:
+        row = await remediation_tracking.find(input.repo, input.pr_url)
+        if row is not None:
+            await remediation_tracking.observe_ci(row, status)
+    except Exception:
+        # Observation only: the watch must not fail because the store did.
+        logger.warning("could not record CI state for %s", input.pr_url, exc_info=True)
     # One line per poll: the check suite's overall state (pending = still
     # waiting, success, failure, …) with the checks behind that verdict.
     logger.info(
@@ -738,6 +833,164 @@ async def get_pr_ci_status(input: PrCiStatusInput) -> PrCiStatusResult:
         },
     )
     return status
+
+
+@activity.defn
+async def list_open_remediation_pull_requests() -> list[str]:
+    """Ids of the tracked remediation PRs still open on the configured host."""
+    rows = await report_store.list_remediation_pull_requests(
+        github_host=remediation_tracking.github_host(), states=["open"], limit=_RECONCILE_MAX_PULL_REQUESTS
+    )
+    return [row.remediation_id for row in rows]
+
+
+#: Upper bound on PRs one reconciliation pass visits; the oldest beyond it
+#: wait for a later pass.
+_RECONCILE_MAX_PULL_REQUESTS = 500
+
+
+def _within_run_watch(row: RemediationPullRequest) -> bool:
+    """Whether the run that opened ``row`` may still be watching its CI itself.
+
+    Reconciliation leaves CI fixes and rebases on such a PR to that run's
+    window, so the two never push to the same branch at once.
+    """
+    window = settings.REMEDIATION_CI_MAX_WAIT_SECONDS + settings.REMEDIATION_TIMEOUT_SECONDS
+    try:
+        opened = datetime.fromisoformat(row.created_at)
+    except ValueError:
+        return False
+    return datetime.now(UTC) - opened < timedelta(seconds=window)
+
+
+@activity.defn
+async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -> RemediationReconcileOutcome:
+    """Refresh one tracked PR from GitHub and the graph; say what to run on it.
+
+    Records merge, close and CI state, and closes the PR when the graph shows
+    its vulnerability gone (``REMEDIATION_OPEN_VULNERABILITIES_CYPHER``). Then,
+    at most one of, in this order:
+
+    - a branch that conflicts with its base (``mergeable_state`` ``dirty``)
+      gets a conflict-fix input, within ``REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS``
+      and once per base-branch commit;
+    - failing checks on a head no fix has been spent on get a CI-fix input,
+      within ``REMEDIATION_CI_FIX_MAX_ATTEMPTS``;
+    - a branch GitHub requires to be up to date (``behind``) is rebased by
+      GitHub here, once per base-branch commit (``REMEDIATION_REBASE_WHEN_BEHIND``),
+      falling back to a conflict fix when GitHub refuses.
+
+    Fixes run as their own activities, under the creator recorded on the row,
+    who must still hold ``workflows:write``.
+    """
+    if not settings.REMEDIATION_GITHUB_TOKEN:
+        raise ApplicationError("REMEDIATION_GITHUB_TOKEN is not configured", non_retryable=True)
+    row = await report_store.get_remediation_pull_request(input.remediation_id)
+    if row is None:
+        return RemediationReconcileOutcome(remediation_id=input.remediation_id, error="not tracked")
+    if row.state != "open":
+        return RemediationReconcileOutcome(remediation_id=row.remediation_id, pr_url=row.pr_url, state=row.state)
+
+    status = await github_checks.fetch_pr_ci_status(
+        row.repo, row.pr_number, queued_stuck_seconds=settings.REMEDIATION_CI_QUEUED_STUCK_SECONDS
+    )
+    previous_attempts, previous_head = row.ci_fix_attempts, row.ci_fix_head_sha
+    row = await remediation_tracking.observe_ci(row, status)
+    outcome = RemediationReconcileOutcome(
+        remediation_id=row.remediation_id, pr_url=row.pr_url, state=row.state, ci_state=status.state
+    )
+    if row.state != "open":
+        return outcome
+
+    if await remediation_tracking.vulnerability_still_open(row) is False:
+        if await remediation_tracking.close_unneeded(row):
+            outcome.state = "unneeded"
+            return outcome
+        outcome.error = "could not close the pull request as no longer needed"
+
+    if _within_run_watch(row) or not status.head_sha:
+        return outcome
+
+    if status.mergeable_state == "dirty":
+        outcome.conflict_fix = await _plan_conflict_fix(row, status.head_sha)
+        return outcome
+
+    if (
+        status.state == "failure"
+        and previous_attempts < settings.REMEDIATION_CI_FIX_MAX_ATTEMPTS
+        and status.head_sha != previous_head
+        and row.creator_user_id
+    ):
+        outcome.fix = CiFixInput(
+            repo=row.repo,
+            package=row.package,
+            pr_url=row.pr_url,
+            base_branch=row.base_branch,
+            branch_name=row.head_branch,
+            failing=status.failing,
+            creator_user_id=row.creator_user_id,
+            scheduled_query_id=row.scheduled_query_id,
+            ignored=status.ignored,
+            head_sha=status.head_sha,
+        )
+        return outcome
+
+    if status.mergeable_state == "behind" and settings.REMEDIATION_REBASE_WHEN_BEHIND:
+        await _rebase_behind(row, status.head_sha, outcome)
+    return outcome
+
+
+async def _plan_conflict_fix(
+    row: RemediationPullRequest, head_sha: str, *, base_sha: str = ""
+) -> ConflictFixInput | None:
+    """A conflict fix for ``row`` when its budget allows and its base has moved
+    since the last rebase; the attempt is counted here, before the run."""
+    if not row.creator_user_id or row.conflict_fix_attempts >= settings.REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS:
+        return None
+    if not base_sha:
+        base_sha = await github_checks.branch_head_sha(row.repo, row.base_branch)
+        if base_sha == row.rebased_onto_sha:
+            return None
+    await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=True)
+    return ConflictFixInput(
+        remediation_id=row.remediation_id,
+        repo=row.repo,
+        package=row.package,
+        pr_url=row.pr_url,
+        base_branch=row.base_branch,
+        creator_user_id=row.creator_user_id,
+        scheduled_query_id=row.scheduled_query_id,
+        head_sha=head_sha,
+    )
+
+
+async def _rebase_behind(row: RemediationPullRequest, head_sha: str, outcome: RemediationReconcileOutcome) -> None:
+    """Have GitHub rebase a branch that must be up to date to merge.
+
+    A refusal is recorded against the base commit and becomes a conflict fix;
+    any other failure is reported on ``outcome`` and retried next pass.
+    """
+    try:
+        base_sha = await github_checks.branch_head_sha(row.repo, row.base_branch)
+        if base_sha == row.rebased_onto_sha:
+            return
+        new_head = await github_checks.rebase_pull(row.repo, row.pr_number, head_sha)
+    except github_checks.RebaseRefused as exc:
+        await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=False)
+        await report_store.append_remediation_event(
+            row.remediation_id, "rebase_refused", {"base_sha": base_sha, "head_sha": head_sha, "error": str(exc)}
+        )
+        outcome.conflict_fix = await _plan_conflict_fix(row, head_sha, base_sha=base_sha)
+        return
+    except Exception as exc:
+        logger.warning("rebase of %s failed", row.pr_url, exc_info=True)
+        outcome.error = f"rebase failed: {exc}"
+        return
+    await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=False)
+    await report_store.append_remediation_event(
+        row.remediation_id, "rebased", {"base_sha": base_sha, "head_sha": head_sha, "new_head_sha": new_head}
+    )
+    outcome.rebased = True
 
 
 _UNTRUSTED_CI_INSTRUCTION = """Security boundary:
@@ -779,6 +1032,127 @@ def _ci_fix_commit_title(package: str) -> str:
     return f"Fix CI failures for the {package} update"
 
 
+async def _require_remediation_creator(user_id: str, action: str) -> CurrentUser:
+    """The stored creator a follow-up run acts for, who must still hold ``workflows:write``."""
+    try:
+        current_user = await resolve_stored_user(user_id)
+    except HeadlessIdentityError as exc:
+        raise ApplicationError(str(exc), non_retryable=True) from exc
+    if not {Permission.WORKFLOWS_WRITE, Permission.SCHEDULED_QUERIES_WRITE}.intersection(current_user.permissions):
+        raise ApplicationError(
+            f"Creator {current_user.user.user_id} lacks workflows:write; refusing {action}",
+            non_retryable=True,
+        )
+    return current_user
+
+
+_CONFLICT_FIX_TASK_TEMPLATE = """\
+The pull request {pr_url} in repository {repo} updates the dependency
+{package}. Its base branch {base_branch} has moved on since, and the pull
+request's change no longer applies to it cleanly.
+
+Task:
+1. Find the conflicting files (`git status`) and read both sides of each
+   conflict.
+2. Resolve each conflict so the result is the latest {base_branch} plus this
+   pull request's dependency update: keep every change the base branch made,
+   and re-apply the update on top of it. Where a lockfile conflicts,
+   regenerate it from the resolved manifest with the package manager rather
+   than merging it by hand, when you can.
+3. Check the rest of the change still fits the new base (for example, code
+   adjusted for the new version that the base branch has since changed), and
+   commit everything as one commit."""
+
+
+@activity.defn
+async def run_dependency_conflict_fix(input: ConflictFixInput) -> ConflictFixResult:
+    """Rebuild a remediation PR's change on its moved base branch, resolving conflicts.
+
+    Same authority model as :func:`run_dependency_ci_fix`. The branch is
+    replaced only while it is still at the head the conflict was observed on.
+    """
+    current_user = await _require_remediation_creator(input.creator_user_id, "conflict fix")
+    if (config_error := sandbox_remediation.config_error()) is not None:
+        raise ApplicationError(f"Remediation unavailable: {config_error}", non_retryable=True)
+    pr_number = github_checks.parse_pr_number(input.pr_url)
+    if pr_number is None:
+        raise ApplicationError(f"cannot parse a PR number from {input.pr_url!r}", non_retryable=True)
+
+    async def _finish(fix_result: ConflictFixResult) -> ConflictFixResult:
+        try:
+            await report_store.append_remediation_event(
+                input.remediation_id,
+                "conflict_fix",
+                {"action": fix_result.action, "head_sha": input.head_sha, "error": fix_result.error},
+            )
+        except Exception:
+            logger.warning("could not record the conflict fix for %s", input.pr_url, exc_info=True)
+        logger.info(
+            "Dependency conflict fix finished",
+            extra={
+                "type": "AUDIT",
+                "scheduled_query_id": input.scheduled_query_id,
+                "repo": input.repo,
+                "package": input.package,
+                "pr_url": input.pr_url,
+                "action": fix_result.action,
+                "error": fix_result.error,
+            },
+        )
+        return fix_result
+
+    def _none(error: str, output_tail: str = "") -> ConflictFixResult:
+        return ConflictFixResult(
+            repo=input.repo, package=input.package, action="none", error=error, output_tail=output_tail
+        )
+
+    pull = await github_checks.fetch_pull(input.repo, pr_number)
+    head = pull.get("head") or {}
+    head_repo = str((head.get("repo") or {}).get("full_name") or "")
+    head_ref = str(head.get("ref") or "")
+    if pull.get("merged") or pull.get("state") != "open":
+        return await _finish(_none("the pull request is no longer open"))
+    if not head_repo or not head_ref:
+        return await _finish(_none("the pull request has no available head repository"))
+    if str(head.get("sha") or "") != input.head_sha:
+        return await _finish(_none("the pull request branch moved after the conflict was observed"))
+    commit_title = " ".join(str(pull.get("title") or "").split())[:200] or f"Update {input.package}"
+
+    prompt = _CONFLICT_FIX_TASK_TEMPLATE.format(
+        repo=escape(input.repo),
+        package=escape(input.package),
+        pr_url=escape(input.pr_url),
+        base_branch=escape(input.base_branch),
+    )
+    logger.info(
+        "Starting workflow dependency conflict fix",
+        extra={
+            "type": "AUDIT",
+            "scheduled_query_id": input.scheduled_query_id,
+            "repo": input.repo,
+            "package": input.package,
+            "pr_url": input.pr_url,
+            "branch": head_ref,
+            "head_repo": head_repo,
+            "user": current_user.user.user_id,
+        },
+    )
+    result = await sandbox_remediation.run_conflict_fix(
+        repo=input.repo,
+        base_branch=input.base_branch,
+        branch_name=head_ref,
+        head_repo=head_repo,
+        expected_head_sha=input.head_sha,
+        prompt=prompt,
+        commit_title=commit_title,
+        on_progress=activity.heartbeat,
+    )
+    tail = result.output_tail[-_RESULT_TAIL_CHARS:]
+    if result.status != "completed":
+        return await _finish(_none(result.error or "the conflict fix failed", tail))
+    return await _finish(ConflictFixResult(repo=input.repo, package=input.package, action="pushed", output_tail=tail))
+
+
 @activity.defn
 async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
     """Triage a remediation PR's failing CI via the sandbox coding agent.
@@ -789,19 +1163,7 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
     from the fresh push sandbox) or writes a comment explaining why the
     failures are unrelated — posted here, worker-side, never from a sandbox.
     """
-    try:
-        current_user = await resolve_stored_user(input.creator_user_id)
-    except HeadlessIdentityError as exc:
-        raise ApplicationError(str(exc), non_retryable=True) from exc
-
-    if not {
-        Permission.WORKFLOWS_WRITE,
-        Permission.SCHEDULED_QUERIES_WRITE,
-    }.intersection(current_user.permissions):
-        raise ApplicationError(
-            f"Creator {current_user.user.user_id} lacks workflows:write; refusing CI fix",
-            non_retryable=True,
-        )
+    current_user = await _require_remediation_creator(input.creator_user_id, "CI fix")
 
     if (config_error := sandbox_remediation.config_error()) is not None:
         raise ApplicationError(f"Remediation unavailable: {config_error}", non_retryable=True)
@@ -844,6 +1206,11 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
             "user": current_user.user.user_id,
         },
     )
+    tracked = await remediation_tracking.find(input.repo, input.pr_url)
+    if tracked is not None:
+        # Counted when the run starts: an agent session spends the budget
+        # whether or not it produces anything.
+        await report_store.record_remediation_fix_attempt(tracked.remediation_id, input.head_sha)
     result = await sandbox_remediation.run_ci_fix(
         repo=input.repo,
         base_branch=input.base_branch,
@@ -854,7 +1221,21 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
         on_progress=activity.heartbeat,
     )
 
-    def _finish(fix_result: CiFixResult) -> CiFixResult:
+    async def _finish(fix_result: CiFixResult) -> CiFixResult:
+        if tracked is not None:
+            try:
+                await report_store.append_remediation_event(
+                    tracked.remediation_id,
+                    "ci_fix",
+                    {
+                        "action": fix_result.action,
+                        "head_sha": input.head_sha,
+                        "comment_url": fix_result.comment_url,
+                        "error": fix_result.error,
+                    },
+                )
+            except Exception:
+                logger.warning("could not record the CI fix for %s", input.pr_url, exc_info=True)
         logger.info(
             "Dependency CI fix finished",
             extra={
@@ -871,7 +1252,7 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
         return fix_result
 
     if result.status != "completed":
-        return _finish(
+        return await _finish(
             CiFixResult(
                 repo=input.repo,
                 package=input.package,
@@ -900,7 +1281,7 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
         action = "commented"
     else:
         # Comment-only outcome whose post failed: nothing reached the PR.
-        return _finish(
+        return await _finish(
             CiFixResult(
                 repo=input.repo,
                 package=input.package,
@@ -909,7 +1290,7 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
                 output_tail=result.output_tail[-_RESULT_TAIL_CHARS:],
             )
         )
-    return _finish(
+    return await _finish(
         CiFixResult(
             repo=input.repo,
             package=input.package,

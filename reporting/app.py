@@ -31,6 +31,7 @@ from reporting.routes import model_profiles as model_profiles_routes
 from reporting.routes import plugins as plugins_routes
 from reporting.routes import query as query_routes
 from reporting.routes import query_history as query_history_routes
+from reporting.routes import remediation as remediation_routes
 from reporting.routes import reports as reports_routes
 from reporting.routes import roles as roles_routes
 from reporting.routes import scheduled_queries as sq_routes
@@ -374,6 +375,7 @@ def create_app() -> FastAPI:
         plugins_routes,
         query_routes,
         query_history_routes,
+        remediation_routes,
         reports_routes,
         roles_routes,
         sq_routes,

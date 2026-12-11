@@ -665,6 +665,10 @@ services:
       - REMEDIATION_FORK_ORG
       - REMEDIATION_GIT_USER
       - REMEDIATION_GIT_EMAIL
+      - REMEDIATION_RECONCILE_INTERVAL_SECONDS
+      - REMEDIATION_REBASE_WHEN_BEHIND
+      - REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS
+      - REMEDIATION_OPEN_VULNERABILITIES_CYPHER
     command: python -m reporting.temporal_worker
     volumes:
       - .:/home/seizu/seizu

@@ -7,7 +7,8 @@ dependency remediation. For configuration, see
 
 Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 `reporting/services/sandbox_remediation.py`,
-`reporting/services/sandbox_agent.py`, `reporting/services/github_checks.py`.
+`reporting/services/sandbox_agent.py`, `reporting/services/github_checks.py`,
+`reporting/services/remediation_tracking.py`.
 
 ## WF-001 — Workflows are deterministic; all I/O lives in activities
 
@@ -86,8 +87,9 @@ never executed repository code. Per-command env isolation
 (`run_bash_streaming(envs=...)`) enforces the split within each.
 
 Branches are version-keyed (`seizu/dependency-update/{eco}-{pkg}-{version}`,
-hash fallback) so same-fix re-runs converge and later different-version fixes
-get distinct PRs.
+hash fallback). Which PR a run converges on, and what replaces what, is decided
+from the report store, not from the branch name (WF-012); the guard phase stays
+as a fallback for PRs opened before tracking existed.
 
 `REMEDIATION_USE_FORK` pushes to a bot-owned fork instead and opens the PR
 cross-repo, so the token needs no write access to target repos.
@@ -370,3 +372,142 @@ not: nothing installs LiteLLM at run time any more.
 **Don't:** reinstall LiteLLM at run time, or install over a template "to make
 sure"; default the agent template to E2B's first-party ones; build a template
 from a tag.
+
+## WF-012 — Remediation records its forks and PRs, and keeps one open PR per dependency
+
+**Applies to:** `reporting/services/remediation_tracking.py`,
+`run_dependency_remediation`, `reconcile_remediation_pull_request`,
+`RemediationReconcileWorkflow`, `remediation_forks`,
+`remediation_pull_requests`, `remediation_events` (migration `0019`)
+
+Remediation records every fork it pushes to and every PR it opens (or finds
+already open) in the report store, and decides from those rows -- refreshed
+from GitHub first -- what a run does for a (repository, ecosystem, package):
+
+| Tracked PR for the package | Run |
+|----------------------------|-----|
+| Open, same target version | Skip; converge on it |
+| Open, newer or equal version | Skip; converge on it |
+| Merged, same or newer version | Skip |
+| Closed by someone other than Seizu, same version | Skip: a maintainer's "no" stands |
+| Closed by someone other than Seizu, other version | Run |
+| Open, older version | Run, then close the old PR with a comment linking the new one |
+| Closed by Seizu (`superseded`, `unneeded`) | Not a "no"; ignored |
+
+A Temporal Schedule (`seizu-remediation-reconcile`) revisits open rows after
+the run that opened them has ended: it records merges, closes and CI state;
+closes a PR as `unneeded` when `REMEDIATION_OPEN_VULNERABILITIES_CYPHER` returns
+zero open vulnerabilities for its package; and resumes the CI-fix loop (WF-006)
+on a failing head no fix was spent on, within the per-PR
+`REMEDIATION_CI_FIX_MAX_ATTEMPTS` budget, which the in-run watch and every pass
+share through the row.
+
+**Why:**
+
+- **Forking is not idempotent.** `POST /repos/{repo}/forks` with an
+  `organization` creates a new fork beside an existing one. A fork-mode smoke
+  test against `mappedsky/omnibot` on 2026-12-11 made `omnibot-4` although
+  `omnibot` existed, and the fork org held five copies of one repository. The
+  recorded fork is reused, an unrecorded `{owner}/{name}` that is already a
+  fork of the target is adopted (which also absorbs the forks made before
+  tracking), and only then is one created, recording the name GitHub gave it.
+- **A branch name cannot say what superseded what.** Keyed on the target
+  version, a higher fixed version got a new branch and a new PR, and the old
+  one stayed open forever, redundant and conflicting.
+- **Replace, don't rewrite.** A newer version opens a new PR and closes the
+  old one with a link, rather than force-pushing the old branch: the branch
+  name carries the version, a reviewed branch is never rewritten under its
+  reviewers, and the closed PR keeps its history.
+- **"Fixed" is asked of the graph, not inferred from a run.** A run's rows are
+  what its query selected -- the seed query selects alerts created in the last
+  24 hours, and a run with no rows never starts -- so a package missing from a
+  run says nothing about whether it is still vulnerable. The open-alert query
+  is authoritative; no row or an error means "unknown", and nothing closes.
+- **Seizu's own closures are recorded before the PR closes.** The row moves to
+  `superseded`/`unneeded` first, so a later refresh never reads Seizu's close
+  as a maintainer declining the version; a failed close puts the row back.
+- **The run that opened a PR owns its CI until its watch could have ended.**
+  Reconciliation starts no fix on a PR younger than
+  `REMEDIATION_CI_MAX_WAIT_SECONDS + REMEDIATION_TIMEOUT_SECONDS`, so the two
+  never fix one failure twice; a fix is counted when it starts, against the
+  head it was for.
+
+Seizu closes PRs; it never deletes forks or branches -- that would need
+`delete_repo` on the bot token, a wider scope than remediation otherwise needs.
+Every GitHub call stays worker-side with `REMEDIATION_GITHUB_TOKEN` (WF-005),
+retries converge on one row keyed on (host, repository, PR number), and CVE
+ids are stored only in these rows, never in a title, body, branch or comment.
+
+**Not done:** grouping several packages into one PR; a cool-off before a newer
+version may follow a maintainer's close. Rebasing a PR whose base moved is
+WF-013.
+
+**Don't:** treat `POST /forks` as find-or-create; decide supersession or skips
+from branch names; close a PR because its package is absent from one run's
+rows; post agent text in a lifecycle comment.
+
+## WF-013 — A remediation PR is rebased only when merging needs it
+
+**Applies to:** `reconcile_remediation_pull_request`,
+`run_dependency_conflict_fix`, `sandbox_remediation.run_conflict_fix`,
+`github_checks.rebase_pull`, `remediation_pull_requests.rebased_onto_sha` /
+`conflict_fix_attempts`
+
+The reconciliation pass (WF-012) acts on a moved base branch only through
+GitHub's `mergeable_state`:
+
+| `mergeable_state` | Action |
+|-------------------|--------|
+| `dirty` (conflicts) | Conflict fix: the PR's change is rebuilt on the latest base, the coding agent resolves what does not apply, and the PR branch is replaced with one commit. Within `REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS`. |
+| `behind` (the base requires up-to-date branches) | GitHub rebases the branch (GraphQL `updatePullRequestBranch`, `updateMethod: REBASE`), when `REMEDIATION_REBASE_WHEN_BEHIND`. A refusal becomes a conflict fix. |
+| anything else | Nothing |
+
+In one pass: a conflict first, else a CI fix (WF-006), else a `behind`
+rebase. Every rebase attempt, clean or not, records the base commit it was made
+onto, and none is tried again until the base has moved past it. Nothing here
+runs inside the window the opening run may still be watching (WF-012).
+
+**Why:**
+
+- **A moved base alone is not a reason.** Each rebase re-runs CI and rewrites a
+  branch under its reviewers. GitHub reports `behind` only when the base
+  branch's protection requires up-to-date branches, which is exactly "cannot
+  merge until rebased"; an out-of-date branch that is otherwise `clean` merges
+  as it is.
+- **A clean rebase needs no sandbox.** GitHub replays the commits server-side,
+  and `expectedHeadOid` makes it refuse rather than overwrite a branch someone
+  pushed to. Nothing is cloned and no agent runs. The REST `update-branch`
+  endpoint only merges, hence GraphQL.
+- **A conflict is rebuilt, not replayed.** `git merge --squash` re-applies the
+  PR's whole change to a branch made from the base, so the agent resolves each
+  conflict once rather than once per commit (CI-fix commits included), and when
+  nothing conflicts (a rebase GitHub refused can still re-apply cleanly as one
+  change) the agent never runs. The result is one commit, the shape a freshly
+  opened PR has.
+- **The push is leased.** `--force-with-lease` names the head the conflict was
+  observed on, the setup phase checks the same head before anything runs, and
+  the activity checks it before any sandbox: a commit pushed in the meantime
+  stops the fix instead of being overwritten.
+- **Isolation is WF-005's.** The token-holding setup phase only clones, fetches
+  and runs `git merge --squash` (nothing from the repository configures git),
+  the agent runs with no token, and a fresh push sandbox rebuilds the commit
+  on the base commit setup reported, so the patch applies to exactly the tree
+  the agent saw.
+- **Conflicts come before CI fixes; CI fixes before `behind` rebases.** A
+  conflicting PR often has no CI run (pull-request workflows need a merge
+  commit), and a fix pushed onto it is wasted. On a busy base branch a PR is
+  `behind` again by every pass, so rebasing first would starve the CI fix
+  forever; once the fix budget is spent, the rebase goes ahead.
+- **Once per base commit bounds a hopeless conflict** to one agent session per
+  movement of the base, and the budget bounds it overall.
+
+Measured against real repositories with the phase scripts (a local harness,
+2026-12-11): a PR branch more than 50 commits behind needs the setup phase's
+deepening before the two branches share a merge base, and a fork whose base
+branch was not synced rejects a push from a shallow clone ("shallow update not
+allowed") — hence the full-history retry in the push phase, which keeps the
+lease.
+
+**Don't:** rebase because the base moved when the PR can merge; replay commits
+one by one to resolve a conflict; push a rebuilt branch without the lease; let
+anything run in a token-holding sandbox after the agent has.

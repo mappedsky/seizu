@@ -3,8 +3,9 @@
 Used by the ``cve_dependency_remediation`` workflow's CI-watch stage (via
 ``reporting/temporal_workflows/activities.py``) to poll a remediation PR's
 checks, gather failure context for the fix agent, and post PR comments — and
-by ``sandbox_remediation`` to ensure the bot-owned fork in fork mode
-(``REMEDIATION_USE_FORK``).
+by :mod:`reporting.services.remediation_tracking` for the bot-owned fork
+(``REMEDIATION_USE_FORK``) and the lifecycle of tracked PRs, including having
+GitHub rebase a PR branch onto its moved base (:func:`rebase_pull`).
 
 This runs in the Temporal worker with ``REMEDIATION_GITHUB_TOKEN`` — safe,
 unlike the sandboxes, because no untrusted code executes here: it is plain
@@ -76,6 +77,16 @@ def api_base_url() -> str:
     return f"https://{host}/api/v3"
 
 
+def graphql_url() -> str:
+    """GraphQL endpoint for the configured GitHub host (github.com or GHES)."""
+    from reporting import settings
+
+    host = settings.REMEDIATION_GITHUB_HOST
+    if host == "github.com":
+        return "https://api.github.com/graphql"
+    return f"https://{host}/api/graphql"
+
+
 def parse_pr_number(pr_url: str) -> int | None:
     match = _PR_NUMBER_RE.search(pr_url)
     return int(match.group(1)) if match else None
@@ -132,33 +143,154 @@ _FORK_READY_TIMEOUT_SECONDS = 300
 _FORK_READY_POLL_SECONDS = 5
 
 
-async def ensure_fork(repo: str, *, org: str = "") -> str:
-    """Create (or find) the token owner's fork of ``repo``; return its full name.
+async def token_login() -> str:
+    """The login of the account ``REMEDIATION_GITHUB_TOKEN`` belongs to."""
+    async with _client() as client:
+        resp = await client.get("/user")
+        resp.raise_for_status()
+        login = str(resp.json().get("login") or "")
+    if not login:
+        raise RuntimeError("the GitHub token's user has no login")
+    return login
 
-    ``POST /repos/{repo}/forks`` is idempotent — when a fork already exists it
-    returns that fork — and the response carries the fork's actual
-    ``full_name`` (GitHub renames on collision, e.g. ``app-1``, so the name is
-    taken from the API rather than assumed). Fork creation is asynchronous:
-    a brand-new fork is polled until its git data is reachable (the commits
-    endpoint answers 404/409 until then), so the caller can clone/push it.
+
+async def get_repository(full_name: str) -> dict[str, Any] | None:
+    """Return a repository's API payload, or None when it does not exist.
+
+    Redirects are followed, so a renamed repository answers under its new
+    ``full_name``.
+    """
+    async with _client() as client:
+        resp = await client.get(f"/repos/{full_name}")
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return dict(resp.json())
+
+
+def is_fork_of(repository: dict[str, Any], upstream: str) -> bool:
+    """Whether a repository payload is a fork of ``upstream`` (directly or through a chain)."""
+    if not repository.get("fork"):
+        return False
+    wanted = upstream.lower()
+    for key in ("parent", "source"):
+        name = str((repository.get(key) or {}).get("full_name") or "")
+        if name.lower() == wanted:
+            return True
+    return False
+
+
+async def create_fork(repo: str, *, org: str = "") -> dict[str, Any]:
+    """Fork ``repo`` (into ``org`` when given) and return the new fork's payload.
+
+    **Not idempotent:** forking into an organization that already holds a fork
+    creates another one (``app-1``, ``app-2``, …), so callers look for the
+    recorded or conventionally named fork first (WF-012). The fork's name is
+    taken from the response, never assumed.
     """
     payload: dict[str, Any] = {"organization": org} if org else {}
     async with _client() as client:
         resp = await client.post(f"/repos/{repo}/forks", json=payload)
         resp.raise_for_status()
-        full_name = str(resp.json().get("full_name") or "")
-        if not full_name:
-            raise RuntimeError(f"fork of {repo} returned no full_name")
+        fork = dict(resp.json())
+    if not fork.get("full_name"):
+        raise RuntimeError(f"fork of {repo} returned no full_name")
+    return fork
+
+
+async def wait_for_fork_ready(full_name: str) -> None:
+    """Wait until a fork's git data is reachable, so it can be cloned and pushed.
+
+    Fork creation is asynchronous: the commits endpoint answers 404/409 until
+    the data appears. An existing fork answers the first probe.
+    """
+    async with _client() as client:
         deadline = time.monotonic() + _FORK_READY_TIMEOUT_SECONDS
         while True:
             probe = await client.get(f"/repos/{full_name}/commits", params={"per_page": 1})
             if probe.status_code == 200:
-                return full_name
+                return
             if probe.status_code not in (404, 409):
                 probe.raise_for_status()
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"fork {full_name} has no git data after {_FORK_READY_TIMEOUT_SECONDS}s")
             await asyncio.sleep(_FORK_READY_POLL_SECONDS)
+
+
+async def fetch_pull(repo: str, pr_number: int) -> dict[str, Any]:
+    """Return a pull request's API payload."""
+    async with _client() as client:
+        resp = await client.get(f"/repos/{repo}/pulls/{pr_number}")
+        resp.raise_for_status()
+        return dict(resp.json())
+
+
+async def close_pull(repo: str, pr_number: int, comment: str) -> None:
+    """Comment on a pull request, then close it. Its branch is left in place.
+
+    ``comment`` is server-owned text: callers never pass agent output here.
+    """
+    async with _client() as client:
+        comment_resp = await client.post(f"/repos/{repo}/issues/{pr_number}/comments", json={"body": comment})
+        comment_resp.raise_for_status()
+        close_resp = await client.patch(f"/repos/{repo}/pulls/{pr_number}", json={"state": "closed"})
+        close_resp.raise_for_status()
+
+
+async def branch_head_sha(repo: str, branch: str) -> str:
+    """The commit a branch currently points at."""
+    async with _client() as client:
+        resp = await client.get(f"/repos/{repo}/git/ref/heads/{branch}")
+        resp.raise_for_status()
+        sha = str((resp.json().get("object") or {}).get("sha") or "")
+    if not sha:
+        raise RuntimeError(f"branch {branch} of {repo} has no commit")
+    return sha
+
+
+class RebaseRefused(Exception):
+    """GitHub declined to rebase a pull request branch (a conflict, or a head that moved)."""
+
+
+_REBASE_PULL_MUTATION = """\
+mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID) {
+  updatePullRequestBranch(
+    input: {pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, updateMethod: REBASE}
+  ) {
+    pullRequest { headRefOid }
+  }
+}"""
+
+
+async def rebase_pull(repo: str, pr_number: int, expected_head_sha: str) -> str:
+    """Rebase a pull request's branch onto its base branch on GitHub; return the new head.
+
+    GitHub replays the branch's commits itself, so nothing is cloned and no
+    sandbox is involved. The rebase applies only while the branch still points
+    at ``expected_head_sha``. Raises :class:`RebaseRefused` when GitHub answers
+    with an error (a conflict among them); transport and HTTP errors propagate.
+    """
+    async with _client() as client:
+        pull_resp = await client.get(f"/repos/{repo}/pulls/{pr_number}")
+        pull_resp.raise_for_status()
+        node_id = str(pull_resp.json().get("node_id") or "")
+        if not node_id:
+            raise RuntimeError(f"pull request {repo}#{pr_number} has no node id")
+        resp = await client.post(
+            graphql_url(),
+            json={
+                "query": _REBASE_PULL_MUTATION,
+                "variables": {"pullRequestId": node_id, "expectedHeadOid": expected_head_sha},
+            },
+        )
+        resp.raise_for_status()
+        body = resp.json()
+    errors = body.get("errors") or []
+    if errors:
+        message = "; ".join(str(error.get("message") or error) for error in errors if isinstance(error, dict))
+        raise RebaseRefused(message or "GitHub refused the rebase")
+    pull = ((body.get("data") or {}).get("updatePullRequestBranch") or {}).get("pullRequest") or {}
+    return str(pull.get("headRefOid") or "")
 
 
 def render_agent_pr_comment(body: str) -> str:
@@ -215,6 +347,7 @@ def classify_checks(
         return PrCiStatusResult(state="closed", head_sha=str(pull.get("head", {}).get("sha", "")))
 
     head_sha = str(pull.get("head", {}).get("sha", ""))
+    mergeable_state = str(pull.get("mergeable_state") or "")
     stuck_cutoff = timedelta(seconds=queued_stuck_seconds)
     failing: list[PrCiCheck] = []
     pending: list[str] = []
@@ -275,12 +408,21 @@ def classify_checks(
         # success → passed.
 
     if not seen_any:
-        return PrCiStatusResult(state="no_checks", head_sha=head_sha)
+        return PrCiStatusResult(state="no_checks", head_sha=head_sha, mergeable_state=mergeable_state)
     if pending:
-        return PrCiStatusResult(state="pending", head_sha=head_sha, failing=failing, pending=pending, ignored=ignored)
+        return PrCiStatusResult(
+            state="pending",
+            head_sha=head_sha,
+            failing=failing,
+            pending=pending,
+            ignored=ignored,
+            mergeable_state=mergeable_state,
+        )
     if failing:
-        return PrCiStatusResult(state="failure", head_sha=head_sha, failing=failing, ignored=ignored)
-    return PrCiStatusResult(state="success", head_sha=head_sha, ignored=ignored)
+        return PrCiStatusResult(
+            state="failure", head_sha=head_sha, failing=failing, ignored=ignored, mergeable_state=mergeable_state
+        )
+    return PrCiStatusResult(state="success", head_sha=head_sha, ignored=ignored, mergeable_state=mergeable_state)
 
 
 async def fetch_pr_ci_status(repo: str, pr_number: int, *, queued_stuck_seconds: int) -> PrCiStatusResult:

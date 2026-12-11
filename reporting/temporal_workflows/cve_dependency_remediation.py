@@ -71,8 +71,8 @@ class CveDependencyRemediationWorkflow:
                     heartbeat_timeout=timedelta(seconds=300),
                     # A retry repeats a very expensive coding-agent session and
                     # risks duplicate PRs — record the failure instead. Manual
-                    # re-runs are safe: deterministic branch names mean the run
-                    # updates the existing PR rather than opening another.
+                    # re-runs are safe: the run converges on the tracked PR for
+                    # the package rather than opening another (WF-012).
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
             except ActivityError as exc:
@@ -87,8 +87,9 @@ class CveDependencyRemediationWorkflow:
                 )
                 continue
             # Watch CI only on a freshly pushed PR. A "skipped" run means an
-            # earlier run's PR already exists — that run watched it (re-checking
-            # here would re-trigger fixes/comments on every schedule tick).
+            # earlier run's PR already exists — that run watched it, and the
+            # reconciliation schedule follows it up within its recorded budget
+            # (re-checking here would re-trigger fixes/comments every tick).
             if input.ci_watch_max_seconds > 0 and result.status == "completed" and result.pr_url:
                 await self._watch_pr_ci(result, input)
                 workflow.logger.info(
@@ -178,6 +179,7 @@ class CveDependencyRemediationWorkflow:
                         creator_user_id=input.creator_user_id,
                         scheduled_query_id=input.scheduled_query_id,
                         ignored=status.ignored,
+                        head_sha=status.head_sha,
                     ),
                     start_to_close_timeout=timedelta(seconds=input.timeout_seconds + 60),
                     heartbeat_timeout=timedelta(seconds=300),
