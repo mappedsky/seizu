@@ -125,6 +125,8 @@ _CONFLICT_MODE_FAILURES = {
     "SEIZU_NO_CHANGES": "the pull request's change is already on the base branch",
     "SEIZU_UNRESOLVED_CONFLICTS": "the coding agent left merge conflicts unresolved",
 }
+# The create-mode push refuses to replace a branch a pull request uses.
+_BRANCH_HAS_PR_MARKER = "SEIZU_BRANCH_HAS_PR"
 
 # Bound for the (quick) push sandbox: fresh clone → apply patch → push → PR.
 _PUSH_TIMEOUT_SECONDS = 300
@@ -273,13 +275,14 @@ echo "SEIZU_NO_CONFLICTS"
 # matches by head branch name only, which covers cross-repo (fork-mode) PRs but
 # also anyone else's branch of the same name, so the worker checks who opened
 # each (remediation_tracking.first_owned_pull_request) and skips the expensive
-# coding-agent run only for remediation's own.
+# coding-agent run only for remediation's own. A failed lookup fails the run:
+# "no PR found" must never be assumed.
 _GUARD_SCRIPT = f"""\
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 cd {REPO_PATH}
 gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
-URLS="$(gh pr list --head "$SEIZU_BRANCH" --state open --limit 100 --json url --jq '.[].url' 2>/dev/null || true)"
+URLS="$(gh pr list --head "$SEIZU_BRANCH" --state open --limit 100 --json url --jq '.[].url')"
 for URL in $URLS; do
   echo "SEIZU_PR_EXISTS=$URL"
 done
@@ -352,7 +355,10 @@ echo "SEIZU_EXTRACT_OK"
 # (SEIZU_FORK_REPO set) the branch is pushed to the bot-owned fork — after a
 # best-effort sync of the fork's base branch, so the shallow push finds its
 # ancestor objects server-side — and the PR is opened cross-repo
-# (fork-owner:branch → target base). Keeping CVE ids out of the
+# (fork-owner:branch → target base). An existing branch is never overwritten
+# when a PR (open or closed) has it as its head; one with none -- left by a
+# run that pushed but opened no PR -- is replaced only at the commit seen here,
+# and a branch that appears meanwhile is not replaced at all. Keeping CVE ids out of the
 # title/body/commit is left to the agent prompt (they are public and
 # discoverable from the repo's dependency manifest anyway).
 _PUSH_SCRIPT = f"""\
@@ -374,10 +380,28 @@ if [ -n "${{SEIZU_FORK_REPO:-}}" ]; then
   gh api --method POST "repos/$SEIZU_FORK_REPO/merge-upstream" -f "branch=$SEIZU_BASE_BRANCH" >/dev/null 2>&1 \\
     || echo "fork base-branch sync failed; pushing anyway"
   git remote add fork "https://$SEIZU_GITHUB_HOST/$SEIZU_FORK_REPO.git"
-  git push --force -u fork "$SEIZU_BRANCH"
-  PR_HEAD="${{SEIZU_FORK_REPO%%/*}}:$SEIZU_BRANCH"
+  REMOTE=fork
+  HEAD_OWNER="${{SEIZU_FORK_REPO%%/*}}"
 else
-  git push --force -u origin "$SEIZU_BRANCH"
+  REMOTE=origin
+  HEAD_OWNER="${{SEIZU_REPO%%/*}}"
+fi
+export HEAD_OWNER
+EXISTING="$(git ls-remote "$REMOTE" "refs/heads/$SEIZU_BRANCH" | cut -f1)"
+if [ -n "$EXISTING" ]; then
+  OURS='.[] | select((.headRepositoryOwner.login // "") | ascii_downcase == (env.HEAD_OWNER | ascii_downcase))'
+  PRS="$(gh pr list --repo "$SEIZU_REPO" --head "$SEIZU_BRANCH" --state all --limit 100 \\
+    --json url,headRepositoryOwner --jq "$OURS | .url")"
+  if [ -n "$PRS" ]; then
+    echo "$PRS"
+    echo "SEIZU_BRANCH_HAS_PR"
+    exit 7
+  fi
+fi
+git push --force-with-lease="refs/heads/$SEIZU_BRANCH:$EXISTING" -u "$REMOTE" "$SEIZU_BRANCH"
+if [ "$REMOTE" = fork ]; then
+  PR_HEAD="$HEAD_OWNER:$SEIZU_BRANCH"
+else
   PR_HEAD="$SEIZU_BRANCH"
 fi
 PR_URL="$(gh pr create --repo "$SEIZU_REPO" --base "$SEIZU_BASE_BRANCH" --head "$PR_HEAD" \\
@@ -1047,6 +1071,15 @@ async def _run(
             for marker, message in _CONFLICT_MODE_FAILURES.items():
                 if marker in phase_output:
                     return _failure(message)
+        elif (
+            not fix_mode
+            and last_phase[0] == "push"
+            # The push sandbox runs no agent, so its output is the script's own.
+            and _BRANCH_HAS_PR_MARKER in "".join(transcript).rsplit("--- phase: push ---", 1)[-1]
+        ):
+            return _failure(
+                f"the branch {branch_name} already exists and a pull request uses it; refusing to overwrite it"
+            )
         elif not fix_mode and "SEIZU_NO_CHANGES" in "".join(transcript):
             return RemediationRunResult(
                 status="failed", error="the coding agent committed no changes", output_tail=_tail()

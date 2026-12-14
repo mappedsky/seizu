@@ -541,6 +541,42 @@ def test_guard_script_lists_every_open_pr_on_the_branch() -> None:
     assert "--state open" in guard
     assert "'.[].url'" in guard  # every match, not just the first
     assert "SEIZU_PR_EXISTS=" in guard
+    # A failed lookup fails the phase; it is never read as "no PR".
+    assert "|| true" not in guard
+    assert "set -euo pipefail" in guard
+
+
+async def test_a_failed_guard_lookup_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(fail_phase="guard")
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert (result.error or "").startswith("guard phase:")
+    assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
+    assert len(opens) == 1  # the push sandbox never opened
+
+
+async def test_the_push_refuses_to_overwrite_a_branch_a_pr_uses() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "https://github.com/org/app/pull/7\nSEIZU_BRANCH_HAS_PR\n"}, fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" in (result.error or "")
+    assert result.pr_url is None
+
+
+async def test_a_quoted_branch_marker_from_the_agent_is_not_a_refusal() -> None:
+    agent = _FakeBackend(outputs={"agent": "echo SEIZU_BRANCH_HAS_PR\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" not in (result.error or "")
 
 
 async def test_no_secrets_written_to_sandbox_files() -> None:
@@ -903,8 +939,9 @@ def test_push_script_fork_branch_is_cross_repo() -> None:
     push = sandbox_remediation._PUSH_SCRIPT
     # Fork mode pushes the branch to the fork remote and opens the PR on the
     # target repo with a fork-owner-qualified head.
-    assert 'git push --force -u fork "$SEIZU_BRANCH"' in push
-    assert "${SEIZU_FORK_REPO%%/*}:$SEIZU_BRANCH" in push
+    assert "REMOTE=fork" in push
+    assert 'HEAD_OWNER="${SEIZU_FORK_REPO%%/*}"' in push
+    assert 'PR_HEAD="$HEAD_OWNER:$SEIZU_BRANCH"' in push
     # The fork's base branch is synced first so the shallow push finds its
     # ancestor objects server-side.
     assert "merge-upstream" in push
@@ -1160,7 +1197,14 @@ def test_push_script_applies_patch_in_a_fresh_clone_and_reports_pr_url() -> None
     assert "SEIZU_PR_URL=" in push
     assert "gh pr create" in push
     assert "gh auth setup-git" in push
-    assert "git push --force" in push
+    # Never a bare force push: an absent branch is only created (empty lease),
+    # and an existing one is replaced only at the commit observed, and only
+    # when no pull request uses it.
+    assert "git push --force " not in push
+    assert 'git push --force-with-lease="refs/heads/$SEIZU_BRANCH:$EXISTING"' in push
+    assert 'git ls-remote "$REMOTE" "refs/heads/$SEIZU_BRANCH"' in push
+    assert "--state all" in push
+    assert "SEIZU_BRANCH_HAS_PR" in push
     # gh's helper supplies auth; the token is never in the push command.
     assert "$GH_TOKEN" not in push
     # The agent-written title file wins over the fallback env title.

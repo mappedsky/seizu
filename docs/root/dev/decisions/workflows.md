@@ -436,6 +436,13 @@ share through the row.
   checks again before its force-push. The guard applies the same rule before
   it skips a run: the name is predictable, so skipping on any match let anyone
   stop remediation of a package by opening a PR from that branch name.
+- **A run that cannot tell whether a PR exists stops, and creating a PR never
+  rewrites a branch a PR uses.** The guard once read a failed lookup as "no
+  PR", and the create push was `--force`, so one GitHub error could rewrite a
+  branch under review. The guard's failure now fails the run, and the push
+  creates the branch with an empty lease; an existing branch is replaced only
+  when no PR (open or closed) from that head owner uses it -- the leftover of a
+  run that pushed but opened no PR -- and only at the commit it observed.
 - **Every reconciliation write re-checks the creator.** A pass acts long after
   the run, so a creator archived or stripped of `workflows:write` since then
   must stop the automation, as it stops their CI and conflict fixes. Checking
@@ -466,7 +473,8 @@ version may follow a maintainer's close. Rebasing a PR whose base moved is
 WF-013.
 
 **Don't:** treat `POST /forks` as find-or-create; decide supersession or skips
-from branch names; adopt a PR, or skip a run, on its branch name alone; write to a PR without
+from branch names; adopt a PR, or skip a run, on its branch name alone;
+read a failed PR lookup as "none"; force-push a branch on the create path; write to a PR without
 re-checking its creator; put a row limit on `decide`'s lookup; close a PR
 because its package is absent from one run's rows; post agent text in a
 lifecycle comment.
