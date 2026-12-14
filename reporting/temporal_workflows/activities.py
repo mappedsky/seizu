@@ -784,6 +784,7 @@ async def _track_pull_request(
             cve_ids=_cve_ids(input.cves),
             identity=_run_identity(input.creator_user_id, input.scheduled_query_id),
             event="opened" if result.status == "completed" else "adopted",
+            open_vulnerabilities_cypher=input.open_vulnerabilities_cypher,
         )
     except remediation_tracking.NotRemediationPullRequest as exc:
         logger.warning("not tracking %s: %s", result.pr_url, exc)
@@ -883,7 +884,7 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
     """Refresh one tracked PR from GitHub and the graph; say what to run on it.
 
     Records merge, close and CI state, and closes the PR when the graph shows
-    its vulnerability gone (``REMEDIATION_OPEN_VULNERABILITIES_CYPHER``). Then,
+    its vulnerability gone (the row's ``open_vulnerabilities_cypher``). Then,
     at most one of, in this order:
 
     - a branch that conflicts with its base (``mergeable_state`` ``dirty``)

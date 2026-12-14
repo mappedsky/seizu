@@ -3896,6 +3896,11 @@ export interface components {
              * @default
              */
             activity_id: string;
+            /**
+             * Open Vulnerabilities Cypher
+             * @default
+             */
+            open_vulnerabilities_cypher: string;
             /** Superseded By */
             superseded_by?: string | null;
             /** Created At */

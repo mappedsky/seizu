@@ -226,7 +226,9 @@ def _identity() -> remediation_tracking.RunIdentity:
     )
 
 
-async def _record_from_github(number: int, cve_ids: list[str], event: str = "opened") -> RemediationPullRequest:
+async def _record_from_github(
+    number: int, cve_ids: list[str], event: str = "opened", open_vulnerabilities_cypher: str = ""
+) -> RemediationPullRequest:
     return await remediation_tracking.record_pull_request(
         repo="org/app",
         pr_url=f"https://github.com/org/app/pull/{number}",
@@ -236,6 +238,7 @@ async def _record_from_github(number: int, cve_ids: list[str], event: str = "ope
         cve_ids=cve_ids,
         identity=_identity(),
         event=event,
+        open_vulnerabilities_cypher=open_vulnerabilities_cypher,
     )
 
 
@@ -426,27 +429,65 @@ async def test_observe_ci_records_a_maintainers_close(github):
 # --- vulnerability_still_open ------------------------------------------------------
 
 
+_OPEN_QUERY = "MATCH (s:SecurityIssue) RETURN count(s)"
+
+
+@pytest.fixture
+def validator(mocker):
+    """The read-only validator, passing by default; verdicts are not cached across tests."""
+    from reporting.services.query_validator import ValidationResult
+
+    mocker.patch.dict(remediation_tracking._QUERY_VERDICTS, clear=True)
+    return mocker.patch("reporting.services.query_validator.validate_query", AsyncMock(return_value=ValidationResult()))
+
+
 @pytest.mark.parametrize(
     ("records", "expected"),
     [([[0]], False), ([[2]], True), ([[True]], True), ([[False]], False), ([], None), ([["x"]], None)],
 )
-async def test_vulnerability_still_open_reads_the_first_value(mocker, records, expected):
+async def test_vulnerability_still_open_runs_the_rows_query(mocker, validator, records, expected):
     query = mocker.patch("reporting.services.reporting_neo4j.run_query_with_retry", AsyncMock(return_value=records))
 
-    assert await remediation_tracking.vulnerability_still_open(_row()) is expected
-    assert query.await_args.args[1] == {"repo": "org/app", "package": "requests", "ecosystem": "pip"}
+    assert (
+        await remediation_tracking.vulnerability_still_open(_row(open_vulnerabilities_cypher=_OPEN_QUERY)) is expected
+    )
+    assert query.await_args.args == (
+        _OPEN_QUERY,
+        {"repo": "org/app", "package": "requests", "ecosystem": "pip"},
+    )
+    validator.assert_awaited_once_with(_OPEN_QUERY)
 
 
-async def test_vulnerability_still_open_is_unknown_when_disabled_or_failing(mocker):
+async def test_vulnerability_still_open_is_unknown_without_a_query_or_when_failing(mocker, validator):
     query = mocker.patch(
         "reporting.services.reporting_neo4j.run_query_with_retry", AsyncMock(side_effect=RuntimeError("down"))
     )
-    assert await remediation_tracking.vulnerability_still_open(_row()) is None
+    assert await remediation_tracking.vulnerability_still_open(_row(open_vulnerabilities_cypher=_OPEN_QUERY)) is None
 
-    mocker.patch("reporting.settings.REMEDIATION_OPEN_VULNERABILITIES_CYPHER", "")
     query.reset_mock()
-    assert await remediation_tracking.vulnerability_still_open(_row()) is None
+    assert await remediation_tracking.vulnerability_still_open(_row(open_vulnerabilities_cypher="  ")) is None
     query.assert_not_awaited()
+
+
+async def test_vulnerability_still_open_never_runs_a_query_that_fails_validation(mocker, validator):
+    from reporting.services.query_validator import ValidationResult
+
+    validator.return_value = ValidationResult(errors=["query writes to the graph"])
+    query = mocker.patch("reporting.services.reporting_neo4j.run_query_with_retry", AsyncMock(return_value=[[0]]))
+    row = _row(open_vulnerabilities_cypher="MATCH (n) DETACH DELETE n RETURN 0")
+
+    assert await remediation_tracking.vulnerability_still_open(row) is None
+    assert await remediation_tracking.vulnerability_still_open(row) is None
+    query.assert_not_awaited()
+    validator.assert_awaited_once()  # the verdict is reused
+
+
+async def test_record_pull_request_stores_the_runs_query_and_a_later_run_replaces_it(github):
+    first = await _record_from_github(9, ["CVE-2"], open_vulnerabilities_cypher="RETURN 1")
+    assert first.open_vulnerabilities_cypher == "RETURN 1"
+
+    again = await _record_from_github(9, ["CVE-2"], event="adopted", open_vulnerabilities_cypher="")
+    assert again.open_vulnerabilities_cypher == ""
 
 
 # --- forks -------------------------------------------------------------------------

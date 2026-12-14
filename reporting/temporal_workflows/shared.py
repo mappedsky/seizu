@@ -199,6 +199,9 @@ class CveDependencyRemediationInput:
     ci_poll_seconds: int = 120
     ci_queued_stuck_seconds: int = 1800
     ci_fix_max_attempts: int = 1
+    # Read-only Cypher deciding whether a tracked PR is still needed, stored on
+    # each PR the run records; "" never closes a PR as unneeded.
+    open_vulnerabilities_cypher: str = ""
 
 
 @dataclass
@@ -208,6 +211,7 @@ class DependencyRemediationInput:
     cves: list[dict[str, Any]]
     creator_user_id: str
     scheduled_query_id: str
+    open_vulnerabilities_cypher: str = ""
 
 
 @dataclass

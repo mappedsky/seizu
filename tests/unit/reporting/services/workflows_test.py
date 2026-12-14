@@ -314,6 +314,43 @@ async def test_validate_definition_checks_query_and_reserved_input(mocker):
     assert "reserved" in (await workflows.validate_definition(body) or "")
 
 
+def _remediation_body(**parameters: object) -> CreateWorkflowRequest:
+    return _body(
+        stages=[
+            {"activities": [{"type": "query", "output": "rows", "parameters": {"cypher": "RETURN 1"}}]},
+            {
+                "activities": [
+                    {
+                        "type": "cve_dependency_remediation",
+                        "output": "remediation",
+                        "input": "rows",
+                        "parameters": parameters,
+                    }
+                ]
+            },
+        ]
+    )
+
+
+async def test_validate_definition_validates_a_workflows_cypher_config_field(mocker):
+    async def validate(cypher: str) -> ValidationResult:
+        return ValidationResult(errors=["writes"]) if "DELETE" in cypher else ValidationResult()
+
+    validate_query = mocker.patch.object(workflows, "validate_query", new=AsyncMock(side_effect=validate))
+
+    error = await workflows.validate_definition(
+        _remediation_body(open_vulnerabilities_cypher="MATCH (n) DELETE n RETURN 0")
+    )
+    assert "open_vulnerabilities_cypher is invalid: writes" in (error or "")
+
+    assert await workflows.validate_definition(_remediation_body(open_vulnerabilities_cypher="RETURN 0")) is None
+    # Unset or cleared is not Cypher to validate.
+    validate_query.reset_mock()
+    assert await workflows.validate_definition(_remediation_body(open_vulnerabilities_cypher="")) is None
+    assert await workflows.validate_definition(_remediation_body()) is None
+    assert [call.args[0] for call in validate_query.await_args_list] == ["RETURN 1", "RETURN 1"]
+
+
 def test_activity_definitions_reject_module_named_like_disabled_workflow(mocker):
     # A module named after ANY registered workflow — enabled or not — must be
     # rejected: it would look valid in the editor but be classified as that

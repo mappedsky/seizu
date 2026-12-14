@@ -396,8 +396,8 @@ from GitHub first -- what a run does for a (repository, ecosystem, package):
 
 A Temporal Schedule (`seizu-remediation-reconcile`) revisits open rows after
 the run that opened them has ended: it records merges, closes and CI state;
-closes a PR as `unneeded` when `REMEDIATION_OPEN_VULNERABILITIES_CYPHER` returns
-zero open vulnerabilities for its package; and resumes the CI-fix loop (WF-006)
+closes a PR as `unneeded` when the open-vulnerability query of the activity
+that recorded it returns zero open vulnerabilities for its package; and resumes the CI-fix loop (WF-006)
 on a failing head no fix was spent on, within the per-PR
 `REMEDIATION_CI_FIX_MAX_ATTEMPTS` budget, which the in-run watch and every pass
 share through the row.
@@ -456,6 +456,15 @@ share through the row.
   oldest rows past the bound unvisited forever. A visit is stamped before
   GitHub is read: stamped only on success, rows whose reads kept failing held
   the front of the queue and could fill every pass.
+- **The open-vulnerability query is workflow config, stored on the PR.**
+  Where vulnerabilities live in the graph is a property of the workflow that
+  found them -- the same graph can hold cartography's `SecurityIssue` nodes,
+  another scanner's, or both -- not of the deployment, so one global setting
+  would answer for every workflow at once. The pass outlives the run, so each
+  row keeps the query of the run that last recorded it, beside that run's
+  creator, whose authority the query then runs under. It is user-supplied
+  Cypher, so it is held to the query activity's read-only validation on save
+  and again before it runs.
 - **The run that opened a PR owns its CI until its watch could have ended.**
   Reconciliation starts no fix on a PR younger than
   `REMEDIATION_CI_MAX_WAIT_SECONDS + REMEDIATION_TIMEOUT_SECONDS`, so the two

@@ -57,6 +57,7 @@ def upgrade() -> None:
             sa.Column("workflow_id", sa.String(), nullable=False),
             sa.Column("workflow_run_id", sa.String(), nullable=False),
             sa.Column("activity_id", sa.String(), nullable=False),
+            sa.Column("open_vulnerabilities_cypher", sa.String(), nullable=False),
             sa.Column("superseded_by", sa.String(), nullable=True),
             sa.Column("created_at", sa.String(), nullable=False),
             sa.Column("updated_at", sa.String(), nullable=False),

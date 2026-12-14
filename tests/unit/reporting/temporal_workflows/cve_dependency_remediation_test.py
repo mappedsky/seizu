@@ -107,6 +107,19 @@ async def test_workflow_runs_one_remediation_per_repo_package_group():
     assert all(r["ci_status"] == "" for r in result["per_dependency"])
 
 
+async def test_workflow_hands_the_activitys_query_to_every_group():
+    received: list[str] = []
+
+    @activity.defn(name="run_dependency_remediation")
+    async def capture(inp: DependencyRemediationInput) -> DependencyRemediationResult:
+        received.append(inp.open_vulnerabilities_cypher)
+        return DependencyRemediationResult(repo=inp.repo, package=inp.package, status="completed")
+
+    await _run_workflow(_input(open_vulnerabilities_cypher="RETURN 0"), [capture], "wf-query")
+
+    assert received == ["RETURN 0"] * 3
+
+
 async def test_workflow_records_error_and_continues_on_activity_failure():
     result = await _run_workflow(_input(), [_mock_remediation_fail], "wf-2")
 

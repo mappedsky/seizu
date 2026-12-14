@@ -1218,10 +1218,13 @@ async def test_completed_remediation_is_recorded_and_supersedes_older_prs(mocker
         ),
     )
 
-    result = await ActivityEnvironment().run(run_dependency_remediation, _remediation_input())
+    remediation_input = _remediation_input()
+    remediation_input.open_vulnerabilities_cypher = "RETURN 0"
+    result = await ActivityEnvironment().run(run_dependency_remediation, remediation_input)
 
     recorded = _tracking.record.await_args.kwargs
     assert recorded["event"] == "opened"
+    assert recorded["open_vulnerabilities_cypher"] == "RETURN 0"
     assert recorded["to_version"] == "2.32.4"
     assert recorded["cve_ids"] == ["CVE-2026-0001"]
     assert recorded["identity"].creator_user_id == "user-1"

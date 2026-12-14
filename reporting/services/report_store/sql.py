@@ -195,6 +195,9 @@ class RemediationPullRequestRecord(SQLModel, table=True):  # type: ignore[call-a
     workflow_id: str = ""
     workflow_run_id: str = ""
     activity_id: str = ""
+    # The recording run's read-only query for whether the PR is still needed;
+    # "" never closes it as unneeded.
+    open_vulnerabilities_cypher: str = ""
     superseded_by: str | None = None
     created_at: str
     updated_at: str

@@ -63,6 +63,7 @@ class CveDependencyRemediationWorkflow:
                         cves=by_dependency[(repo, package)],
                         creator_user_id=input.creator_user_id,
                         scheduled_query_id=input.scheduled_query_id,
+                        open_vulnerabilities_cypher=input.open_vulnerabilities_cypher,
                     ),
                     start_to_close_timeout=timedelta(seconds=input.timeout_seconds + 60),
                     # The sandbox run heartbeats on every output chunk and at

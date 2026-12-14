@@ -349,6 +349,7 @@ async def record_pull_request(
     cve_ids: list[str],
     identity: RunIdentity,
     event: str,
+    open_vulnerabilities_cypher: str = "",
 ) -> RemediationPullRequest:
     """Record (or update) the row for a PR a run opened or converged on.
 
@@ -395,6 +396,7 @@ async def record_pull_request(
             workflow_id=identity.workflow_id,
             workflow_run_id=identity.workflow_run_id,
             activity_id=identity.activity_id,
+            open_vulnerabilities_cypher=open_vulnerabilities_cypher,
             created_at=now,
             updated_at=now,
         )
@@ -500,20 +502,45 @@ async def observe_ci(row: RemediationPullRequest, status: PrCiStatusResult) -> R
     return updated
 
 
+#: Validation verdicts for open-vulnerability queries, by query text: None
+#: when the query is read-only and valid, else why not. Bounded; a query
+#: changes only when a workflow is edited.
+_QUERY_VERDICTS: dict[str, str | None] = {}
+_QUERY_VERDICTS_MAX = 128
+
+
+async def _query_problem(cypher: str) -> str | None:
+    if cypher in _QUERY_VERDICTS:
+        return _QUERY_VERDICTS[cypher]
+    from reporting.services.query_validator import validate_query
+
+    validation = await validate_query(cypher)
+    problem = "; ".join(str(error) for error in validation.errors) if validation.has_errors else None
+    if len(_QUERY_VERDICTS) >= _QUERY_VERDICTS_MAX:
+        _QUERY_VERDICTS.clear()
+    _QUERY_VERDICTS[cypher] = problem
+    return problem
+
+
 async def vulnerability_still_open(row: RemediationPullRequest) -> bool | None:
     """Ask the graph whether ``row``'s package still has open vulnerabilities in its repository.
 
-    Runs ``REMEDIATION_OPEN_VULNERABILITIES_CYPHER`` with ``$repo``, ``$package``
-    and ``$ecosystem``. True or False from its first row's first value (a
-    count, or a boolean); None -- unknown, so nothing is closed -- when the
-    query is unset, returns no row, or fails.
+    Runs the row's ``open_vulnerabilities_cypher`` -- the query of the workflow
+    activity that recorded it -- with ``$repo``, ``$package`` and
+    ``$ecosystem``, once it passes the read-only query validator. True or False
+    from its first row's first value (a count, or a boolean); None -- unknown,
+    so nothing is closed -- when the row has no query, the query is not valid
+    read-only Cypher, returns no row, or fails.
     """
-    cypher = settings.REMEDIATION_OPEN_VULNERABILITIES_CYPHER.strip()
+    cypher = row.open_vulnerabilities_cypher.strip()
     if not cypher:
         return None
     from reporting.services.reporting_neo4j import run_query_with_retry
 
     try:
+        if (problem := await _query_problem(cypher)) is not None:
+            logger.warning("open-vulnerability query for %s is not valid: %s", row.pr_url, problem)
+            return None
         records = await run_query_with_retry(
             cypher, {"repo": row.repo, "package": row.package, "ecosystem": row.ecosystem}
         )
