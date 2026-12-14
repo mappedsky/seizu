@@ -59,7 +59,12 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileConfig, ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
-from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
+from reporting.schema.remediation import (
+    RemediationEvent,
+    RemediationFork,
+    RemediationPullRequest,
+    RemediationPullRequestOrder,
+)
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -1433,7 +1438,8 @@ class SQLModelReportStore(ReportStore):
         repo: str | None = None,
         package: str | None = None,
         states: list[str] | None = None,
-        limit: int = 500,
+        limit: int | None = 500,
+        order: RemediationPullRequestOrder = "newest",
     ) -> list[RemediationPullRequest]:
         statement = select(RemediationPullRequestRecord)
         if github_host is not None:
@@ -1444,9 +1450,18 @@ class SQLModelReportStore(ReportStore):
             statement = statement.where(func.lower(RemediationPullRequestRecord.package) == package.lower())
         if states:
             statement = statement.where(col(RemediationPullRequestRecord.state).in_(states))
-        statement = statement.order_by(
-            col(RemediationPullRequestRecord.created_at).desc(), col(RemediationPullRequestRecord.remediation_id)
-        ).limit(max(1, limit))
+        if order == "least_recently_reconciled":
+            statement = statement.order_by(
+                col(RemediationPullRequestRecord.reconciled_at).asc().nulls_first(),
+                col(RemediationPullRequestRecord.created_at).asc(),
+                col(RemediationPullRequestRecord.remediation_id),
+            )
+        else:
+            statement = statement.order_by(
+                col(RemediationPullRequestRecord.created_at).desc(), col(RemediationPullRequestRecord.remediation_id)
+            )
+        if limit is not None:
+            statement = statement.limit(max(1, limit))
         async with AsyncSession(_get_engine()) as session:
             records = await session.scalars(statement)
             return [RemediationPullRequest.model_validate(record.model_dump()) for record in records]

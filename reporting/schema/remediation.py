@@ -19,6 +19,9 @@ from pydantic import BaseModel, Field
 RemediationPullRequestState = Literal["open", "merged", "closed", "superseded", "unneeded"]
 
 #: The states a row leaves only by being opened again.
+#: How a listing of tracked pull requests is ordered.
+RemediationPullRequestOrder = Literal["newest", "least_recently_reconciled"]
+
 TERMINAL_STATES: frozenset[str] = frozenset({"merged", "closed", "superseded", "unneeded"})
 
 

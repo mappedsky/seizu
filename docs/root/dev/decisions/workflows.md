@@ -426,6 +426,25 @@ share through the row.
 - **Seizu's own closures are recorded before the PR closes.** The row moves to
   `superseded`/`unneeded` first, so a later refresh never reads Seizu's close
   as a maintainer declining the version; a failed close puts the row back.
+- **Only remediation's own PRs are recorded, and only recorded PRs are
+  written to.** The guard finds an open PR by head-branch name, and a name is
+  not ownership: anyone can open a PR from a branch called
+  `seizu/dependency-update/...`, and adopting it would let reconciliation
+  rebase, force-push or close someone else's work. A PR is recorded only when
+  the token's account opened it from a branch on the target or on a fork that
+  account, `REMEDIATION_FORK_ORG` or a recorded fork row owns; the conflict fix
+  checks again before its force-push.
+- **Every reconciliation write re-checks the creator.** A pass acts long after
+  the run, so a creator archived or stripped of `workflows:write` since then
+  must stop the automation, as it stops their CI and conflict fixes. Checking
+  only in the fix activities left closes and GitHub rebases running for a user
+  who no longer had the authority.
+- **No lookup is truncated.** `decide` reads every open, merged and closed row
+  for the package: with a row limit, an older open or merged PR past it is
+  invisible and the run opens a duplicate. A pass visits a bounded number of
+  open rows (workflow history stays small) but takes the least recently
+  reconciled first, so every row is reached; ordering by creation left the
+  oldest rows past the bound unvisited forever.
 - **The run that opened a PR owns its CI until its watch could have ended.**
   Reconciliation starts no fix on a PR younger than
   `REMEDIATION_CI_MAX_WAIT_SECONDS + REMEDIATION_TIMEOUT_SECONDS`, so the two
@@ -443,8 +462,10 @@ version may follow a maintainer's close. Rebasing a PR whose base moved is
 WF-013.
 
 **Don't:** treat `POST /forks` as find-or-create; decide supersession or skips
-from branch names; close a PR because its package is absent from one run's
-rows; post agent text in a lifecycle comment.
+from branch names; adopt a PR on its branch name alone; write to a PR without
+re-checking its creator; put a row limit on `decide`'s lookup; close a PR
+because its package is absent from one run's rows; post agent text in a
+lifecycle comment.
 
 ## WF-013 — A remediation PR is rebased only when merging needs it
 

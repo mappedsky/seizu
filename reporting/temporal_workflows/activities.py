@@ -766,6 +766,9 @@ async def _track_pull_request(
 ) -> None:
     """Record the PR a run opened (or its guard found) and close what it replaces.
 
+    A PR the guard found that remediation did not open is neither recorded nor
+    written to.
+
     Never raises: the PR exists whatever happens here, and failing the activity
     after an agent run would hide it from the workflow. A failure is carried
     on ``result.tracking_error`` instead.
@@ -782,6 +785,10 @@ async def _track_pull_request(
             identity=_run_identity(input.creator_user_id, input.scheduled_query_id),
             event="opened" if result.status == "completed" else "adopted",
         )
+    except remediation_tracking.NotRemediationPullRequest as exc:
+        logger.warning("not tracking %s: %s", result.pr_url, exc)
+        result.tracking_error = str(exc)
+        return
     except Exception as exc:
         logger.exception("could not record remediation PR %s", result.pr_url)
         result.tracking_error = f"could not record the pull request: {exc}"
@@ -837,15 +844,23 @@ async def get_pr_ci_status(input: PrCiStatusInput) -> PrCiStatusResult:
 
 @activity.defn
 async def list_open_remediation_pull_requests() -> list[str]:
-    """Ids of the tracked remediation PRs still open on the configured host."""
+    """Ids of the tracked remediation PRs still open on the configured host.
+
+    The least recently reconciled first, up to :data:`_RECONCILE_MAX_PULL_REQUESTS`:
+    every pass stamps the rows it visits, so with more open rows than that
+    successive passes rotate through all of them.
+    """
     rows = await report_store.list_remediation_pull_requests(
-        github_host=remediation_tracking.github_host(), states=["open"], limit=_RECONCILE_MAX_PULL_REQUESTS
+        github_host=remediation_tracking.github_host(),
+        states=["open"],
+        limit=_RECONCILE_MAX_PULL_REQUESTS,
+        order="least_recently_reconciled",
     )
     return [row.remediation_id for row in rows]
 
 
-#: Upper bound on PRs one reconciliation pass visits; the oldest beyond it
-#: wait for a later pass.
+#: Upper bound on PRs one reconciliation pass visits; the rest are the first
+#: the next pass visits.
 _RECONCILE_MAX_PULL_REQUESTS = 500
 
 
@@ -880,8 +895,10 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
       GitHub here, once per base-branch commit (``REMEDIATION_REBASE_WHEN_BEHIND``),
       falling back to a conflict fix when GitHub refuses.
 
-    Fixes run as their own activities, under the creator recorded on the row,
-    who must still hold ``workflows:write``.
+    Every write to GitHub -- closing, rebasing, and the fixes -- acts for the
+    creator recorded on the row, who must still exist and hold
+    ``workflows:write``; without that the pass only records what it observed.
+    Fixes run as their own activities, which check the creator again.
     """
     if not settings.REMEDIATION_GITHUB_TOKEN:
         raise ApplicationError("REMEDIATION_GITHUB_TOKEN is not configured", non_retryable=True)
@@ -900,6 +917,10 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
         remediation_id=row.remediation_id, pr_url=row.pr_url, state=row.state, ci_state=status.state
     )
     if row.state != "open":
+        return outcome
+
+    if (refusal := await _reconcile_refusal(row)) is not None:
+        outcome.error = refusal
         return outcome
 
     if await remediation_tracking.vulnerability_still_open(row) is False:
@@ -938,6 +959,17 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
     if status.mergeable_state == "behind" and settings.REMEDIATION_REBASE_WHEN_BEHIND:
         await _rebase_behind(row, status.head_sha, outcome)
     return outcome
+
+
+async def _reconcile_refusal(row: RemediationPullRequest) -> str | None:
+    """Why reconciliation may not write to ``row``'s PR, or None when it may."""
+    if not row.creator_user_id:
+        return "no creator is recorded; refusing reconciliation writes"
+    try:
+        await _require_remediation_creator(row.creator_user_id, "reconciliation writes")
+    except ApplicationError as exc:
+        return str(exc)
+    return None
 
 
 async def _plan_conflict_fix(
@@ -1069,7 +1101,9 @@ async def run_dependency_conflict_fix(input: ConflictFixInput) -> ConflictFixRes
     """Rebuild a remediation PR's change on its moved base branch, resolving conflicts.
 
     Same authority model as :func:`run_dependency_ci_fix`. The branch is
-    replaced only while it is still at the head the conflict was observed on.
+    replaced only while it is still at the head the conflict was observed on,
+    and only on a PR remediation opened
+    (:func:`remediation_tracking.ownership_problem`).
     """
     current_user = await _require_remediation_creator(input.creator_user_id, "conflict fix")
     if (config_error := sandbox_remediation.config_error()) is not None:
@@ -1116,6 +1150,8 @@ async def run_dependency_conflict_fix(input: ConflictFixInput) -> ConflictFixRes
         return await _finish(_none("the pull request has no available head repository"))
     if str(head.get("sha") or "") != input.head_sha:
         return await _finish(_none("the pull request branch moved after the conflict was observed"))
+    if (problem := await remediation_tracking.ownership_problem(input.repo, pull)) is not None:
+        return await _finish(_none(f"not a remediation pull request: {problem}"))
     commit_title = " ".join(str(pull.get("title") or "").split())[:200] or f"Update {input.package}"
 
     prompt = _CONFLICT_FIX_TASK_TEMPLATE.format(

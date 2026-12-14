@@ -64,6 +64,7 @@ def _pull(number: int, *, state: str = "open", merged: bool = False, **extra: An
         "state": state,
         "merged": merged,
         "title": "Bump requests from 2.28.0 to 2.32.4",
+        "user": {"login": "bot"},
         "head": {
             "sha": f"sha{number}",
             "ref": "seizu/dependency-update/pip-requests-2.32.4",
@@ -83,6 +84,7 @@ def github(mocker):
         return pulls.get(number) or _pull(number)
 
     mocker.patch("reporting.services.github_checks.fetch_pull", side_effect=fetch_pull)
+    mocker.patch("reporting.services.github_checks.token_login", AsyncMock(return_value="bot"))
     close = mocker.patch("reporting.services.github_checks.close_pull", AsyncMock())
     return type("GitHub", (), {"pulls": pulls, "close": close})
 
@@ -263,6 +265,81 @@ async def test_recording_the_same_pr_again_converges_on_one_row(github):
     assert second.ci_fix_attempts == 1
     rows = await report_store.list_remediation_pull_requests(repo="org/app")
     assert len(rows) == 1
+
+
+async def test_record_pull_request_refuses_a_pr_remediation_did_not_open(github):
+    github.pulls[9] = _pull(9, user={"login": "someone-else"})
+
+    with pytest.raises(remediation_tracking.NotRemediationPullRequest, match="someone-else"):
+        await _record_from_github(9, ["CVE-2"])
+
+    assert await report_store.list_remediation_pull_requests(repo="org/app") == []
+
+
+@pytest.mark.parametrize(
+    ("author", "head_repo", "fork_org", "recorded_fork", "owned"),
+    [
+        ("bot", "org/app", "", None, True),  # a branch on the target itself
+        ("bot", "bot/app", "", None, True),  # the token account's fork
+        ("bot", "forks/app", "forks", None, True),  # the configured fork org's
+        ("bot", "old-org/app-1", "", "old-org/app-1", True),  # a recorded fork
+        ("Bot", "ORG/app", "", None, True),  # logins and names are case-insensitive
+        ("someone-else", "bot/app", "", None, False),  # another author
+        ("bot", "someone-else/app", "", None, False),  # another account's branch
+        ("bot", "old-org/app", "", "old-org/app-1", False),  # not the recorded fork
+    ],
+)
+async def test_ownership_problem(github, mocker, author, head_repo, fork_org, recorded_fork, owned):
+    mocker.patch("reporting.settings.REMEDIATION_FORK_ORG", fork_org)
+    if recorded_fork:
+        await report_store.put_remediation_fork(
+            RemediationFork(
+                github_host="github.com",
+                repo="org/app",
+                fork_owner=recorded_fork.split("/")[0],
+                fork_full_name=recorded_fork,
+                created_at=_NOW,
+                verified_at=_NOW,
+            )
+        )
+    pull = _pull(9, user={"login": author}, head={"sha": "s", "ref": "b", "repo": {"full_name": head_repo}})
+
+    problem = await remediation_tracking.ownership_problem("org/app", pull)
+
+    assert (problem is None) is owned
+
+
+async def test_ownership_problem_when_the_head_repository_is_gone(github):
+    pull = _pull(9, head={"sha": "s", "ref": "b", "repo": None})
+
+    assert "no longer exists" in (await remediation_tracking.ownership_problem("org/app", pull) or "")
+
+
+async def test_decide_sees_every_tracked_pr_for_the_package(github, mocker):
+    """No row limit: an older open PR beyond any page must still stop a duplicate."""
+    await _record(pr_number=1, to_version="2.32.4", state="open")
+    listing = mocker.spy(report_store, "list_remediation_pull_requests")
+
+    decision = await remediation_tracking.decide(
+        repo="org/app", ecosystem="pip", package="requests", target_version="2.32.4", branch_name="b"
+    )
+
+    assert decision.reason == "open_pr"
+    assert listing.call_args.kwargs["limit"] is None
+    assert set(listing.call_args.kwargs["states"]) == {"open", "merged", "closed"}
+
+
+async def test_listing_least_recently_reconciled_first(github):
+    # The store stamps created_at, so insertion order is creation order.
+    await _record(remediation_id="recent", pr_number=1, reconciled_at="2026-03-01T00:00:00+00:00")
+    await _record(remediation_id="never-older", pr_number=4, reconciled_at=None)
+    await _record(remediation_id="stale", pr_number=3, reconciled_at="2026-01-02T00:00:00+00:00")
+    await _record(remediation_id="never", pr_number=2, reconciled_at=None)
+
+    rows = await report_store.list_remediation_pull_requests(order="least_recently_reconciled", limit=None)
+    assert [row.remediation_id for row in rows] == ["never-older", "never", "stale", "recent"]
+    rows = await report_store.list_remediation_pull_requests(order="least_recently_reconciled", limit=2)
+    assert [row.remediation_id for row in rows] == ["never-older", "never"]
 
 
 async def test_supersede_closes_the_old_pr_with_a_link_and_no_cve(github):

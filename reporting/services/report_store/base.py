@@ -34,7 +34,12 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
-from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
+from reporting.schema.remediation import (
+    RemediationEvent,
+    RemediationFork,
+    RemediationPullRequest,
+    RemediationPullRequestOrder,
+)
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -278,9 +283,15 @@ class ReportStore(ABC):
         repo: str | None = None,
         package: str | None = None,
         states: list[str] | None = None,
-        limit: int = 500,
+        limit: int | None = 500,
+        order: RemediationPullRequestOrder = "newest",
     ) -> list[RemediationPullRequest]:
-        """Return tracked pull requests, newest first; repo and package match case-insensitively."""
+        """Return tracked pull requests; repo and package match case-insensitively.
+
+        ``order`` is ``newest`` (by creation) or ``least_recently_reconciled``
+        (never-reconciled rows first, then the oldest ``reconciled_at``).
+        ``limit`` None returns every match.
+        """
 
     @abstractmethod
     async def update_remediation_pull_request(

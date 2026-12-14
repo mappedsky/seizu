@@ -32,7 +32,12 @@ from reporting.schema.mcp_config import (
 from reporting.schema.model_profiles import ModelProfileItem, ModelProfileVersion
 from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
 from reporting.schema.rbac import RoleItem, RoleVersion
-from reporting.schema.remediation import RemediationEvent, RemediationFork, RemediationPullRequest
+from reporting.schema.remediation import (
+    RemediationEvent,
+    RemediationFork,
+    RemediationPullRequest,
+    RemediationPullRequestOrder,
+)
 from reporting.schema.report_config import (
     QueryHistoryItem,
     ReportAccess,
@@ -163,10 +168,11 @@ async def list_remediation_pull_requests(
     repo: str | None = None,
     package: str | None = None,
     states: list[str] | None = None,
-    limit: int = 500,
+    limit: int | None = 500,
+    order: RemediationPullRequestOrder = "newest",
 ) -> list[RemediationPullRequest]:
     return await get_store().list_remediation_pull_requests(
-        github_host=github_host, repo=repo, package=package, states=states, limit=limit
+        github_host=github_host, repo=repo, package=package, states=states, limit=limit, order=order
     )
 
 

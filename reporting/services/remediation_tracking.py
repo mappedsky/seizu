@@ -241,7 +241,11 @@ async def decide(
     Without a target version, "same" means the same branch, and an open PR
     that does carry a version is kept rather than replaced by one that does not.
     """
-    rows = await report_store.list_remediation_pull_requests(github_host=github_host(), repo=repo, package=package)
+    # Every row that can stop or shape the run, however many: a limit here
+    # would let an older open or merged PR fall out and be opened again.
+    rows = await report_store.list_remediation_pull_requests(
+        github_host=github_host(), repo=repo, package=package, states=["open", "merged", "closed"], limit=None
+    )
     rows = [await refresh_state(row) for row in rows if _same_ecosystem(row.ecosystem, ecosystem)]
 
     def same_target(row: RemediationPullRequest) -> bool:
@@ -273,6 +277,37 @@ async def decide(
 # --- Recording ------------------------------------------------------------------
 
 
+class NotRemediationPullRequest(Exception):
+    """A pull request remediation did not open, so it may not track or write to it."""
+
+
+async def ownership_problem(repo: str, pull: dict[str, Any]) -> str | None:
+    """Why ``pull`` is not remediation's own PR, or None when it is.
+
+    Remediation's own PR was opened by the ``REMEDIATION_GITHUB_TOKEN`` account,
+    from a branch on ``repo`` itself or on a fork that account or
+    ``REMEDIATION_FORK_ORG`` owns, or one recorded as remediation's fork of
+    ``repo``. Anything else -- a branch that merely shares the name -- is
+    someone else's, and nothing may rebase, push to or close it.
+    """
+    bot = (await github_checks.token_login()).lower()
+    author = str((pull.get("user") or {}).get("login") or "")
+    if author.lower() != bot:
+        return f"it was opened by {author or 'an unknown account'}, not by the remediation account"
+    head_repo = str(((pull.get("head") or {}).get("repo") or {}).get("full_name") or "")
+    if not head_repo:
+        return "its head repository no longer exists"
+    if head_repo.lower() == repo.lower():
+        return None
+    owner = head_repo.split("/", 1)[0]
+    if owner.lower() in {bot, settings.REMEDIATION_FORK_ORG.lower()}:
+        return None
+    fork = await report_store.get_remediation_fork(github_host(), repo, owner)
+    if fork is not None and fork.fork_full_name.lower() == head_repo.lower():
+        return None
+    return f"its branch is on {head_repo}, which is not a remediation fork"
+
+
 @dataclass
 class RunIdentity:
     """Who opened a PR: the workflow, its run and activity, and the creator acting."""
@@ -300,11 +335,15 @@ async def record_pull_request(
     The PR's head, base and title come from the GitHub API, not from what the
     run intended, so the row describes the PR GitHub is actually testing.
     Keyed on (host, repo, number): a retried activity updates the same row.
+    Raises :class:`NotRemediationPullRequest`, recording nothing, for a PR
+    :func:`ownership_problem` says is someone else's.
     """
     pr_number = github_checks.parse_pr_number(pr_url)
     if pr_number is None:
         raise ValueError(f"cannot parse a PR number from {pr_url!r}")
     pull = await github_checks.fetch_pull(repo, pr_number)
+    if (problem := await ownership_problem(repo, pull)) is not None:
+        raise NotRemediationPullRequest(f"{pr_url} is not a remediation pull request: {problem}")
     head = pull.get("head") or {}
     base = pull.get("base") or {}
     title_versions = _TITLE_VERSIONS_RE.search(str(pull.get("title") or ""))

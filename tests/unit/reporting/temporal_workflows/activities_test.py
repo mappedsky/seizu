@@ -1252,6 +1252,25 @@ async def test_a_guard_skip_adopts_the_untracked_pr_without_superseding(mocker, 
     assert result.skip_reason == ""
 
 
+async def test_a_guard_found_pr_remediation_did_not_open_is_not_tracked(mocker, _tracking):
+    _allow_remediation(mocker)
+    older = _tracked_row(remediation_id="rem-old", pr_number=7)
+    _tracking.decide.return_value = remediation_tracking.GroupDecision(run=True, supersedes=[older])
+    _tracking.record.side_effect = remediation_tracking.NotRemediationPullRequest("opened by someone-else")
+    mocker.patch(
+        "reporting.services.sandbox_remediation.run_remediation",
+        mocker.AsyncMock(
+            return_value=RemediationRunResult(status="skipped", pr_url="https://github.com/org/app/pull/42")
+        ),
+    )
+
+    result = await ActivityEnvironment().run(run_dependency_remediation, _remediation_input())
+
+    assert result.tracking_id == ""
+    assert "someone-else" in result.tracking_error
+    _tracking.supersede.assert_not_awaited()
+
+
 async def test_a_recording_failure_does_not_fail_the_run(mocker, _tracking):
     _allow_remediation(mocker)
     _tracking.record.side_effect = RuntimeError("store down")
@@ -1340,10 +1359,16 @@ async def test_list_open_remediation_pull_requests_returns_open_ids(mocker):
 
     assert ids == ["rem-1", "rem-2"]
     assert listing.await_args.kwargs["states"] == ["open"]
+    # Least recently reconciled first, so a bounded pass rotates through every open row.
+    assert listing.await_args.kwargs["order"] == "least_recently_reconciled"
 
 
-def _reconcile_deps(mocker, row, status, *, still_open=True):
+def _reconcile_deps(mocker, row, status, *, still_open=True, creator=None):
     mocker.patch("reporting.settings.REMEDIATION_GITHUB_TOKEN", "ghp_token")
+    mocker.patch(
+        "reporting.temporal_workflows.activities.resolve_stored_user",
+        creator if creator is not None else mocker.AsyncMock(return_value=_current_user()),
+    )
     mocker.patch("reporting.settings.REMEDIATION_CI_FIX_MAX_ATTEMPTS", 2)
     mocker.patch("reporting.services.report_store.get_remediation_pull_request", mocker.AsyncMock(return_value=row))
     mocker.patch("reporting.services.github_checks.fetch_pr_ci_status", mocker.AsyncMock(return_value=status))
@@ -1426,6 +1451,43 @@ async def test_reconcile_records_a_merge_and_stops(mocker):
 
     assert outcome.state == "merged"
     close.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("row_updates", "creator", "reason"),
+    [
+        ({}, "no_permission", "lacks workflows:write"),
+        ({}, "archived", "archived"),
+        ({"creator_user_id": ""}, None, "no creator is recorded"),
+    ],
+)
+async def test_reconcile_writes_nothing_without_the_creators_authority(mocker, row_updates, creator, reason):
+    from reporting.authnz.headless import HeadlessIdentityError
+
+    resolver = {
+        "no_permission": mocker.AsyncMock(return_value=_current_user(permissions=frozenset({"chat:use"}))),
+        "archived": mocker.AsyncMock(side_effect=HeadlessIdentityError("user-1 is archived")),
+        None: None,
+    }[creator]
+    row = _tracked_row(**row_updates)
+    close = _reconcile_deps(
+        mocker,
+        row,
+        PrCiStatusResult(state="failure", head_sha="new-head", mergeable_state="dirty"),
+        still_open=False,
+        creator=resolver,
+    )
+    deps = _rebase_deps(mocker)
+
+    outcome = await _reconcile()
+
+    assert reason in (outcome.error or "")
+    assert outcome.state == "open"
+    assert outcome.fix is None
+    assert outcome.conflict_fix is None
+    close.assert_not_awaited()
+    deps.rebase.assert_not_awaited()
+    deps.record.assert_not_awaited()
 
 
 async def test_reconcile_skips_rows_that_are_no_longer_open(mocker):
@@ -1648,6 +1710,7 @@ def _mock_conflict_fix_deps(mocker, run_result: RemediationRunResult, pull: dict
         mocker.AsyncMock(return_value=_current_user()),
     )
     mocker.patch("reporting.services.sandbox_remediation.config_error", return_value=None)
+    mocker.patch("reporting.services.github_checks.token_login", mocker.AsyncMock(return_value="seizu-bot"))
     mocker.patch(
         "reporting.services.github_checks.fetch_pull",
         mocker.AsyncMock(
@@ -1656,6 +1719,7 @@ def _mock_conflict_fix_deps(mocker, run_result: RemediationRunResult, pull: dict
                 "state": "open",
                 "merged": False,
                 "title": "Bump requests\nfrom 2.31.0 to 2.32.4",
+                "user": {"login": "seizu-bot"},
                 "head": {"sha": "a" * 40, "ref": "pr-branch", "repo": {"full_name": "seizu-bot/app"}},
             }
         ),
@@ -1700,6 +1764,29 @@ async def test_run_dependency_conflict_fix_stops_when_the_branch_moved(mocker):
     assert "moved" in (result.error or "")
     run.assert_not_awaited()
     assert event.await_args.args[2]["action"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("author", "head_repo"),
+    [("someone-else", "seizu-bot/app"), ("seizu-bot", "someone-else/app")],
+)
+async def test_run_dependency_conflict_fix_never_touches_a_pr_remediation_did_not_open(mocker, author, head_repo):
+    mocker.patch("reporting.services.report_store.get_remediation_fork", mocker.AsyncMock(return_value=None))
+    run, event = _mock_conflict_fix_deps(
+        mocker,
+        RemediationRunResult(status="completed", pushed=True),
+        pull={
+            "state": "open",
+            "user": {"login": author},
+            "head": {"sha": "a" * 40, "ref": "pr-branch", "repo": {"full_name": head_repo}},
+        },
+    )
+
+    result = await ActivityEnvironment().run(run_dependency_conflict_fix, _conflict_fix_input())
+
+    assert result.action == "none"
+    assert "not a remediation pull request" in (result.error or "")
+    run.assert_not_awaited()
 
 
 async def test_run_dependency_conflict_fix_stops_when_the_pr_closed(mocker):
