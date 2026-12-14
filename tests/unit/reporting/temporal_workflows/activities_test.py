@@ -1371,6 +1371,7 @@ def _reconcile_deps(mocker, row, status, *, still_open=True, creator=None):
     )
     mocker.patch("reporting.settings.REMEDIATION_CI_FIX_MAX_ATTEMPTS", 2)
     mocker.patch("reporting.services.report_store.get_remediation_pull_request", mocker.AsyncMock(return_value=row))
+    mocker.patch("reporting.services.report_store.update_remediation_pull_request", mocker.AsyncMock())
     mocker.patch("reporting.services.github_checks.fetch_pr_ci_status", mocker.AsyncMock(return_value=status))
     observed_state = {"merged": "merged", "closed": "closed"}.get(status.state, "open")
     mocker.patch(
@@ -1488,6 +1489,21 @@ async def test_reconcile_writes_nothing_without_the_creators_authority(mocker, r
     close.assert_not_awaited()
     deps.rebase.assert_not_awaited()
     deps.record.assert_not_awaited()
+
+
+async def test_reconcile_stamps_the_visit_before_reading_github(mocker):
+    """A row whose GitHub read keeps failing must still move to the back of the queue."""
+    _reconcile_deps(mocker, _tracked_row(), _FAILING_STATUS)
+    mocker.patch(
+        "reporting.services.github_checks.fetch_pr_ci_status", mocker.AsyncMock(side_effect=RuntimeError("502"))
+    )
+
+    with pytest.raises(RuntimeError, match="502"):
+        await _reconcile()
+
+    stamp = activities.report_store.update_remediation_pull_request
+    assert stamp.await_args.args[0] == "rem-1"
+    assert set(stamp.await_args.args[1]) == {"reconciled_at"}
 
 
 async def test_reconcile_skips_rows_that_are_no_longer_open(mocker):

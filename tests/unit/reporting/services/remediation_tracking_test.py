@@ -309,6 +309,14 @@ async def test_ownership_problem(github, mocker, author, head_repo, fork_org, re
     assert (problem is None) is owned
 
 
+async def test_first_owned_pull_request_skips_what_someone_else_opened(github):
+    github.pulls[8] = _pull(8, user={"login": "someone-else"})
+    urls = ["https://github.com/org/app/pull/8", "https://github.com/org/app/pull/9"]
+
+    assert await remediation_tracking.first_owned_pull_request("org/app", urls) == urls[1]
+    assert await remediation_tracking.first_owned_pull_request("org/app", urls[:1]) is None
+
+
 async def test_ownership_problem_when_the_head_repository_is_gone(github):
     pull = _pull(9, head={"sha": "s", "ref": "b", "repo": None})
 

@@ -491,24 +491,55 @@ async def test_run_refuses_before_any_sandbox_without_an_agent_template() -> Non
     assert opens == []
 
 
-async def test_guard_skips_agent_and_push_when_open_pr_exists() -> None:
-    # The guard finds an existing open PR → the agent, extract, and the entire
-    # push sandbox never run; the result reports the existing PR as skipped.
-    agent = _FakeBackend(outputs={"guard": "SEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"})
+_GUARD_TWO_PRS = (
+    "SEIZU_PR_EXISTS=https://github.com/org/app/pull/8\nSEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"
+)
+
+
+async def test_guard_skips_agent_and_push_when_remediations_own_pr_is_open() -> None:
+    # The guard finds remediation's own open PR → the agent, extract, and the
+    # entire push sandbox never run; the result reports that PR as skipped.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
     opens: list[dict[str, Any]] = []
-    with _settings(), _patched_open([agent], opens):
+    owned = AsyncMock(return_value="https://github.com/org/app/pull/9")
+    with (
+        _settings(),
+        _patched_open([agent], opens),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", owned),
+    ):
         result = await run_remediation(**_TARGET)
 
     assert len(opens) == 1  # push sandbox never opened
     assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
     assert result.status == "skipped"
     assert result.pr_url == "https://github.com/org/app/pull/9"
+    assert owned.await_args.args == (
+        "org/app",
+        ["https://github.com/org/app/pull/8", "https://github.com/org/app/pull/9"],
+    )
 
 
-def test_guard_script_checks_for_open_pr() -> None:
+async def test_guard_does_not_skip_for_a_pr_someone_else_opened() -> None:
+    # A same-named branch someone else opened a PR from must not block the run.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/10\n"})
+    with (
+        _settings(),
+        _patched_open([agent, push], []),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", AsyncMock(return_value=None)),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert "agent" in [p for p, _ in agent.calls]
+    assert result.status == "completed"
+    assert result.pr_url == "https://github.com/org/app/pull/10"
+
+
+def test_guard_script_lists_every_open_pr_on_the_branch() -> None:
     guard = sandbox_remediation._GUARD_SCRIPT
     assert "gh pr list --head" in guard
     assert "--state open" in guard
+    assert "'.[].url'" in guard  # every match, not just the first
     assert "SEIZU_PR_EXISTS=" in guard
 
 

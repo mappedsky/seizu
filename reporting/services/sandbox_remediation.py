@@ -22,7 +22,8 @@ own test suite):
 2. **setup** — clone + create the work branch. ``GH_TOKEN`` only, via
    ``gh auth setup-git`` (no token on disk, tokenless clone URL). Runs *before*
    the agent, so nothing untrusted has executed yet.
-3. **guard** — skip (marker) if an open PR already exists. ``GH_TOKEN`` only.
+3. **guard** — list open PRs on the branch; the run skips when one of them is
+   remediation's own. ``GH_TOKEN`` only.
 4. **agent** — the coding-agent CLI. Provider API key only; **no GitHub token
    exists in this sandbox from here on.**
 5. **extract** — capture the agent's commits as a base64 git diff. No token.
@@ -110,8 +111,8 @@ _GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 # extraction host-agnostic (github.com and GitHub Enterprise alike).
 _PR_URL_MARKER_RE = re.compile(r"SEIZU_PR_URL=(https?://\S+)")
 _PR_URL_FALLBACK_RE = re.compile(r"https?://[^\s\"']+/pull/\d+")
-# The guard phase prints this when an open PR for the branch already exists,
-# so the run skips the coding agent and push entirely.
+# The guard phase prints this for each open PR on the branch; when the worker
+# finds one remediation opened, the run skips the coding agent and push.
 _PR_EXISTS_MARKER_RE = re.compile(r"SEIZU_PR_EXISTS=(https?://\S+)")
 # Conflict mode: the base commit the setup phase rebuilt the change on, which
 # the push sandbox rebuilds it on too.
@@ -219,11 +220,6 @@ git clone --depth 50 --branch "$SEIZU_BRANCH" "https://$SEIZU_GITHUB_HOST/$SEIZU
 cd {REPO_PATH}
 """
 
-# Guard: if an open PR already exists for this branch, there is nothing to do —
-# skip the expensive coding-agent run. Runs after the clone (origin is set, gh
-# is configured). `gh pr list --head` matches by head branch name on the target
-# repo, which covers cross-repo (fork-mode) PRs too — the bot's branch names
-# are unique to it.
 # Conflict-mode setup: rebuild the PR's change on the latest base branch. The
 # PR branch is fetched from the repo it lives on (SEIZU_HEAD_REPO) and must
 # still be at the head the caller observed; history is deepened until the two
@@ -272,15 +268,21 @@ git commit -q -m "$SEIZU_COMMIT_TITLE"
 echo "SEIZU_NO_CONFLICTS"
 """
 
+# Guard: list the open PRs on the target whose head branch has this name. Runs
+# after the clone (origin is set, gh is configured). `gh pr list --head`
+# matches by head branch name only, which covers cross-repo (fork-mode) PRs but
+# also anyone else's branch of the same name, so the worker checks who opened
+# each (remediation_tracking.first_owned_pull_request) and skips the expensive
+# coding-agent run only for remediation's own.
 _GUARD_SCRIPT = f"""\
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 cd {REPO_PATH}
 gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
-URL="$(gh pr list --head "$SEIZU_BRANCH" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)"
-if [ -n "$URL" ]; then
+URLS="$(gh pr list --head "$SEIZU_BRANCH" --state open --limit 100 --json url --jq '.[].url' 2>/dev/null || true)"
+for URL in $URLS; do
   echo "SEIZU_PR_EXISTS=$URL"
-fi
+done
 """
 
 # Extract (agent sandbox, NO token): capture the agent's commits as a base64
@@ -902,7 +904,11 @@ async def _run(
             await _phase(backend, "setup", setup_script, {**gh_env, **git_id_env, **target_env})
             if not fix_mode:
                 guard_output = await _phase(backend, "guard", _GUARD_SCRIPT, {**gh_env, **target_env})
-                if _PR_EXISTS_MARKER_RE.search(guard_output):
+                # Only remediation's own PR stops the run: a PR someone else
+                # opened from a branch of the same name must not block it.
+                found = _PR_EXISTS_MARKER_RE.findall(guard_output)
+                if found and (existing := await remediation_tracking.first_owned_pull_request(repo, found)):
+                    handoff["existing_pr"] = existing
                     return guard_output
             # The agent runs with no GitHub token anywhere in this sandbox.
             await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
@@ -1077,8 +1083,8 @@ async def _run(
             comment_body=comment_body,
         )
     # Guard short-circuit: an open PR already existed, so nothing was run/pushed.
-    if existing := _PR_EXISTS_MARKER_RE.findall(masked):
-        return RemediationRunResult(status="skipped", pr_url=existing[-1], output_tail=_tail())
+    if existing := handoff.get("existing_pr"):
+        return RemediationRunResult(status="skipped", pr_url=existing, output_tail=_tail())
     markers = _PR_URL_MARKER_RE.findall(masked)
     fallbacks = _PR_URL_FALLBACK_RE.findall(masked)
     return RemediationRunResult(

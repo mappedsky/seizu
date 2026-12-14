@@ -908,6 +908,11 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
     if row.state != "open":
         return RemediationReconcileOutcome(remediation_id=row.remediation_id, pr_url=row.pr_url, state=row.state)
 
+    # Stamped before GitHub is read, so a row that keeps failing still moves
+    # to the back of the next pass's queue rather than holding its place.
+    await report_store.update_remediation_pull_request(
+        row.remediation_id, {"reconciled_at": datetime.now(UTC).isoformat()}
+    )
     status = await github_checks.fetch_pr_ci_status(
         row.repo, row.pr_number, queued_stuck_seconds=settings.REMEDIATION_CI_QUEUED_STUCK_SECONDS
     )

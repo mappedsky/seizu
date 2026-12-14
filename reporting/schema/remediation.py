@@ -77,6 +77,8 @@ class RemediationPullRequest(BaseModel):
     created_at: str
     updated_at: str
     closed_at: str | None = None
+    #: When a reconciliation pass last visited the row, or the in-run watch
+    #: last observed its CI; passes visit the oldest first.
     reconciled_at: str | None = None
 
 

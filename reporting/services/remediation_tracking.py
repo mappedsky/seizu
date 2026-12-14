@@ -319,6 +319,26 @@ class RunIdentity:
     activity_id: str = ""
 
 
+async def first_owned_pull_request(repo: str, pr_urls: list[str]) -> str | None:
+    """The first of ``pr_urls`` (open PRs on ``repo``) remediation opened, or None.
+
+    The others are logged and ignored: a PR someone else opened from a branch
+    of the same name neither blocks a run nor is adopted.
+    """
+    for url in dict.fromkeys(pr_urls):
+        number = github_checks.parse_pr_number(url)
+        if number is None:
+            continue
+        pull = await github_checks.fetch_pull(repo, number)
+        if (problem := await ownership_problem(repo, pull)) is None:
+            return url
+        logger.warning(
+            "Ignoring an open pull request remediation did not open",
+            extra={"repo": repo, "pr_url": url, "reason": problem},
+        )
+    return None
+
+
 async def record_pull_request(
     *,
     repo: str,

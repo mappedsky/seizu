@@ -433,7 +433,9 @@ share through the row.
   rebase, force-push or close someone else's work. A PR is recorded only when
   the token's account opened it from a branch on the target or on a fork that
   account, `REMEDIATION_FORK_ORG` or a recorded fork row owns; the conflict fix
-  checks again before its force-push.
+  checks again before its force-push. The guard applies the same rule before
+  it skips a run: the name is predictable, so skipping on any match let anyone
+  stop remediation of a package by opening a PR from that branch name.
 - **Every reconciliation write re-checks the creator.** A pass acts long after
   the run, so a creator archived or stripped of `workflows:write` since then
   must stop the automation, as it stops their CI and conflict fixes. Checking
@@ -443,8 +445,10 @@ share through the row.
   for the package: with a row limit, an older open or merged PR past it is
   invisible and the run opens a duplicate. A pass visits a bounded number of
   open rows (workflow history stays small) but takes the least recently
-  reconciled first, so every row is reached; ordering by creation left the
-  oldest rows past the bound unvisited forever.
+  visited first, so every row is reached; ordering by creation left the
+  oldest rows past the bound unvisited forever. A visit is stamped before
+  GitHub is read: stamped only on success, rows whose reads kept failing held
+  the front of the queue and could fill every pass.
 - **The run that opened a PR owns its CI until its watch could have ended.**
   Reconciliation starts no fix on a PR younger than
   `REMEDIATION_CI_MAX_WAIT_SECONDS + REMEDIATION_TIMEOUT_SECONDS`, so the two
@@ -462,7 +466,7 @@ version may follow a maintainer's close. Rebasing a PR whose base moved is
 WF-013.
 
 **Don't:** treat `POST /forks` as find-or-create; decide supersession or skips
-from branch names; adopt a PR on its branch name alone; write to a PR without
+from branch names; adopt a PR, or skip a run, on its branch name alone; write to a PR without
 re-checking its creator; put a row limit on `decide`'s lookup; close a PR
 because its package is absent from one run's rows; post agent text in a
 lifecycle comment.
