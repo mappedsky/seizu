@@ -11,16 +11,89 @@
 # serve to show the default.
 #
 # This conf is based on conf from https://github.com/envoyproxy/envoy/blob/master/docs/conf.py
+import logging
 import os
+import subprocess
 import sys
-from datetime import datetime
+import xml.etree.ElementTree as ElementTree
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, os.path.abspath("../.."))
 
+# Under "sphinx." so Sphinx prints it; Sphinx itself is not importable by mypy.
+logger = logging.getLogger("sphinx.seizu_conf")
+
+SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+
+def _git(cwd: str | Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+def _commit_dates(confdir: str) -> tuple[Path, dict[str, str]]:
+    """The repository root, and each path in it mapped to its last commit date.
+
+    The dates are empty when they would be wrong: outside git, or in a
+    shallow clone, where every file's last commit is the one commit fetched.
+    """
+    try:
+        if _git(confdir, "rev-parse", "--is-shallow-repository").strip() != "false":
+            return Path(), {}
+        top = Path(_git(confdir, "rev-parse", "--show-toplevel").strip())
+        log = _git(top, "log", "--format=%x00%ct", "--name-only")
+    except (OSError, subprocess.CalledProcessError):
+        return Path(), {}
+    dates: dict[str, str] = {}
+    stamp = ""
+    for line in log.splitlines():
+        if line.startswith("\0"):
+            when = datetime.fromtimestamp(int(line[1:]), UTC)
+            stamp = when.strftime("%Y-%m-%d")
+        elif line:
+            dates.setdefault(line, stamp)  # git log lists newest first
+    return top, dates
+
+
+def _add_sitemap_lastmod(app: Any, exception: Exception | None) -> None:
+    """Give each sitemap entry a <lastmod>: its source's last commit date.
+
+    `build.sh` builds from an untracked copy of docs/root, which is why this
+    reads git itself rather than using sphinx-last-updated-by-git. A symlinked
+    source is dated by the file it points to. Pages with no committed source
+    (search, genindex) get no date.
+    """
+    sitemap = Path(app.outdir) / "sitemap.xml"
+    if exception is not None or not sitemap.exists():
+        return
+    top, dates = _commit_dates(app.confdir)
+    if not dates:
+        logger.info("sitemap: no full git history, so no <lastmod> dates")
+        return
+    root = top / "docs" / "root"
+    by_page: dict[str, str] = {}
+    for docname in app.env.found_docs:
+        copied = Path(app.env.doc2path(docname)).relative_to(app.srcdir)
+        source = (root / copied).resolve()
+        if source.is_relative_to(top) and source.relative_to(top).as_posix() in dates:
+            by_page[docname + ".html"] = dates[source.relative_to(top).as_posix()]
+    ElementTree.register_namespace("", SITEMAP_NS)
+    tree = ElementTree.parse(sitemap)
+    for url in tree.getroot().findall(f"{{{SITEMAP_NS}}}url"):
+        loc = url.find(f"{{{SITEMAP_NS}}}loc")
+        if loc is None or loc.text is None:
+            continue
+        page = loc.text.removeprefix(html_baseurl)
+        if page in by_page and url.find(f"{{{SITEMAP_NS}}}lastmod") is None:
+            ElementTree.SubElement(url, f"{{{SITEMAP_NS}}}lastmod").text = by_page[page]
+    tree.write(sitemap, encoding="utf-8", xml_declaration=True)
+
 
 def setup(app: Any) -> None:
     app.add_config_value("release_level", "", "env")
+    # After sphinx_sitemap's own build-finished handler (priority 500) writes it.
+    app.connect("build-finished", _add_sitemap_lastmod, priority=900)
 
 
 # If extensions (or modules to document with autodoc) are in another directory,
@@ -60,7 +133,7 @@ source_suffix = [".rst", ".md"]
 master_doc = "index"
 
 # General information about the project.
-project = "Seizu Documentation"
+project = "Seizu"
 copyright = f"2022-{datetime.now().year}, Seizu Project Authors"
 author = "Seizu Project Authors"
 
@@ -136,7 +209,12 @@ todo_include_todos = False
 html_baseurl = "https://mappedsky.com/seizu/"
 
 # sphinx_sitemap: write generated/docs/sitemap.xml on every build. One entry
-# per page, no per-language alternates (the site is English-only).
+# per page, no per-language alternates (the site is English-only). `setup()`
+# adds each entry's <lastmod> from git, which needs the full history: a
+# shallow checkout gets no dates rather than wrong ones.
+# Crawlers read robots.txt only at the root of the host, so search engines
+# find this sitemap through mappedsky.com/robots.txt (in the
+# mappedsky.github.io repository) or Search Console, not the robots.txt below.
 sitemap_url_scheme = "{link}"
 sitemap_locales = [None]
 
@@ -153,9 +231,10 @@ html_theme_options = {
     "dark_logo": "_static/logo-horizontal-white.svg",
 }
 
-# The name for this set of Sphinx documents.
-# "<project> v<release> documentation" by default.
-# html_title = "seizu v1.0.0"
+# The name for this set of Sphinx documents, and the suffix of every page's
+# <title> ("Chat Assistant - Seizu documentation"). Search results and LLM
+# citations show it, so keep it short.
+html_title = "Seizu documentation"
 
 # A shorter title for the navigation bar.  Default is the same as html_title.
 # html_short_title = None
@@ -183,8 +262,8 @@ html_css_files = ["seizu-theme.css"]
 
 # Add any extra paths that contain custom files (such as robots.txt or
 # .htaccess) here, relative to this directory. These files are copied
-# directly to the root of the documentation. `robots.txt` points crawlers
-# (and Google Search Console) at the generated sitemap.
+# directly to the root of the documentation. `robots.txt` names the generated
+# sitemap; crawlers only honour the host's root robots.txt (see above).
 html_extra_path = ["robots.txt"]
 
 # If not None, a 'Last updated on:' timestamp is inserted at every page
