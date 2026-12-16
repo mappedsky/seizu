@@ -7,6 +7,17 @@ configuration, see the [security guidance](../../install/security.md) and the
 Primary code: `reporting/authnz/__init__.py`, `reporting/services/oauth_client.py`,
 `reporting/routes/auth.py`.
 
+<!-- decision-index -->
+| ID | Decision |
+|----|----------|
+| [AUTH-001](#auth-001) | A split-hostname issuer mismatch is reported, never reconciled |
+| [AUTH-002](#auth-002) | The dev stack reaches Authentik only as `localhost:9000` |
+| [AUTH-003](#auth-003) | Optional local services reuse Authentik without reusing Seizu's client — superseded by AUTH-004 |
+| [AUTH-004](#auth-004) | The local MCP gateway is Pomerium, with its own Authentik clients |
+<!-- /decision-index -->
+
+<a id="auth-001"></a>
+
 ## AUTH-001 — A split-hostname issuer mismatch is reported, never reconciled
 
 **Applies to:** `oauth_client.verify_issuer_consistency`, `OIDC_INTERNAL_AUTHORITY`
@@ -46,76 +57,50 @@ this shape keeps serving while it is fixed.
 failure, or normalize `iss` anywhere between token validation and
 `get_or_create_user`.
 
+<a id="auth-002"></a>
+
 ## AUTH-002 — The dev stack reaches Authentik only as `localhost:9000`
 
 **Applies to:** `scripts/dev_oidc_loopback.py`, `scripts/dev_entrypoint.sh`
 
-The backend container runs a small stdlib forwarder on its own loopback `:9000`,
-pointed at `authentik-server:9000` by `DEV_OIDC_LOOPBACK_TARGET`, so the
-backend's discovery and token exchange use the same URL the browser, MCP clients
-and the CLI use. `OIDC_INTERNAL_AUTHORITY` is therefore unset in dev, and
-`JWKS_URL` points at `localhost:9000` like everything else.
+The backend container runs a stdlib forwarder on its own loopback `:9000` to
+`authentik-server:9000` (`DEV_OIDC_LOOPBACK_TARGET`), so discovery and token
+exchange use the URL the browser, MCP clients and CLI use;
+`OIDC_INTERNAL_AUTHORITY` is unset in dev and `JWKS_URL` points at
+`localhost:9000`.
 
-`dev_entrypoint.sh` supervises the forwarder and gunicorn together rather than
-backgrounding one and `exec`ing the other: whichever exits first takes the
-container down, and SIGTERM is forwarded so shutdown isn't a kill-timeout wait.
-Without that, a forwarder that failed to bind or crashed later would leave a
-container passing its port-8080 healthcheck with authentication quietly broken —
-the same silent failure this entry exists to remove. Verified by killing the
-forwarder: gunicorn is signalled and the container exits 137.
+**Why:** Authentik has no fixed-issuer setting — `iss` and every endpoint
+follow the request `Host` — so a second hostname forks one login into two users
+(AUTH-001), which made MCP-initiated confirmations unopenable from the dev
+browser. This is split-horizon DNS in miniature, as production solves it.
 
-Supervision is why the forwarder is also **gated on
-`DEVELOPMENT_ONLY_REQUIRE_AUTH`** (parsed exactly as `bool_env` does, unset
-included): tying the container's life to a process is only defensible where that
-process is load-bearing. The default unauthenticated stack would otherwise be
-taken down by the failure of a forwarder nothing was using.
+**Supervised, and gated.** `dev_entrypoint.sh` supervises forwarder and gunicorn
+together (whichever exits takes the container down; SIGTERM is forwarded), or a
+dead forwarder leaves a healthy-looking container with auth broken. Because
+that ties the container's life to the forwarder, it runs only under
+`DEVELOPMENT_ONLY_REQUIRE_AUTH` (parsed as `bool_env` does).
 
-**Why:** Authentik has no fixed-issuer setting — `OAuth2Provider.get_issuer()`
-calls `request.build_absolute_uri()`, so `iss` and every advertised endpoint
-follow the request `Host`, and `issuer_mode` only selects the path. Reaching it
-under a second hostname is therefore enough to fork one login into two users
-(AUTH-001), which is what made an MCP-initiated confirmation unopenable from the
-dev browser. This is split-horizon DNS in miniature: one name and port, resolved
-differently inside the network than outside, which is how the problem is solved
-in production.
+**Rejected:**
 
-**Rejected — spoofing the `Host` header on the backend's OIDC calls:** httpx
-will do it, but over HTTPS it forces a choice between a certificate valid for
-the internal name and an SNI override for the external one, and any `Host`-
-routing proxy in front of the IDP may answer 421. A dev-only convenience is not
-worth that in the shared auth path.
+- **Spoofing `Host` on OIDC calls:** over HTTPS it needs a certificate for one name and SNI for the other, and `Host`-routing proxies may answer 421.
+- **A name resolving to `127.0.0.1` (`idp.localtest.me`) plus a network alias:** the issuer includes the port, so a quickstart forwarding a different port re-forks it, and first run depends on public DNS (fails offline and under rebinding protection).
+- **A `socat` sidecar sharing the backend's namespace** (the original): after the backend is recreated (the chat harness does this routinely) the sidecar reports `running` while attached to the dead namespace, and discovery gets connection refused.
 
-**Rejected — a DNS name resolving to `127.0.0.1` (`idp.localtest.me`) with a
-docker network alias:** it needs no hosts-file edit and was verified working,
-but the issuer includes the *port*, so any quickstart that forwards the IDP on
-a port other than 9000 (a VM port-forward, say) re-forks it under a new name.
-It also makes first-run depend on public DNS, which fails offline and under
-resolvers with DNS-rebinding protection.
+**Don't:** add a second hostname for Authentik to the dev config, even "just for
+the backend". Binding both `127.0.0.1` and `::1` is load-bearing: `localhost`
+resolves to `::1` first in the container.
 
-**Rejected — a sidecar container sharing the backend's network namespace:** the
-original implementation, a `socat` service with `network_mode: "service:seizu"`.
-It works until anything recreates the backend — which `scripts/chat_harness.py`
-does routinely — and then fails in the worst available way: the sidecar keeps
-reporting `running` while attached to the dead namespace, so nothing restarts
-it, and the new backend has nothing on `localhost:9000`. Measured directly:
-after `up -d --force-recreate --no-deps seizu`, discovery from inside the new
-container returned `ConnectError [Errno 111] Connection refused` with the
-sidecar still listed as up. Running in-process also drops a root container with
-default capabilities out of the backend's network namespace, where the loopback
-OIDC exchange is plaintext HTTP.
-
-**Don't:** add a second hostname for Authentik to the dev config — including a
-"just for the backend" one. Binding both `127.0.0.1` and `::1` is load-bearing:
-`localhost` resolves to `::1` first inside the container, and an IPv4-only
-listener gets connection-refused for half the lookups.
+<a id="auth-003"></a>
 
 ## AUTH-003 — Optional local services reuse Authentik without reusing Seizu's client — superseded by AUTH-004
 
-**Superseded by:** AUTH-004. The local external MCP proxy was Obot, with its own
+The local external MCP proxy was Obot, with its own
 confidential Authentik client, and `make external_mcp_login` stored a
 single-user proxy bearer in `.env`. Pomerium replaced Obot, and Seizu's own
 `user_oauth` client replaced the login script; the separate-client principle
 carries forward.
+
+<a id="auth-004"></a>
 
 ## AUTH-004 — The local MCP gateway is Pomerium, with its own Authentik clients
 

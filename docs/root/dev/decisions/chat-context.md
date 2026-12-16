@@ -7,6 +7,22 @@ the request is shaped the way it is. For the settings themselves, see the
 Primary code: `reporting/services/chat_context.py`,
 `reporting/services/chat_budget.py`, `reporting/services/chat_graph.py`.
 
+<!-- decision-index -->
+| ID | Decision |
+|----|----------|
+| [CTX-001](#ctx-001) | Context is budgeted in tokens against the model's own window |
+| [CTX-002](#ctx-002) | The whole request is fitted, and overflow is retried once against what was sent |
+| [CTX-003](#ctx-003) | Cross-turn history is compacted, not truncated, and deterministically |
+| [CTX-004](#ctx-004) | Volatile content goes last, never in the system prompt |
+| [CTX-005](#ctx-005) | Anthropic needs explicit cache breakpoints |
+| [CTX-006](#ctx-006) | What the prefix contains matters more than the marks |
+| [CTX-007](#ctx-007) | Cache diagnostics are ours, because Anthropic's are unreachable |
+| [CTX-008](#ctx-008) | Budgeting is cache-aware, but reservations are not discounted |
+| [CTX-009](#ctx-009) | Measure with the harness, never single runs |
+<!-- /decision-index -->
+
+<a id="ctx-001"></a>
+
 ## CTX-001 — Context is budgeted in tokens against the model's own window
 
 **Applies to:** `reporting/services/chat_context.py`
@@ -29,6 +45,8 @@ fails the turn.
 **Don't:** count tokens without the cache. `count_tokens` is content-hash cached
 because a trim pass sizes every message on every call.
 
+<a id="ctx-002"></a>
+
 ## CTX-002 — The whole request is fitted, and overflow is retried once against what was sent
 
 **Applies to:** `_run_llm_tool_turn`, `_fit_messages_to_window` in `chat_graph.py`
@@ -48,6 +66,8 @@ no help.
 
 **Don't:** retry after text has streamed — it duplicates output. Don't retry
 non-overflow errors at all.
+
+<a id="ctx-003"></a>
 
 ## CTX-003 — Cross-turn history is compacted, not truncated, and deterministically
 
@@ -83,6 +103,8 @@ message of a fresh conversation.
 plan called for. Rewriting the prefix invalidates the prompt cache for the whole
 conversation.
 
+<a id="ctx-004"></a>
+
 ## CTX-004 — Volatile content goes last, never in the system prompt
 
 **Applies to:** `chat_graph.session_memory_message`
@@ -99,6 +121,8 @@ Gemini) need nothing more.
 
 **Don't:** add anything per-turn to a system prompt without checking this first.
 
+<a id="ctx-005"></a>
+
 ## CTX-005 — Anthropic needs explicit cache breakpoints
 
 **Applies to:** `chat_context.with_cache_breakpoints`
@@ -114,6 +138,8 @@ Live two-turn measurement: turn 1 writes ~11,000 and reads 0 (cold; writes cost
 
 **Don't:** reshape non-Anthropic requests into content blocks — it risks a
 provider transformer for no gain.
+
+<a id="ctx-006"></a>
 
 ## CTX-006 — What the prefix contains matters more than the marks
 
@@ -146,6 +172,8 @@ After the change a turn held one tool list across all four calls, each reading
 the previous prefix. The single-agent path has no signal for which skills a turn
 will use, so it still discloses on render.
 
+<a id="ctx-007"></a>
+
 ## CTX-007 — Cache diagnostics are ours, because Anthropic's are unreachable
 
 **Applies to:** `chat_context.diagnose_cache_divergence`, `CHAT_LLM_CACHE_DIAGNOSTICS`
@@ -169,6 +197,8 @@ first call reported a divergence.
 **Do:** reach for this instead of hand-adding hash logging. Both cache bugs in
 this area were found with it.
 
+<a id="ctx-008"></a>
+
 ## CTX-008 — Budgeting is cache-aware, but reservations are not discounted
 
 **Applies to:** `reporting/services/chat_budget.py`
@@ -189,6 +219,8 @@ ceiling that assumes one is not a ceiling. The ledger self-corrects on commit.
 
 **Tokens are counted whole** — a cached token still occupies the context window.
 Only the price differs. `cache_read_tokens` is in the ledger and per phase.
+
+<a id="ctx-009"></a>
 
 ## CTX-009 — Measure with the harness, never single runs
 

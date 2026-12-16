@@ -171,7 +171,7 @@ Migration `0014` adds the `chat_elicitations` table and applies automatically.
 Detached work — scheduled chats, workflow agent sessions, sandbox sub-agents —
 never advertises form capability and keeps the existing recovery flow. See
 [external-mcp.md](external-mcp.html#in-chat-input-requests) and
-[AGT-055](../dev/decisions/chat-agent.md).
+[AGT-055](../dev/decisions/chat-agent/tools.md#agt-055).
 
 ### Denied action confirmations are budgeted rather than sticky
 
@@ -194,7 +194,7 @@ action for the rest of its confirmation window.
 Already approved grants remain consumable, and outstanding pending
 confirmations can still receive decisions. See
 [mcp-toolsets.md](mcp-toolsets.html) and
-[AGT-054](../dev/decisions/chat-agent.md).
+[AGT-054](../dev/decisions/chat-agent/tools.md#agt-054).
 
 ## 5.4.0
 
@@ -221,7 +221,7 @@ page instead of receiving the payload as content.
 Adopting `user_authorization` on an external MCP proxy is optional and new
 migrations `0012`/`0013` apply automatically. Read
 [external-mcp.md](external-mcp.md) and
-[AGT-059](../dev/decisions/chat-agent.md) before enabling it in production;
+[AGT-059](../dev/decisions/chat-agent/external-mcp.md#agt-059) before enabling it in production;
 per-user access now goes through delegated OAuth (`auth_mode: user_oauth`).
 Shared-token external access (`bearer`/`m2m_jwt` without `user_authorization`)
 is unaffected.

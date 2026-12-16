@@ -228,7 +228,7 @@ def test_the_seed_ships_skills_as_packages_rather_than_legacy_skillsets() -> Non
 def test_every_seeded_package_declares_seizu_tools_that_exist() -> None:
     """A dependency Seizu recognizes must name a real tool, or the skill is unavailable.
 
-    Resolution is by exact name against the caller's inventory (AGT-036), so a
+    Resolution is by exact name against the caller's inventory (AGT-061), so a
     typo or a renamed tool takes the whole skill out of every user's list with
     no other symptom. The seed's own toolsets are part of that inventory.
     """

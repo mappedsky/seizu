@@ -7,6 +7,21 @@ Primary code: `reporting/schema/space_config.py`,
 `reporting/services/spaces.py`, `reporting/routes/spaces.py`,
 `reporting/services/report_store/`.
 
+<!-- decision-index -->
+| ID | Decision |
+|----|----------|
+| [SPC-001](#spc-001) | Spaces are flat records with no version history and no access scope |
+| [SPC-002](#spc-002) | A report filed in a space is public, enforced in the store |
+| [SPC-003](#spc-003) | Membership is unversioned parent metadata |
+| [SPC-004](#spc-004) | The overview is a lazily resolved nullable pointer |
+| [SPC-005](#spc-005) | `delete_space` returns a result type, not a bool |
+| [SPC-006](#spc-006) | Every mutating space tool in chat is confirmation-gated |
+| [SPC-007](#spc-007) | YAML matches spaces by name, and an omitted `space` never unfiles |
+| [SPC-008](#spc-008) | Sub-space order is a stored position, replaced as a whole list |
+<!-- /decision-index -->
+
+<a id="spc-001"></a>
+
 ## SPC-001 — Spaces are flat records with no version history and no access scope
 
 **Applies to:** `reporting/schema/space_config.py`
@@ -16,6 +31,8 @@ No `/versions` endpoints, and `list_spaces` is unfiltered.
 **Why:** a space is a container, not content. Report-level visibility still
 filters what `list_space_reports` returns, so the thing worth protecting is
 protected without a second access model to keep consistent.
+
+<a id="spc-002"></a>
 
 ## SPC-002 — A report filed in a space is public, enforced in the store
 
@@ -35,6 +52,8 @@ map to 409.
 both block the space's deletion invisibly and leak the report's ID through the
 overview pointer.
 
+<a id="spc-003"></a>
+
 ## SPC-003 — Membership is unversioned parent metadata
 
 **Applies to:** `update_report_space`
@@ -48,6 +67,8 @@ omitting `subspace_id` clears it.
 **Why:** if membership lived in the version, restoring an old version would
 relocate the report. Replace semantics are also what makes "moving to another
 space drops the sub-space" fall out for free.
+
+<a id="spc-004"></a>
 
 ## SPC-004 — The overview is a lazily resolved nullable pointer
 
@@ -66,6 +87,8 @@ Only the tree and `PUT /spaces/{id}/overview` (which echoes what the caller just
 set) expose it. `GET /spaces`, `GET /spaces/{id}` and `PUT /spaces/{id}` blank
 it, because outside the tree there is no report list to resolve it against.
 
+<a id="spc-005"></a>
+
 ## SPC-005 — `delete_space` returns a result type, not a bool
 
 **Applies to:** `SpaceDeleteResult`
@@ -82,6 +105,8 @@ report is ever deleted with a space**. `delete_subspace` writes nothing to
 member reports: their dangling `subspace_id` is normalized to `None` by the tree
 endpoint, which beats an unbounded non-transactional fan-out.
 
+<a id="spc-006"></a>
+
 ## SPC-006 — Every mutating space tool in chat is confirmation-gated
 
 **Applies to:** the `spaces` MCP builtin group
@@ -97,6 +122,8 @@ disabling the group drops the whole feature, but keeping the route's
 `services/spaces.py` (duplicate-name guards, `without_overview`,
 `with_resolved_overview`, `with_resolved_subspace`) specifically so they cannot
 diverge on which responses carry the pointer.
+
+<a id="spc-007"></a>
 
 ## SPC-007 — YAML matches spaces by name, and an omitted `space` never unfiles
 
@@ -115,6 +142,8 @@ version would relocate the report (SPC-003).
 
 Seed order is spaces → reports → membership → overview. **An omitted `space`
 never unfiles a report** (the `pinned` rule), and seeding deletes nothing.
+
+<a id="spc-008"></a>
 
 ## SPC-008 — Sub-space order is a stored position, replaced as a whole list
 

@@ -7,6 +7,18 @@ Primary code: `reporting/services/query_validator.py`,
 `tests/unit/reporting/services/query_validator_test.py`,
 `tests/data/query-fuzzing.csv`.
 
+<!-- decision-index -->
+| ID | Decision |
+|----|----------|
+| [QV-001](#qv-001) | Errors block, warnings never do |
+| [QV-002](#qv-002) | Procedures are allowlisted, not denylisted |
+| [QV-003](#qv-003) | The guard scans three forms of the query, and comments are checked two-sided |
+| [QV-004](#qv-004) | Every attack vector tried is recorded, including the ones that were already blocked |
+| [QV-005](#qv-005) | The generic MCP query reuses validation's plan and rejects risky scans |
+<!-- /decision-index -->
+
+<a id="qv-001"></a>
+
 ## QV-001 — Errors block, warnings never do
 
 **Applies to:** `validate_query` → `ValidationResult(errors, warnings)`
@@ -18,6 +30,8 @@ guard) produce errors. Layers 3 and 4 (CyVer `SchemaValidator` and
 **Why:** CyVer reasons about a schema snapshot. Blocking on it would reject
 valid queries whenever the graph is mid-sync, and the failure would look like a
 validator bug rather than a stale schema.
+
+<a id="qv-002"></a>
 
 ## QV-002 — Procedures are allowlisted, not denylisted
 
@@ -33,6 +47,8 @@ plugin. The set of procedures a reporting tool needs is small and known.
 that namespace's dangerous-function guard. Granting `apoc.` is therefore a
 larger decision than it looks.
 
+<a id="qv-003"></a>
+
 ## QV-003 — The guard scans three forms of the query, and comments are checked two-sided
 
 **Applies to:** `_scan_for_dangerous_constructs`
@@ -45,6 +61,8 @@ all scanned for `LOAD CSV`, the `USE` clause, admin/catalog commands, and the
 `CALL /* x */ apoc.`; scanning the original catches `//` inside a string literal
 (a URL, say) where the stripper would hide a following `CALL apoc.`. Either
 scan alone has a bypass.
+
+<a id="qv-004"></a>
 
 ## QV-004 — Every attack vector tried is recorded, including the ones that were already blocked
 
@@ -62,6 +80,8 @@ it.
 (logs: `ExternalResourceFailed`, or write side effects) → add the CSV row → add
 the unit test → if it is *not* blocked, fix `query_validator.py` first and then
 prove it with the test.
+
+<a id="qv-005"></a>
 
 ## QV-005 — The generic MCP query reuses validation's plan and rejects risky scans
 

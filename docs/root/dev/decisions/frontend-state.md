@@ -3,6 +3,19 @@
 Decisions behind how the React app holds state. Primary code: `src/index.tsx`,
 `eslint.config.mjs`, `src/hooks/useAsyncResource.ts`.
 
+<!-- decision-index -->
+| ID | Decision |
+|----|----------|
+| [UI-001](#ui-001) | The app renders under `StrictMode` |
+| [UI-002](#ui-002) | `set-state-in-effect` is an error |
+| [UI-003](#ui-003) | State that follows an input is derived from it, not copied into state |
+| [UI-004](#ui-004) | The browser tab is named by `PageTitle`, not a head-management library |
+| [UI-005](#ui-005) | The query console's run is state, and the address bar is an event |
+| [UI-006](#ui-006) | A feature configures itself at the foot of its own panel |
+<!-- /decision-index -->
+
+<a id="ui-001"></a>
+
 ## UI-001 — The app renders under `StrictMode`
 
 **Applies to:** `src/index.tsx`
@@ -24,6 +37,8 @@ rest of the app was hiding.
 component that breaks when its effect runs twice breaks in production too, just
 less often — on a remount, a fast navigation, or a replayed render.
 
+<a id="ui-002"></a>
+
 ## UI-002 — `set-state-in-effect` is an error
 
 **Applies to:** `eslint.config.mjs`
@@ -40,6 +55,8 @@ count only ever went up.
 **Don't:** suppress a finding with a disable comment. Every one of the 133 had
 a derivation, a lazy initialiser, a `key`, or a callback ref behind it — see
 [UI-003](#ui-003-state-that-follows-an-input-is-derived-from-it-not-copied-into-state).
+
+<a id="ui-003"></a>
 
 ## UI-003 — State that follows an input is derived from it, not copied into state
 
@@ -73,6 +90,8 @@ a ref it cleared on entry, which a double-invoked effect defeats by design.
 If the value genuinely cannot be derived — it needs the clock, or a DOM
 measurement — take it where it happens (a state updater, a ref callback) rather
 than in an effect.
+
+<a id="ui-004"></a>
 
 ## UI-004 — The browser tab is named by `PageTitle`, not a head-management library
 
@@ -109,6 +128,8 @@ nested `ReportView` had been overwriting since it was written.
 **Don't:** reintroduce a head library for a title, or render a `PageTitle`
 inside a component that a page may also title.
 
+<a id="ui-005"></a>
+
 ## UI-005 — The query console's run is state, and the address bar is an event
 
 **Applies to:** `src/pages/QueryConsole.tsx`
@@ -142,6 +163,8 @@ so was defeated by StrictMode's second pass ([UI-001](#ui-001-the-app-renders-un
 
 **Don't:** compare the URL against the last one the page navigated to. It is
 only *eventually* equal, and the render in between is the bug.
+
+<a id="ui-006"></a>
 
 ## UI-006 — A feature configures itself at the foot of its own panel
 
