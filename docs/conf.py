@@ -43,6 +43,7 @@ extensions = [
     "sphinx.ext.githubpages",
     "myst_parser",
     "sphinx_sitemap",
+    "sphinx_llms_txt",
 ]
 
 # Add any paths that contain templates here, relative to this directory.
@@ -139,6 +140,20 @@ html_baseurl = "https://mappedsky.com/seizu/"
 # per page, no per-language alternates (the site is English-only).
 sitemap_url_scheme = "{link}"
 sitemap_locales = [None]
+
+# sphinx_llms_txt: write llms.txt (a linked index of every page, per the
+# llmstxt.org convention) and llms-full.txt (every page's text in one file)
+# for LLM tools and agents pointed at these docs.
+llms_txt_title = "Seizu"
+llms_txt_summary = (
+    "Seizu (星図) is an open-source, configuration-driven reporting platform "
+    "for Neo4j graph data, built for Cartography and security observability: "
+    "dashboards and spaces, a Cypher query console, Temporal workflows, a "
+    "built-in chat agent, and an MCP server for LLM agents."
+)
+# The decision logs are rationale for people changing Seizu, who have the
+# repository; left in, they would be half of llms-full.txt.
+llms_txt_exclude = ["dev/decisions/*"]
 
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes.
