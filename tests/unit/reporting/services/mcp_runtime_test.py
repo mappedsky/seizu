@@ -1222,7 +1222,7 @@ def test_plugin_allowed_tools_fallback_still_requires_declared_server(mocker):
 
 
 async def test_plugin_resources_catalogue_skills_not_every_packaged_file(mocker):
-    """AGT-037: a listing says what is here and whether it is relevant."""
+    """AGT-062: a listing says what is here and whether it is relevant."""
     skill = _plugin_skill()
     list_files = mocker.patch("reporting.services.mcp_runtime.report_store.list_plugin_files")
     mocker.patch(

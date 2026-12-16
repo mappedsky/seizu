@@ -457,7 +457,7 @@ process-local.
 
 **Leave it off in production:** it token-counts every component of every call.
 Why this exists rather than Anthropic's own beta, and how comparisons are
-scoped, is [CTX-007](../dev/decisions/chat-context.md).
+scoped, is [CTX-007](../dev/decisions/ctx/ctx-007.md).
 
 ### Disclosing what skills declare
 
