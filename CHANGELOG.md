@@ -731,7 +731,8 @@ changes behavior (`MCP_CONFIRMATION_ELICITATION_MODE=url`). Nothing is removed.
   transport; a five-second interval lets a native Codex client complete
   initialization and list all tools. This is an HTTP connection-lifetime issue,
   not MCP protocol state. Rationale:
-  [AGT-051](docs/root/dev/decisions/chat-agent.md) (keep-alive).
+  [AGT-063](docs/root/dev/decisions/agt/agt-063.md) (keep-alive; numbered AGT-051 when
+  released).
 - **Skill tool dependencies are written in the one spelling that resolves**
   (#321). Agent Plugins made `mcp__seizu__<tool>` the only spelling a dependency
   resolves by ([AGT-042](docs/root/dev/decisions/chat-agent.md)); three writers
@@ -1117,8 +1118,9 @@ settings changed meaning. Read [Breaking changes](#breaking-changes-500) and
   `docs/root/install/agent-plugins.md`. Rationale:
   [STO-006](docs/root/dev/decisions/report-store.md),
   [STO-010](docs/root/dev/decisions/report-store.md),
-  [AGT-036](docs/root/dev/decisions/chat-agent.md),
-  [AGT-037](docs/root/dev/decisions/chat-agent.md),
+  [AGT-061](docs/root/dev/decisions/agt/agt-061.md),
+  [AGT-062](docs/root/dev/decisions/agt/agt-062.md) (numbered AGT-036 and AGT-037 when
+  released),
   [SBX-017](docs/root/dev/decisions/sandbox.md),
   [SBX-018](docs/root/dev/decisions/sandbox.md).
 

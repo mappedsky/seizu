@@ -38,6 +38,14 @@ repos:
         types_or: [python, pyi]
         args: [--scripts-are-modules]
         require_serial: true
+    -   id: decision-logs
+        name: decision logs
+        # Duplicate IDs, anchors, index tables, links to entries and citations
+        # of IDs no log defines. `--fix` repairs what it can.
+        entry: python3 scripts/decision_logs.py
+        language: system
+        pass_filenames: false
+        files: \.(md|MD|py|ts|tsx|ya?ml|toml|sh|rst)$
 -   repo: https://github.com/pre-commit/mirrors-eslint
     rev: v10.4.0
     hooks:

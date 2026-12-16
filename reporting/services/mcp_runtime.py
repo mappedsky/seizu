@@ -1314,7 +1314,7 @@ async def list_plugin_resources_for_user(
     URI, so enumerating them here would put every file of every plugin in front
     of a caller interested in one. It also keeps this a single query with no
     pagination to get wrong, since the listing is bounded by skills rather than
-    by files (AGT-037).
+    by files (AGT-062).
     """
     perms = _permissions(current_user, permissions)
     if Permission.PLUGINS_READ.value not in perms and Permission.SKILLS_RENDER.value not in perms:
