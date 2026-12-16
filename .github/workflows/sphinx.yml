@@ -22,6 +22,11 @@ jobs:
     steps:
       # https://github.com/marketplace/actions/checkout
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # Full history: the sitemap's <lastmod> dates come from git log, and
+          # a shallow clone would date every page to this commit.
+          fetch-depth: 0
+          persist-credentials: false
       # https://github.com/marketplace/actions/setup-python
       - name: Install Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
