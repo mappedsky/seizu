@@ -17,13 +17,13 @@ Its runtimes:
 This file says *what* the system does and *where* it lives. *Why* lives in
 `docs/root/dev/decisions/`, one log per area, with a stable ID per decision
 (`SBX-004`). Most entries exist because the obvious alternative was tried and
-measured, so **read the relevant log before changing that area** and cite IDs
-rather than restating the reasoning.
+measured, so **scan the area's index and read the relevant entries before
+changing that area**, and cite IDs rather than restating the reasoning.
 
 | Log | Read before touching |
 |-----|----------------------|
 | [`chat-context.md`](docs/root/dev/decisions/chat-context.md) (`CTX`) | Context windows, trimming, compaction, prompt caching, token/cost budgeting |
-| [`chat-agent.md`](docs/root/dev/decisions/chat-agent.md) (`AGT`, split by topic under `chat-agent/`) | Chat tools, confirmation, progressive disclosure, orchestration, budgets, headless runs, scheduled chats, turn delivery, skills, external MCP |
+| [`chat-agent.md`](docs/root/dev/decisions/chat-agent.md) (`AGT`) | Chat tools, confirmation, progressive disclosure, orchestration, budgets, headless runs, scheduled chats, turn delivery, skills, external MCP |
 | [`sandbox.md`](docs/root/dev/decisions/sandbox.md) (`SBX`) | `sandbox__delegate`, sandbox lifecycle, tool binding, session memory, providers |
 | [`spaces.md`](docs/root/dev/decisions/spaces.md) (`SPC`) | Space membership, visibility invariants, the overview pointer |
 | [`report-store.md`](docs/root/dev/decisions/report-store.md) (`STO`) | Record shapes, SQL migrations, plugin storage, encryption and the token vault |
@@ -32,12 +32,13 @@ rather than restating the reasoning.
 | [`authentication.md`](docs/root/dev/decisions/authentication.md) (`AUTH`) | Identity resolution, issuer handling, OIDC guards, the dev IDP and gateway |
 | [`frontend-state.md`](docs/root/dev/decisions/frontend-state.md) (`UI`) | React state shape, StrictMode, effects and the `set-state-in-effect` rule |
 
-Each log opens with an index table, and every entry has an anchor named for its
-ID (`chat-agent/runs.md#agt-008`), so read the index and jump rather than
-reading a whole log. When you make a decision worth keeping, add an entry there
-(format in the log index) rather than growing this file or a docstring, then run
-`python3 scripts/decision_logs.py --fix` to add its anchor and index row (the
-`decision-logs` pre-commit hook checks this).
+**Every decision is its own file, at a path its ID determines:**
+`AGT-008` is `docs/root/dev/decisions/agt/agt-008.md`. Open the cited ID's file
+directly; each area page above is an index of its entries to browse from. When
+you make a decision worth keeping, add an entry there (format in the
+[log index](docs/root/dev/decisions/index.md)) rather than growing this file or
+a docstring, then run `python3 scripts/decision_logs.py --fix` to add its index
+row (the `decision-logs` pre-commit hook checks this).
 
 ### Rationale belongs in the logs, and nowhere else
 
@@ -114,7 +115,7 @@ make chat_harness USER_ID=<id> ARMS="baseline KEY=VALUE" [SAMPLES=4] [TURNS=2]
 ```
 
 **Measuring chat agent changes:** use `scripts/chat_harness.py` (multi-sample,
-medians and ranges, summed across turns), never single runs ([CTX-009](docs/root/dev/decisions/chat-context.md#ctx-009)).
+medians and ranges, summed across turns), never single runs ([CTX-009](docs/root/dev/decisions/ctx/ctx-009.md)).
 `scripts/plan_probe.py` measures plan shape and `scripts/budget_probe.py` a
 phase's reserved-vs-actual. When counting stream-derived metrics, de-duplicate
 subagent details on `detail_id` — each is re-emitted with the whole children list.
@@ -158,7 +159,7 @@ computed during render, not copied into state by an effect;
 - **Auth:** `src/api/authClient.ts` (BFF wrappers; `X-Seizu-Csrf` on mutating calls) and `src/components/AuthProvider.tsx` (refresh on mount and before expiry; retries a `503` rather than logging out; dedupes concurrent refreshes).
 - **API hooks** live in `src/hooks/` (`useCypherQuery`, `useReportsApi`, `useQueryHistory`, …).
 - **Reports:** `components/ReportView.tsx` renders a report, resolving panel `cypher` against `report.queries`; panels in `components/reports/`. Keep the `Report` interface in `src/config.context.ts` in sync with the Pydantic `Report` in `reporting/schema/reporting_config.py`.
-- **Query console** (`pages/QueryConsole.tsx`): its Ask mode is one structured model call plus one validator-driven repair, never a chat session ([AGT-058](docs/root/dev/decisions/chat-agent/runs.md#agt-058)).
+- **Query console** (`pages/QueryConsole.tsx`): its Ask mode is one structured model call plus one validator-driven repair, never a chat session ([AGT-058](docs/root/dev/decisions/agt/agt-058.md)).
 - **Chat** (`pages/ChatInterface.tsx`, transport in `src/api/chatTransport.ts`) — see Chat below.
 - **User identity:** `<UserDisplay userId>` / `<UserAvatar name>`. **Never** display raw user ids or `sub` in the UI.
 
@@ -227,7 +228,7 @@ from Seizu's own endpoint. The web service and Temporal worker need the same
 config and secrets.
 
 - **Per-user isolation:** every discovery/call builds a new transport for exactly one `CurrentUser`. Never pool transports or delegated identity headers across users; discovery caches key on the user (AGT-038).
-- **Per-user auth** is `auth_mode: user_oauth`: each user connects a gateway once from Chat Connections and Seizu stores that grant in the vault ([AGT-059](docs/root/dev/decisions/chat-agent/external-mcp.md#agt-059), [AGT-060](docs/root/dev/decisions/chat-agent/external-mcp.md#agt-060)). No failure ever falls back to another credential. Never delegate Seizu's local user id.
+- **Per-user auth** is `auth_mode: user_oauth`: each user connects a gateway once from Chat Connections and Seizu stores that grant in the vault ([AGT-059](docs/root/dev/decisions/agt/agt-059.md), [AGT-060](docs/root/dev/decisions/agt/agt-060.md)). No failure ever falls back to another credential. Never delegate Seizu's local user id.
 - **Confirmation** is per tool: local override list, then MCP annotations, then the proxy's `require_confirmation` (AGT-010).
 - **The vault** encrypts grants under `DELEGATED_TOKEN_ENCRYPTION_KEYS` or KMS. Ciphers come only from the factories in `services/encryption.py` (STO-015, STO-017). A KMS outage is `CipherUnavailable` (503), never `DecryptionError`, and must not clear a cookie or mark a grant for reconnection.
 - **Dev:** every MCP server sits behind Pomerium (`make external_mcp_enable`), signing in through Authentik (AUTH-004).
@@ -240,7 +241,7 @@ implies a reachable Temporal server). `CHAT_LLM_PROVIDER=mock` is keyless and
 deterministic; anything else goes through LiteLLM, so the model surface is
 LiteLLM's. Docs: `docs/root/install/chat.md`.
 
-- **Turns run on Temporal** (`services/chat_turns.py`, `temporal_workflows/chat_turn.py`): admit a turn (idempotent, one running turn per thread), then attach to its append-only event log. Disconnecting does not stop a turn. **Read [AGT-008](docs/root/dev/decisions/chat-agent/runs.md#agt-008) before changing admission, streaming, the log or timing.**
+- **Turns run on Temporal** (`services/chat_turns.py`, `temporal_workflows/chat_turn.py`): admit a turn (idempotent, one running turn per thread), then attach to its append-only event log. Disconnecting does not stop a turn. **Read [AGT-008](docs/root/dev/decisions/agt/agt-008.md) before changing admission, streaming, the log or timing.**
 - **Orchestration** (`services/chat_orchestrator.py`): route → plan (a validated DAG, AGT-020) → dispatch → verify → synthesize. Interactive turns fan independent steps out as Temporal activities (`chat_step_fanout.py`, `chat_step_worker.py`; AGT-018); steps can map over an earlier step's output (AGT-023, AGT-027).
 - **Models** (`services/chat_models.py`): a `ModelSpec` is resolved per call; output ceilings and reasoning effort are derived from the model, never constants (AGT-019, AGT-043). Reasoning effort goes through `model_kwargs`, rendered per provider by `reasoning_kwargs` — never send `thinking` directly. A tool-calling message must be replayed with its reasoning (`reasoning_content`, `thinking_blocks`) intact in `additional_kwargs`.
 - **Budgets** (`services/chat_budget.py`): a run is budgeted in cost; reservations are authorizations sized from observed output, and contention waits rather than ends the run (AGT-021, AGT-022, AGT-024, AGT-025, AGT-030).
@@ -249,7 +250,7 @@ LiteLLM's. Docs: `docs/root/install/chat.md`.
 - **Details pane:** fed by `detail` stream events, including streamed thinking, filed by `phase`/`step_id` (AGT-044).
 - **Message tags** (`services/chat_messages.py`): `MessageTag` excludes messages from model context without deleting them (AGT-003); creation timestamps are stamped by the `ChatState.messages` reducer.
 - **Thread ids** are namespaced server-side by user (`namespaced_thread_id`, AGT-004); history persists in `langgraph-checkpoint-postgres`.
-- **Permissions:** `chat:use`, `chat:tools:call`, `chat:skills:call`, `chat:bypass_permissions`, plus the underlying MCP permission. Chat calls `mcp_runtime` with `chat_safe_only=True` and **fails closed** — a new write/delete tool is hidden from chat until deliberately exposed ([AGT-001](docs/root/dev/decisions/chat-agent/tools.md#agt-001); document any no-confirmation exception there).
+- **Permissions:** `chat:use`, `chat:tools:call`, `chat:skills:call`, `chat:bypass_permissions`, plus the underlying MCP permission. Chat calls `mcp_runtime` with `chat_safe_only=True` and **fails closed** — a new write/delete tool is hidden from chat until deliberately exposed ([AGT-001](docs/root/dev/decisions/agt/agt-001.md); document any no-confirmation exception there).
 
 ### Headless runs and scheduled chats
 
@@ -257,7 +258,7 @@ LiteLLM's. Docs: `docs/root/install/chat.md`.
 for scheduled chats and the `agent_chat` workflow activity. Headless runs
 execute as the stored creator, and confirmation bypass is permission-based
 (`chat:bypass_permissions`, audit-logged) — **don't weaken without explicit
-sign-off** ([AGT-006](docs/root/dev/decisions/chat-agent/runs.md#agt-006)).
+sign-off** ([AGT-006](docs/root/dev/decisions/agt/agt-006.md)).
 
 Scheduled chats (`/app/scheduled-chats`, `chat:schedule`) are per-user,
 versioned, and run on Temporal Schedules reconciled by
@@ -318,7 +319,7 @@ strings (STO-012).
 **Schema changes:** Alembic owns the schema at startup. Add a revision in
 `reporting/migrations/versions/`; **every operation must be
 inspector-guarded** and verified against both a fresh volume and an upgraded
-database ([STO-004](docs/root/dev/decisions/report-store.md#sto-004)). Unit tests may
+database ([STO-004](docs/root/dev/decisions/sto/sto-004.md)). Unit tests may
 inject SQLite engines; runtime accepts PostgreSQL only.
 
 **YAML seed config** (`.config/dev/seizu/reporting-dashboard.yaml`, models in
@@ -349,7 +350,7 @@ Two mechanisms resolve to the same `CurrentUser`:
 2. **Bearer JWT** (CLI, MCP, programmatic): `authnz.validate_bearer_token()` — JWKS, with optional RFC 7662 introspection for opaque tokens.
 
 **Durable identity is `(iss, sub)` exactly as the token carries it.** Never
-normalize or alias `iss` ([AUTH-001](docs/root/dev/decisions/authentication.md#auth-001)).
+normalize or alias `iss` ([AUTH-001](docs/root/dev/decisions/auth/auth-001.md)).
 In dev, everything reaches Authentik as `localhost:9000` via
 `scripts/dev_oidc_loopback.py`; don't reintroduce `OIDC_INTERNAL_AUTHORITY`
 there (AUTH-002).

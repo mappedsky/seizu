@@ -2,98 +2,177 @@
 
 Decisions about what the chat agent may do, what it is shown, and how a turn is
 driven. Cost and context shaping live in [chat context](chat-context.md);
-sandbox delegation in [sandbox](sandbox.md).
+sandbox delegation in [sandbox](sandbox.md). Entries are grouped by topic below;
+each is its own page at `agt/agt-NNN.md`.
 
-The log is split by topic. IDs are global to the area, so an entry keeps its ID
-whichever file holds it; find one in the index below, or with
-`grep -rn '^## AGT-019' docs/root/dev/decisions/`.
+## Turns and runs
 
-| Topic | Covers |
-|-------|--------|
-| [Turns and runs](chat-agent/runs.md) | Admitting, delivering and storing a turn; headless and scheduled runs; query-console generation |
-| [Tools, confirmation and elicitation](chat-agent/tools.md) | What chat may call, what needs confirmation, how a call that needs input parks and resumes |
-| [Orchestration](chat-agent/orchestration.md) | Planning, the plan graph, fan-out, expansion, retries and synthesis |
-| [Models and budgets](chat-agent/models-and-budgets.md) | Model and effort resolution, output ceilings, reservations, cost and call budgets, model profiles |
-| [Tracing](chat-agent/tracing.md) | What spans record and what they may contain |
-| [Skills and plugins](chat-agent/skills.md) | Package and skill identity, enablement, rendering, `allowed-tools` |
-| [External MCP servers](chat-agent/external-mcp.md) | Transport, discovery, confirmation and per-user OAuth for external MCP |
+How a chat turn is admitted, delivered and stored, and how unattended runs
+(headless, scheduled, the query console's generator) differ from it.
 
-<!-- decision-index -->
-| ID | Decision | Topic |
-|----|----------|-------|
-| [AGT-001](chat-agent/tools.md#agt-001) | Chat tools fail closed | [tools](chat-agent/tools.md) |
-| [AGT-002](chat-agent/tools.md#agt-002) | Progressive disclosure is a context economy, not an authorization boundary | [tools](chat-agent/tools.md) |
-| [AGT-003](chat-agent/runs.md#agt-003) | Message tags exclude messages from context without deleting them | [runs](chat-agent/runs.md) |
-| [AGT-004](chat-agent/runs.md#agt-004) | Thread ids are namespaced server-side | [runs](chat-agent/runs.md) |
-| [AGT-005](chat-agent/tools.md#agt-005) | Report configs are validated at save time | [tools](chat-agent/tools.md) |
-| [AGT-006](chat-agent/runs.md#agt-006) | Headless runs execute as the schedule's creator, with permission-based bypass | [runs](chat-agent/runs.md) |
-| [AGT-007](chat-agent/runs.md#agt-007) | Scheduled chats run on Temporal, and their sessions are not chat sessions | [runs](chat-agent/runs.md) |
-| [AGT-008](chat-agent/runs.md#agt-008) | An interactive turn is detached from the connection watching it | [runs](chat-agent/runs.md) |
-| [AGT-009](chat-agent/orchestration.md#agt-009) | Answer-only plan steps require complete evidence | [orchestration](chat-agent/orchestration.md) |
-| [AGT-010](chat-agent/external-mcp.md#agt-010) | External MCP confirmation uses annotations with a local override | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-011](chat-agent/orchestration.md#agt-011) | An unfinished plan is discarded unless the next turn resumes it | [orchestration](chat-agent/orchestration.md) |
-| [AGT-012](chat-agent/orchestration.md#agt-012) | Running out of budget must not delete what the run already found | [orchestration](chat-agent/orchestration.md) |
-| [AGT-013](chat-agent/orchestration.md#agt-013) | A retry carries what the attempt fetched, not only what it wrote | [orchestration](chat-agent/orchestration.md) |
-| [AGT-014](chat-agent/orchestration.md#agt-014) | A step that made calls never reports nothing, and neither does a run | [orchestration](chat-agent/orchestration.md) |
-| [AGT-015](chat-agent/orchestration.md#agt-015) | What a retry is told, and what it is then judged on | [orchestration](chat-agent/orchestration.md) |
-| [AGT-016](chat-agent/orchestration.md#agt-016) | The planner does not supply identifiers the request did not | [orchestration](chat-agent/orchestration.md) |
-| [AGT-017](chat-agent/models-and-budgets.md#agt-017) | Stop useless work; do not ration all work | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-018](chat-agent/orchestration.md#agt-018) | A plan's independent steps are Temporal activities, not coroutines | [orchestration](chat-agent/orchestration.md) |
-| [AGT-019](chat-agent/models-and-budgets.md#agt-019) | What a call may spend is derived from the model, never a constant | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-020](chat-agent/orchestration.md#agt-020) | The plan is a validated DAG, and an invalid one is replanned once | [orchestration](chat-agent/orchestration.md) |
-| [AGT-021](chat-agent/models-and-budgets.md#agt-021) | A reservation is an authorization, and contention is not exhaustion | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-022](chat-agent/models-and-budgets.md#agt-022) | A run is budgeted in cost; tokens are the backstop | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-023](chat-agent/orchestration.md#agt-023) | A step maps over what an earlier step discovered | [orchestration](chat-agent/orchestration.md) |
-| [AGT-024](chat-agent/models-and-budgets.md#agt-024) | The call ceiling is derived from the plan, not configured | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-025](chat-agent/models-and-budgets.md#agt-025) | Only the dimension that bounds the run is fair-shared | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-026](chat-agent/tracing.md#agt-026) | Tracing is diagnosis, opt-in, and content-free by default | [tracing](chat-agent/tracing.md) |
-| [AGT-027](chat-agent/orchestration.md#agt-027) | Fan out over divergent work, and seed what a batch will all want | [orchestration](chat-agent/orchestration.md) |
-| [AGT-028](chat-agent/tracing.md#agt-028) | Trace the sub-agent, and recognise a rejection it has already had | [tracing](chat-agent/tracing.md) |
-| [AGT-029](chat-agent/tracing.md#agt-029) | A tool call is traced by its outcome, and a named rate limit is waited out | [tracing](chat-agent/tracing.md) |
-| [AGT-030](chat-agent/models-and-budgets.md#agt-030) | The call ceiling only ever fires; it never throttles | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-031](chat-agent/tools.md#agt-031) | A sub-agent's tool signature is the tool's schema, composite types included | [tools](chat-agent/tools.md) |
-| [AGT-032](chat-agent/orchestration.md#agt-032) | Every attempt records its trace, not only the ones cut short | [orchestration](chat-agent/orchestration.md) |
-| [AGT-033](chat-agent/models-and-budgets.md#agt-033) | What a stage spends thinking is recorded, and graded for the two that answer once | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-034](chat-agent/orchestration.md#agt-034) | What the planner is told about capabilities, and what it is not | [orchestration](chat-agent/orchestration.md) |
-| [AGT-035](chat-agent/orchestration.md#agt-035) | The planner believed two false things about its own system | [orchestration](chat-agent/orchestration.md) |
-| [AGT-036](chat-agent/external-mcp.md#agt-036) | Package metadata comes from an external MCP, because nothing else can supply it | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-037](chat-agent/orchestration.md#agt-037) | The answer is written once, from output that keeps its conclusion | [orchestration](chat-agent/orchestration.md) |
-| [AGT-038](chat-agent/external-mcp.md#agt-038) | External discovery is memoized per turn, cached across turns only on request | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-039](chat-agent/skills.md#agt-039) | A rendered skill is two messages: static instructions, then its inputs | [skills](chat-agent/skills.md) |
-| [AGT-040](chat-agent/skills.md#agt-040) | A package and a skill each have one identity | [skills](chat-agent/skills.md) |
-| [AGT-041](chat-agent/skills.md#agt-041) | Whether a skill is on is an operator's choice, not package content | [skills](chat-agent/skills.md) |
-| [AGT-042](chat-agent/skills.md#agt-042) | Seizu's own tools are named like any other MCP server's | [skills](chat-agent/skills.md) |
-| [AGT-043](chat-agent/models-and-budgets.md#agt-043) | Every stage resolves its model and effort the same way | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-044](chat-agent/runs.md#agt-044) | Thinking is streamed as a detail, and filed by the phase that produced it | [runs](chat-agent/runs.md) |
-| [AGT-045](chat-agent/models-and-budgets.md#agt-045) | Model families lock on first use; reasoning remains selectable | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-046](chat-agent/models-and-budgets.md#agt-046) | Seeded model profiles match by name and select the default first | [models-and-budgets](chat-agent/models-and-budgets.md) |
-| [AGT-047](chat-agent/tracing.md#agt-047) | Trace content separates prompts from results and identifies skills | [tracing](chat-agent/tracing.md) |
-| [AGT-048](chat-agent/external-mcp.md#agt-048) | Gateways own upstream user grants; service tokens renew automatically — superseded by AGT-059 | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-049](chat-agent/external-mcp.md#agt-049) | External Streamable HTTP negotiates modern-first | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-050](chat-agent/tools.md#agt-050) | MCP forms decide existing action confirmations | [tools](chat-agent/tools.md) |
-| [AGT-051](chat-agent/tools.md#agt-051) | Confirmation elicitation mode is an operator's choice, defaulting to URL | [tools](chat-agent/tools.md) |
-| [AGT-052](chat-agent/tools.md#agt-052) | Modern URL elicitation has a Codex compatibility gap | [tools](chat-agent/tools.md) |
-| [AGT-053](chat-agent/skills.md#agt-053) | One converter writes `allowed-tools`, and the parser reports the other spellings | [skills](chat-agent/skills.md) |
-| [AGT-054](chat-agent/tools.md#agt-054) | Denial recovery has action and session bounds | [tools](chat-agent/tools.md) |
-| [AGT-055](chat-agent/tools.md#agt-055) | External input parks a call and resumes through an owner action | [tools](chat-agent/tools.md) |
-| [AGT-056](chat-agent/tools.md#agt-056) | Human-input resumes share dispatch, not approval semantics | [tools](chat-agent/tools.md) |
-| [AGT-057](chat-agent/tools.md#agt-057) | An elicitation resume offers the finish tool, and never answers with nothing | [tools](chat-agent/tools.md) |
-| [AGT-058](chat-agent/runs.md#agt-058) | Console query generation is one model call, not a headless chat turn | [runs](chat-agent/runs.md) |
-| [AGT-059](chat-agent/external-mcp.md#agt-059) | Users delegate to Seizu through the gateway's OAuth; Seizu holds that grant | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-060](chat-agent/external-mcp.md#agt-060) | The connect callback trusts only its own browser and issuer, and one process refreshes a grant at a time | [external-mcp](chat-agent/external-mcp.md) |
-| [AGT-061](chat-agent/skills.md#agt-061) | Agent Skill `allowed-tools` is a dependency declaration in Seizu | [skills](chat-agent/skills.md) |
-| [AGT-062](chat-agent/skills.md#agt-062) | A resource listing is a catalogue of skills, not of files | [skills](chat-agent/skills.md) |
-| [AGT-063](chat-agent/external-mcp.md#agt-063) | Keep HTTP connections alive between MCP requests | [external-mcp](chat-agent/external-mcp.md) |
+Primary code: `reporting/services/chat_turns.py`,
+`reporting/temporal_workflows/chat_turn.py`, `reporting/routes/chat.py`,
+`reporting/services/headless_chat.py`, `reporting/services/agent_run.py`,
+`reporting/services/chat_messages.py`, `src/api/chatTransport.ts`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-003](agt/agt-003.md) | Message tags exclude messages from context without deleting them |
+| [AGT-004](agt/agt-004.md) | Thread ids are namespaced server-side |
+| [AGT-006](agt/agt-006.md) | Headless runs execute as the schedule's creator, with permission-based bypass |
+| [AGT-007](agt/agt-007.md) | Scheduled chats run on Temporal, and their sessions are not chat sessions |
+| [AGT-008](agt/agt-008.md) | An interactive turn is detached from the connection watching it |
+| [AGT-044](agt/agt-044.md) | Thinking is streamed as a detail, and filed by the phase that produced it |
+| [AGT-058](agt/agt-058.md) | Console query generation is one model call, not a headless chat turn |
+<!-- /decision-index -->
+
+## Tools, confirmation and elicitation
+
+What the chat agent may call, which calls need a person's confirmation, and how
+a call that needs input parks and resumes.
+
+Primary code: `reporting/services/mcp_runtime.py`,
+`reporting/services/mcp_builtins/`, `reporting/services/mcp_server.py`,
+`reporting/services/chat_graph.py`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-001](agt/agt-001.md) | Chat tools fail closed |
+| [AGT-002](agt/agt-002.md) | Progressive disclosure is a context economy, not an authorization boundary |
+| [AGT-005](agt/agt-005.md) | Report configs are validated at save time |
+| [AGT-031](agt/agt-031.md) | A sub-agent's tool signature is the tool's schema, composite types included |
+| [AGT-050](agt/agt-050.md) | MCP forms decide existing action confirmations |
+| [AGT-051](agt/agt-051.md) | Confirmation elicitation mode is an operator's choice, defaulting to URL |
+| [AGT-052](agt/agt-052.md) | Modern URL elicitation has a Codex compatibility gap |
+| [AGT-054](agt/agt-054.md) | Denial recovery has action and session bounds |
+| [AGT-055](agt/agt-055.md) | External input parks a call and resumes through an owner action |
+| [AGT-056](agt/agt-056.md) | Human-input resumes share dispatch, not approval semantics |
+| [AGT-057](agt/agt-057.md) | An elicitation resume offers the finish tool, and never answers with nothing |
+<!-- /decision-index -->
+
+## Orchestration
+
+How a turn is planned, dispatched, retried and answered: the plan graph,
+fan-out, step results and synthesis.
+
+Primary code: `reporting/services/chat_orchestrator.py`,
+`reporting/temporal_workflows/chat_step_fanout.py`,
+`reporting/services/chat_step_worker.py`. Measure plan shape with
+`scripts/plan_probe.py`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-009](agt/agt-009.md) | Answer-only plan steps require complete evidence |
+| [AGT-011](agt/agt-011.md) | An unfinished plan is discarded unless the next turn resumes it |
+| [AGT-012](agt/agt-012.md) | Running out of budget must not delete what the run already found |
+| [AGT-013](agt/agt-013.md) | A retry carries what the attempt fetched, not only what it wrote |
+| [AGT-014](agt/agt-014.md) | A step that made calls never reports nothing, and neither does a run |
+| [AGT-015](agt/agt-015.md) | What a retry is told, and what it is then judged on |
+| [AGT-016](agt/agt-016.md) | The planner does not supply identifiers the request did not |
+| [AGT-018](agt/agt-018.md) | A plan's independent steps are Temporal activities, not coroutines |
+| [AGT-020](agt/agt-020.md) | The plan is a validated DAG, and an invalid one is replanned once |
+| [AGT-023](agt/agt-023.md) | A step maps over what an earlier step discovered |
+| [AGT-027](agt/agt-027.md) | Fan out over divergent work, and seed what a batch will all want |
+| [AGT-032](agt/agt-032.md) | Every attempt records its trace, not only the ones cut short |
+| [AGT-034](agt/agt-034.md) | What the planner is told about capabilities, and what it is not |
+| [AGT-035](agt/agt-035.md) | The planner believed two false things about its own system |
+| [AGT-037](agt/agt-037.md) | The answer is written once, from output that keeps its conclusion |
+<!-- /decision-index -->
+
+## Models and budgets
+
+Which model and reasoning effort a call gets, what it may spend, and how a run's
+budget is reserved, shared and enforced.
+
+Primary code: `reporting/services/chat_models.py`,
+`reporting/services/chat_budget.py`, `reporting/services/model_profiles.py`,
+`reporting/services/chat_orchestrator.py`. Measure with `scripts/plan_probe.py`
+(plan shape, one call) and `scripts/budget_probe.py` (reserved vs actual).
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-017](agt/agt-017.md) | Stop useless work; do not ration all work |
+| [AGT-019](agt/agt-019.md) | What a call may spend is derived from the model, never a constant |
+| [AGT-021](agt/agt-021.md) | A reservation is an authorization, and contention is not exhaustion |
+| [AGT-022](agt/agt-022.md) | A run is budgeted in cost; tokens are the backstop |
+| [AGT-024](agt/agt-024.md) | The call ceiling is derived from the plan, not configured |
+| [AGT-025](agt/agt-025.md) | Only the dimension that bounds the run is fair-shared |
+| [AGT-030](agt/agt-030.md) | The call ceiling only ever fires; it never throttles |
+| [AGT-033](agt/agt-033.md) | What a stage spends thinking is recorded, and graded for the two that answer once |
+| [AGT-043](agt/agt-043.md) | Every stage resolves its model and effort the same way |
+| [AGT-045](agt/agt-045.md) | Model families lock on first use; reasoning remains selectable |
+| [AGT-046](agt/agt-046.md) | Seeded model profiles match by name and select the default first |
+<!-- /decision-index -->
+
+## Tracing
+
+What a turn records as OTLP spans, and what those spans may contain.
+
+Primary code: `reporting/services/telemetry.py`,
+`reporting/services/mcp_runtime.py`, `reporting/services/mcp_builtins/sandbox.py`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-026](agt/agt-026.md) | Tracing is diagnosis, opt-in, and content-free by default |
+| [AGT-028](agt/agt-028.md) | Trace the sub-agent, and recognise a rejection it has already had |
+| [AGT-029](agt/agt-029.md) | A tool call is traced by its outcome, and a named rate limit is waited out |
+| [AGT-047](agt/agt-047.md) | Trace content separates prompts from results and identifies skills |
+<!-- /decision-index -->
+
+## Skills and plugins
+
+How Agent Plugins packages and their skills are identified, enabled, rendered
+and bound to tools. Storage decisions are in the
+[report store log](report-store.md) (STO-006 – STO-010).
+
+Primary code: `reporting/services/plugin_packages.py`,
+`reporting/services/mcp_builtins/plugins.py`,
+`reporting/services/mcp_runtime.py`. Operator docs:
+`docs/root/install/agent-plugins.md`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-039](agt/agt-039.md) | A rendered skill is two messages: static instructions, then its inputs |
+| [AGT-040](agt/agt-040.md) | A package and a skill each have one identity |
+| [AGT-041](agt/agt-041.md) | Whether a skill is on is an operator's choice, not package content |
+| [AGT-042](agt/agt-042.md) | Seizu's own tools are named like any other MCP server's |
+| [AGT-053](agt/agt-053.md) | One converter writes `allowed-tools`, and the parser reports the other spellings |
+| [AGT-061](agt/agt-061.md) | Agent Skill `allowed-tools` is a dependency declaration in Seizu |
+| [AGT-062](agt/agt-062.md) | A resource listing is a catalogue of skills, not of files |
+<!-- /decision-index -->
+
+## External MCP servers
+
+How the agent reaches MCP servers Seizu does not host: transport, discovery,
+confirmation and per-user authorization.
+
+Primary code: `reporting/services/external_mcp.py`,
+`reporting/services/external_mcp_oauth.py`,
+`reporting/routes/chat_connections.py`. Operator docs:
+`docs/root/install/external-mcp.md`.
+
+<!-- decision-index:agt -->
+| ID | Decision |
+|----|----------|
+| [AGT-010](agt/agt-010.md) | External MCP confirmation uses annotations with a local override |
+| [AGT-036](agt/agt-036.md) | Package metadata comes from an external MCP, because nothing else can supply it |
+| [AGT-038](agt/agt-038.md) | External discovery is memoized per turn, cached across turns only on request |
+| [AGT-048](agt/agt-048.md) | Gateways own upstream user grants; service tokens renew automatically — superseded by AGT-059 |
+| [AGT-049](agt/agt-049.md) | External Streamable HTTP negotiates modern-first |
+| [AGT-059](agt/agt-059.md) | Users delegate to Seizu through the gateway's OAuth; Seizu holds that grant |
+| [AGT-060](agt/agt-060.md) | The connect callback trusts only its own browser and issuer, and one process refreshes a grant at a time |
+| [AGT-063](agt/agt-063.md) | Keep HTTP connections alive between MCP requests |
 <!-- /decision-index -->
 
 ```{toctree}
 :hidden:
+:glob:
 
-chat-agent/runs
-chat-agent/tools
-chat-agent/orchestration
-chat-agent/models-and-budgets
-chat-agent/tracing
-chat-agent/skills
-chat-agent/external-mcp
+agt/*
 ```
