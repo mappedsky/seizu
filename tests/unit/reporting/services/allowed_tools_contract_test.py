@@ -174,7 +174,7 @@ def test_legacy_route_edit_declares_tools_so_they_resolve() -> None:
 
 
 def test_a_declared_tool_the_caller_cannot_reach_is_reported_missing() -> None:
-    """The resolution is real: it gates on the caller's inventory (AGT-036)."""
+    """The resolution is real: it gates on the caller's inventory (AGT-061)."""
     parsed = legacy_skillset_package(_skillset(), [_skill(["graph__query", "skillsets__create_skill"])])
 
     resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(  # noqa: SLF001
