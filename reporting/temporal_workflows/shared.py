@@ -396,6 +396,9 @@ class SessionReapResult:
 @dataclass
 class RemediationReconcileInput:
     remediation_id: str
+    # The head commit of the PR's base branch as the pass's base poll read it;
+    # "" when the pass did not poll.
+    base_sha: str = ""
 
 
 @dataclass

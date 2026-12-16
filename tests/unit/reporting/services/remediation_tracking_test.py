@@ -594,3 +594,15 @@ async def test_record_rebase_counts_only_conflict_fixes_and_survives_re_recordin
     again = await _record_from_github(9, ["CVE-2"], event="adopted")
     assert (again.rebased_onto_sha, again.conflict_fix_attempts) == ("base2", 1)
     assert await report_store.record_remediation_rebase("missing", "base3", conflict=True) is None
+
+
+async def test_the_settled_base_and_the_end_of_the_runs_watch_survive_re_recording(github):
+    first = await _record_from_github(9, ["CVE-2"])
+    assert (first.base_sha_seen, first.run_watch_ended_at) == ("", None)
+
+    await report_store.update_remediation_pull_request(
+        first.remediation_id, {"base_sha_seen": "base1", "run_watch_ended_at": _NOW}
+    )
+
+    again = await _record_from_github(9, ["CVE-2"], event="adopted")
+    assert (again.base_sha_seen, again.run_watch_ended_at) == ("base1", _NOW)

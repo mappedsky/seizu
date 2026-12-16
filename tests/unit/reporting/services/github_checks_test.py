@@ -463,6 +463,34 @@ async def test_branch_head_sha_reads_the_ref() -> None:
         assert await branch_head_sha("org/app", "main") == "b" * 40
 
 
+async def test_branch_head_sha_rereads_an_unchanged_ref_conditionally() -> None:
+    from reporting.services import github_checks
+
+    github_checks._BRANCH_HEADS.clear()
+    seen: list[str | None] = []
+    answers = iter(
+        [
+            httpx.Response(200, json={"object": {"sha": "b" * 40}}, headers={"ETag": '"v1"'}),
+            httpx.Response(304),
+            httpx.Response(200, json={"object": {"sha": "c" * 40}}, headers={"ETag": '"v2"'}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("If-None-Match"))
+        return next(answers)
+
+    with _fork_client(handler):
+        assert await branch_head_sha("org/app", "main") == "b" * 40
+        # Unchanged: GitHub answers 304 and the cached commit is returned.
+        assert await branch_head_sha("org/app", "main") == "b" * 40
+        # Moved: a fresh 200 replaces the cached commit.
+        assert await branch_head_sha("org/app", "main") == "c" * 40
+
+    assert seen == [None, '"v1"', '"v1"']
+    github_checks._BRANCH_HEADS.clear()
+
+
 def _graphql_handler(
     answer: dict[str, Any], seen: list[dict[str, Any]], status: int = 200
 ) -> Callable[[httpx.Request], httpx.Response]:

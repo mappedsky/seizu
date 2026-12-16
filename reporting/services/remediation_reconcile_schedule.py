@@ -4,7 +4,8 @@ A fixture of the deployment like the session reap schedule: one Schedule with
 a fixed id, derived from settings, reconciled by every worker replica at
 startup because doing so is idempotent. It exists while
 ``REMEDIATION_GITHUB_TOKEN`` is set and ``REMEDIATION_RECONCILE_INTERVAL_SECONDS``
-is positive.
+is positive, and fires every ``REMEDIATION_BASE_POLL_INTERVAL_SECONDS`` while
+base polling is on, else every ``REMEDIATION_RECONCILE_INTERVAL_SECONDS``.
 """
 
 import logging
@@ -25,6 +26,7 @@ from temporalio.client import (
 from temporalio.common import RetryPolicy
 
 from reporting import settings
+from reporting.services import remediation_tracking
 from reporting.temporal_workflows.remediation_reconcile import SCHEDULE_ID, WORKFLOW_ID, WORKFLOW_TYPE
 
 logger = logging.getLogger(__name__)
@@ -44,7 +46,7 @@ def build_schedule() -> Schedule:
             retry_policy=RetryPolicy(maximum_attempts=1),
         ),
         spec=ScheduleSpec(
-            intervals=[ScheduleIntervalSpec(every=timedelta(seconds=settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS))],
+            intervals=[ScheduleIntervalSpec(every=timedelta(seconds=remediation_tracking.pass_interval_seconds()))],
         ),
         policy=SchedulePolicy(
             # A pass that outruns its interval (a long CI fix) is not stacked
@@ -83,7 +85,7 @@ async def reconcile(client: Client | None = None) -> None:
         await temporal.create_schedule(SCHEDULE_ID, schedule)
         logger.info(
             "Remediation reconcile schedule created",
-            extra={"interval_seconds": settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS},
+            extra={"interval_seconds": remediation_tracking.pass_interval_seconds()},
         )
     except ScheduleAlreadyRunningError:
         try:

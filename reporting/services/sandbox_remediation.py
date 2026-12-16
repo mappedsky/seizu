@@ -86,7 +86,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -221,6 +221,19 @@ gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
 git clone --depth 50 --branch "$SEIZU_BRANCH" "https://$SEIZU_GITHUB_HOST/$SEIZU_HEAD_REPO.git" {REPO_PATH}
 cd {REPO_PATH}
 """
+
+
+def in_subshell(script: str) -> str:
+    """``script`` run in a subshell, so an ``exit`` in it leaves only the subshell.
+
+    A sandbox runs each command in a bash login shell, where the ``exit``
+    builtin also runs ``~/.bash_logout`` and the status of its last command
+    replaces the script's: an image whose logout calls ``clear_console``, which
+    fails without a terminal, turns ``exit 0`` into 1. A subshell's ``exit``
+    never reaches the login shell, which then ends with the subshell's status.
+    """
+    return f"(\n{script}\n)"
+
 
 # Conflict-mode setup: rebuild the PR's change on the latest base branch. The
 # PR branch is fetched from the repo it lives on (SEIZU_HEAD_REPO) and must
@@ -406,8 +419,18 @@ else
 fi
 PR_URL="$(gh pr create --repo "$SEIZU_REPO" --base "$SEIZU_BASE_BRANCH" --head "$PR_HEAD" \\
     --title "$PR_TITLE" --body-file {PR_BODY_PATH} 2>/dev/null \\
-  || gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO" --json url --jq .url)"
+  || gh pr view "$PR_HEAD" --repo "$SEIZU_REPO" --json url --jq .url)"
 echo "SEIZU_PR_URL=$PR_URL"
+"""
+
+# The existing PR's URL, by its head: `OWNER:BRANCH` when the branch lives on a
+# fork, since a bare branch name finds only PRs whose head is on the target.
+_PR_LOOKUP = """\
+PR_HEAD="$SEIZU_BRANCH"
+if [ "$SEIZU_HEAD_REPO" != "$SEIZU_REPO" ]; then
+  PR_HEAD="${SEIZU_HEAD_REPO%%/*}:$SEIZU_BRANCH"
+fi
+PR_URL="$(gh pr view "$PR_HEAD" --repo "$SEIZU_REPO" --json url --jq .url)"
 """
 
 # Fix-mode push (fresh, trusted sandbox — same isolation rationale as
@@ -428,8 +451,7 @@ cd {REPO_PATH}
 base64 -d {CHANGES_B64_PATH} | git apply --index --whitespace=nowarn
 git commit -q -m "$SEIZU_COMMIT_TITLE"
 git push origin "HEAD:$SEIZU_BRANCH"
-PR_URL="$(gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO" --json url --jq .url)"
-echo "SEIZU_PR_URL=$PR_URL"
+{_PR_LOOKUP}echo "SEIZU_PR_URL=$PR_URL"
 """
 
 # Conflict-mode push (fresh, trusted sandbox — same isolation as _PUSH_SCRIPT):
@@ -461,8 +483,7 @@ if ! git push --force-with-lease="$LEASE" head "HEAD:refs/heads/$SEIZU_BRANCH"; 
   git fetch -q --unshallow origin "$SEIZU_BASE_BRANCH"
   git push --force-with-lease="$LEASE" head "HEAD:refs/heads/$SEIZU_BRANCH"
 fi
-PR_URL="$(gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO" --json url --jq .url)"
-echo "SEIZU_PR_URL=$PR_URL"
+{_PR_LOOKUP}echo "SEIZU_PR_URL=$PR_URL"
 """
 
 _SECURITY_PREAMBLE = """\
@@ -569,6 +590,16 @@ class RemediationRunResult:
     # the GitHub API (the agent has no credentials to post it itself).
     pushed: bool = False
     comment_body: str = ""
+    # Whether the coding agent's phase started; a run that failed or found
+    # nothing to do before it did not spend an agent session.
+    agent_ran: bool = False
+    # Conflict mode only: the base-branch commit the setup rebuilt the change on.
+    base_sha: str = ""
+
+
+#: Called just before the agent phase with the base commit the setup reported
+#: ("" outside conflict mode). An exception stops the run before the agent.
+AgentStartHook = Callable[[str], Awaitable[None]]
 
 
 def config_error() -> str | None:
@@ -641,6 +672,7 @@ async def run_ci_fix(
     prompt: str,
     commit_title: str,
     on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
 ) -> RemediationRunResult:
     """Run the two-sandbox flow against an EXISTING remediation PR whose CI is
     failing: the agent checks out the PR branch, and either commits fixes
@@ -659,6 +691,7 @@ async def run_ci_fix(
         pr_title=commit_title,
         pr_body_fallback="",
         on_progress=on_progress,
+        on_agent_start=on_agent_start,
     )
 
 
@@ -672,6 +705,7 @@ async def run_conflict_fix(
     prompt: str,
     commit_title: str,
     on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
 ) -> RemediationRunResult:
     """Rebuild an EXISTING remediation PR's change on the latest base branch.
 
@@ -692,6 +726,7 @@ async def run_conflict_fix(
         pr_title=commit_title,
         pr_body_fallback="",
         on_progress=on_progress,
+        on_agent_start=on_agent_start,
     )
 
 
@@ -707,6 +742,43 @@ async def _run(
     pr_title: str,
     pr_body_fallback: str,
     on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
+) -> RemediationRunResult:
+    """:func:`_run_sandboxes`, with whether the agent ran and the rebuilt-on base stamped on its result."""
+    started: dict[str, str] = {}
+    result = await _run_sandboxes(
+        mode=mode,
+        repo=repo,
+        base_branch=base_branch,
+        branch_name=branch_name,
+        head_repo=head_repo,
+        expected_head_sha=expected_head_sha,
+        prompt=prompt,
+        pr_title=pr_title,
+        pr_body_fallback=pr_body_fallback,
+        on_progress=on_progress,
+        on_agent_start=on_agent_start,
+        started=started,
+    )
+    result.agent_ran = "agent" in started
+    result.base_sha = started.get("base_sha", "")
+    return result
+
+
+async def _run_sandboxes(
+    *,
+    mode: str,
+    repo: str,
+    base_branch: str,
+    branch_name: str,
+    head_repo: str | None = None,
+    expected_head_sha: str = "",
+    prompt: str,
+    pr_title: str,
+    pr_body_fallback: str,
+    on_progress: Callable[[], None] | None,
+    on_agent_start: AgentStartHook | None,
+    started: dict[str, str],
 ) -> RemediationRunResult:
     fix_mode = mode == "fix"
     conflict_mode = mode == "conflict"
@@ -853,7 +925,9 @@ async def _run(
         transcript.append(f"\n--- phase: {name} ---\n")
         bound = timeout_seconds if timeout_seconds is not None else _remaining(name)
         try:
-            return await backend.run_bash_streaming(script, timeout_seconds=bound, on_output=_on_output, envs=envs)
+            return await backend.run_bash_streaming(
+                in_subshell(script), timeout_seconds=bound, on_output=_on_output, envs=envs
+            )
         except TimeoutError as exc:
             # Carry the bound that actually elapsed; the outer handler cannot
             # know it, and the run-wide deadline is usually much larger.
@@ -888,6 +962,14 @@ async def _run(
         """
         return RemediationRunResult(status="failed", error=f"{last_phase[0]} phase: {message}", output_tail=_tail())
 
+    async def _agent_phase(backend: SandboxBackend, agent_env: dict[str, str]) -> None:
+        """Run the coding agent, after ``on_agent_start`` has accepted the session."""
+        if on_agent_start is not None:
+            _step("agent_start")
+            await on_agent_start(started.get("base_sha", ""))
+        started["agent"] = "1"
+        await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
+
     async def _agent_sandbox(agent_env: dict[str, str], extra_files: dict[str, str] | None = None) -> str | None:
         async with _sandbox(
             "agent_sandbox",
@@ -917,9 +999,9 @@ async def _run(
                 base_sha = _BASE_SHA_MARKER_RE.findall(setup_output)
                 if not base_sha:
                     raise RuntimeError("the setup phase reported no base commit")
-                handoff["base_sha"] = base_sha[-1]
+                handoff["base_sha"] = started["base_sha"] = base_sha[-1]
                 if "SEIZU_NO_CONFLICTS" not in setup_output:
-                    await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
+                    await _agent_phase(backend, agent_env)
                 await _phase(backend, "extract", _CONFLICT_EXTRACT_SCRIPT, {**git_id_env, **target_env})
                 _step("handoff")
                 handoff["patch"] = await backend.read_file(CHANGES_B64_PATH)
@@ -935,7 +1017,7 @@ async def _run(
                     handoff["existing_pr"] = existing
                     return guard_output
             # The agent runs with no GitHub token anywhere in this sandbox.
-            await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
+            await _agent_phase(backend, agent_env)
             # Extract the change as a patch — still no token. The reads that
             # follow each phase are the handoff to the push sandbox.
             if fix_mode:

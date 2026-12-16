@@ -3872,6 +3872,11 @@ export interface components {
              */
             rebased_onto_sha: string;
             /**
+             * Base Sha Seen
+             * @default
+             */
+            base_sha_seen: string;
+            /**
              * Creator User Id
              * @default
              */
@@ -3911,6 +3916,8 @@ export interface components {
             closed_at?: string | null;
             /** Reconciled At */
             reconciled_at?: string | null;
+            /** Run Watch Ended At */
+            run_watch_ended_at?: string | null;
         };
         /** RemediationPullRequestDetail */
         RemediationPullRequestDetail: {

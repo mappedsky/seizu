@@ -49,13 +49,15 @@ async def _run(
     outcomes: dict[str, Any], *, fix_raises: bool = False, conflict_error: str | None = None
 ) -> tuple[dict[str, Any], list[Any]]:
     fixes: list[Any] = []
+    visits: list[RemediationReconcileInput] = []
 
-    @activity.defn(name="list_open_remediation_pull_requests")
-    async def _list() -> list[str]:
-        return list(outcomes)
+    @activity.defn(name="plan_remediation_reconcile_pass")
+    async def _plan() -> list[RemediationReconcileInput]:
+        return [RemediationReconcileInput(remediation_id=key, base_sha=f"base-{key}") for key in outcomes]
 
     @activity.defn(name="reconcile_remediation_pull_request")
     async def _reconcile(inp: RemediationReconcileInput) -> RemediationReconcileOutcome:
+        visits.append(inp)
         outcome = outcomes[inp.remediation_id]
         if isinstance(outcome, Exception):
             raise outcome
@@ -80,9 +82,13 @@ async def _run(
             env.client,
             task_queue="reconcile-q",
             workflows=[RemediationReconcileWorkflow],
-            activities=[_list, _reconcile, _fix, _conflict],
+            activities=[_plan, _reconcile, _fix, _conflict],
         ):
             result = await env.client.execute_workflow(WORKFLOW_TYPE, 60, id="reconcile-test", task_queue="reconcile-q")
+    # Every planned visit reaches the reconcile activity with its polled base
+    # (a failed visit is retried, so one may arrive more than once).
+    distinct = list(dict.fromkeys((visit.remediation_id, visit.base_sha) for visit in visits))
+    assert distinct == [(key, f"base-{key}") for key in outcomes]
     return result, fixes
 
 

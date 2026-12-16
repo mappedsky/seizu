@@ -210,7 +210,9 @@ async def _run() -> int:
 
     async def run(backend: SandboxBackend, name: str, script: str, envs: dict[str, str]) -> str:
         print(f"\n===== {name} =====")
-        return await backend.run_bash_streaming(script, timeout_seconds=300, on_output=on_output, envs=envs)
+        return await backend.run_bash_streaming(
+            sr.in_subshell(script), timeout_seconds=300, on_output=on_output, envs=envs
+        )
 
     print(
         f"Smoke test: repo={repo} host={host} branch={branch} "
@@ -301,7 +303,7 @@ async def _run_proxy() -> int:
     ) -> str:
         print(f"\n===== {name} =====")
         return await backend.run_bash_streaming(
-            script, timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
+            sr.in_subshell(script), timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
         )
 
     # Say which template is under test: nothing inspects it, so this line is

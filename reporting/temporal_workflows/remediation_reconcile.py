@@ -1,11 +1,12 @@
 """The Temporal workflow behind remediation reconciliation.
 
-A Schedule with a fixed id (like session reaping) revisits every open
-remediation PR Seizu tracks, after the run that opened it has ended: it records
-merges, closes and CI state, closes PRs whose vulnerability is gone, rebases
-PRs whose base branch has moved when that is needed to merge, resolves merge
-conflicts, and resumes the CI-fix loop, each within the PR's recorded budget
-(WF-006, WF-012).
+A Schedule with a fixed id (like session reaping) revisits the open
+remediation PRs Seizu tracks, after the run that opened each has ended: it
+records merges, closes and CI state, closes PRs whose vulnerability is gone,
+rebases PRs whose base branch has moved when that is needed to merge, resolves
+merge conflicts, and resumes the CI-fix loop, each within the PR's recorded
+budget (WF-006, WF-012). With base polling on, a pass visits only the PRs whose
+base branch moved or whose full visit is due (WF-014).
 
 Workflow code is deterministic; every GitHub, graph and store call is an
 activity. PRs are visited one at a time, and fixes run one at a time, which
@@ -20,13 +21,12 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from reporting.temporal_workflows.activities import (
-        list_open_remediation_pull_requests,
+        plan_remediation_reconcile_pass,
         reconcile_remediation_pull_request,
         run_dependency_ci_fix,
         run_dependency_conflict_fix,
     )
     from reporting.temporal_workflows.shared import (
-        RemediationReconcileInput,
         RemediationReconcileOutcome,
         RemediationReconcileResult,
     )
@@ -39,21 +39,23 @@ WORKFLOW_TYPE = "seizu_remediation_reconcile"
 
 @workflow.defn(name=WORKFLOW_TYPE)
 class RemediationReconcileWorkflow:
-    """One pass over every open tracked remediation PR."""
+    """One pass over the open tracked remediation PRs it plans to visit."""
 
     @workflow.run
     async def run(self, fix_timeout_seconds: int = 1800) -> RemediationReconcileResult:
-        ids = await workflow.execute_activity(
-            list_open_remediation_pull_requests,
-            start_to_close_timeout=timedelta(seconds=60),
+        planned = await workflow.execute_activity(
+            plan_remediation_reconcile_pass,
+            # One base-branch read per distinct branch, a few at a time.
+            start_to_close_timeout=timedelta(seconds=300),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
-        result = RemediationReconcileResult(pull_requests_seen=len(ids))
-        for remediation_id in ids:
+        result = RemediationReconcileResult(pull_requests_seen=len(planned))
+        for visit in planned:
+            remediation_id = visit.remediation_id
             try:
                 outcome = await workflow.execute_activity(
                     reconcile_remediation_pull_request,
-                    RemediationReconcileInput(remediation_id=remediation_id),
+                    visit,
                     start_to_close_timeout=timedelta(seconds=180),
                     # Reads and idempotent state writes; closing an already
                     # closed PR is harmless, so a retry is safe here.

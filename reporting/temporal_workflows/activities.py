@@ -844,12 +844,16 @@ async def get_pr_ci_status(input: PrCiStatusInput) -> PrCiStatusResult:
 
 
 @activity.defn
-async def list_open_remediation_pull_requests() -> list[str]:
-    """Ids of the tracked remediation PRs still open on the configured host.
+async def plan_remediation_reconcile_pass() -> list[RemediationReconcileInput]:
+    """The tracked remediation PRs this pass visits, with their polled base commit.
 
-    The least recently reconciled first, up to :data:`_RECONCILE_MAX_PULL_REQUESTS`:
-    every pass stamps the rows it visits, so with more open rows than that
-    successive passes rotate through all of them.
+    Reads the open rows on the configured host, least recently reconciled first
+    and at most :data:`_RECONCILE_MAX_PULL_REQUESTS`. Without base polling
+    (:func:`remediation_tracking.base_polling`) every one is visited. With it,
+    the head of each distinct base branch is read, and a row is visited when
+    its full visit is due (``REMEDIATION_RECONCILE_INTERVAL_SECONDS`` since it
+    was last reconciled, within one poll) or, outside its run's watch, when its
+    base branch head differs from the commit it was last settled against.
     """
     rows = await report_store.list_remediation_pull_requests(
         github_host=remediation_tracking.github_host(),
@@ -857,26 +861,88 @@ async def list_open_remediation_pull_requests() -> list[str]:
         limit=_RECONCILE_MAX_PULL_REQUESTS,
         order="least_recently_reconciled",
     )
-    return [row.remediation_id for row in rows]
+    if not remediation_tracking.base_polling():
+        return [RemediationReconcileInput(remediation_id=row.remediation_id) for row in rows]
+    heads = await _base_heads(rows)
+    due_before = datetime.now(UTC) - timedelta(
+        seconds=settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS - settings.REMEDIATION_BASE_POLL_INTERVAL_SECONDS
+    )
+    planned: list[RemediationReconcileInput] = []
+    for row in rows:
+        base_sha = heads.get(_base_key(row), "")
+        moved = bool(base_sha) and base_sha != row.base_sha_seen and not _within_run_watch(row)
+        if moved or _reconcile_due(row, due_before):
+            planned.append(RemediationReconcileInput(remediation_id=row.remediation_id, base_sha=base_sha))
+    return planned
 
 
 #: Upper bound on PRs one reconciliation pass visits; the rest are the first
 #: the next pass visits.
 _RECONCILE_MAX_PULL_REQUESTS = 500
 
+#: Base-branch reads one pass makes at once.
+_BASE_POLL_CONCURRENCY = 8
+
+
+def _base_key(row: RemediationPullRequest) -> tuple[str, str]:
+    return (row.repo.lower(), row.base_branch)
+
+
+async def _base_heads(rows: list[RemediationPullRequest]) -> dict[tuple[str, str], str]:
+    """The head commit of every base branch ``rows`` target; a failed read is left out."""
+    branches = {_base_key(row): (row.repo, row.base_branch) for row in rows if row.base_branch}
+    limit = asyncio.Semaphore(_BASE_POLL_CONCURRENCY)
+
+    async def head(repo: str, branch: str) -> str:
+        async with limit:
+            try:
+                return await github_checks.branch_head_sha(repo, branch)
+            except Exception:
+                logger.warning("could not read base branch %s of %s", branch, repo, exc_info=True)
+                return ""
+
+    keys = list(branches)
+    shas = await asyncio.gather(*(head(*branches[key]) for key in keys))
+    return {key: sha for key, sha in zip(keys, shas, strict=True) if sha}
+
+
+def _reconcile_due(row: RemediationPullRequest, due_before: datetime) -> bool:
+    if not row.reconciled_at:
+        return True
+    try:
+        return datetime.fromisoformat(row.reconciled_at) <= due_before
+    except ValueError:
+        return True
+
 
 def _within_run_watch(row: RemediationPullRequest) -> bool:
     """Whether the run that opened ``row`` may still be watching its CI itself.
 
-    Reconciliation leaves CI fixes and rebases on such a PR to that run's
-    window, so the two never push to the same branch at once.
+    Reconciliation leaves CI fixes and rebases on such a PR to that run, so the
+    two never push to the same branch at once. A run that recorded the end of
+    its watch has stopped; otherwise the run's longest possible watch is waited
+    out.
     """
+    if row.run_watch_ended_at:
+        return False
     window = settings.REMEDIATION_CI_MAX_WAIT_SECONDS + settings.REMEDIATION_TIMEOUT_SECONDS
     try:
         opened = datetime.fromisoformat(row.created_at)
     except ValueError:
         return False
     return datetime.now(UTC) - opened < timedelta(seconds=window)
+
+
+@activity.defn
+async def end_remediation_run_watch(remediation_id: str) -> None:
+    """Record that the run which opened a tracked PR has stopped watching its CI.
+
+    Reconciliation may then rebase, resolve conflicts on, and fix the PR at
+    once rather than waiting out the run's longest possible watch.
+    """
+    await report_store.update_remediation_pull_request(
+        remediation_id, {"run_watch_ended_at": datetime.now(UTC).isoformat()}
+    )
 
 
 @activity.defn
@@ -900,6 +966,11 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
     creator recorded on the row, who must still exist and hold
     ``workflows:write``; without that the pass only records what it observed.
     Fixes run as their own activities, which check the creator again.
+
+    ``input.base_sha``, the base commit the pass polled, is recorded on the row
+    once the PR has been handled against it (GitHub has compared the branch
+    with its base, and nothing failed), so later polls skip it until the base
+    moves again.
     """
     if not settings.REMEDIATION_GITHUB_TOKEN:
         raise ApplicationError("REMEDIATION_GITHUB_TOKEN is not configured", non_retryable=True)
@@ -927,6 +998,8 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
 
     if (refusal := await _reconcile_refusal(row)) is not None:
         outcome.error = refusal
+        # Polling again will not change the answer; the next full visit asks again.
+        await _settle_base(row, input.base_sha, status)
         return outcome
 
     if await remediation_tracking.vulnerability_still_open(row) is False:
@@ -938,9 +1011,23 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
     if _within_run_watch(row) or not status.head_sha:
         return outcome
 
+    await _plan_branch_work(row, status, previous_attempts, previous_head, outcome)
+    if not outcome.error:
+        await _settle_base(row, input.base_sha, status)
+    return outcome
+
+
+async def _plan_branch_work(
+    row: RemediationPullRequest,
+    status: PrCiStatusResult,
+    previous_attempts: int,
+    previous_head: str,
+    outcome: RemediationReconcileOutcome,
+) -> None:
+    """Set at most one of a conflict fix, a CI fix, or a rebase GitHub performs on ``outcome``."""
     if status.mergeable_state == "dirty":
         outcome.conflict_fix = await _plan_conflict_fix(row, status.head_sha)
-        return outcome
+        return
 
     if (
         status.state == "failure"
@@ -960,11 +1047,26 @@ async def reconcile_remediation_pull_request(input: RemediationReconcileInput) -
             ignored=status.ignored,
             head_sha=status.head_sha,
         )
-        return outcome
+        return
 
     if status.mergeable_state == "behind" and settings.REMEDIATION_REBASE_WHEN_BEHIND:
         await _rebase_behind(row, status.head_sha, outcome)
-    return outcome
+
+
+#: mergeable_state values GitHub reports before it has compared the branch
+#: with its base.
+_UNSETTLED_MERGEABLE_STATES = frozenset({"", "unknown"})
+
+
+async def _settle_base(row: RemediationPullRequest, base_sha: str, status: PrCiStatusResult) -> None:
+    """Record that ``row`` was handled against base commit ``base_sha``.
+
+    Skipped while GitHub has not yet compared the branch with that base, so the
+    next base poll visits the PR again.
+    """
+    if not base_sha or base_sha == row.base_sha_seen or status.mergeable_state in _UNSETTLED_MERGEABLE_STATES:
+        return
+    await report_store.update_remediation_pull_request(row.remediation_id, {"base_sha_seen": base_sha})
 
 
 async def _reconcile_refusal(row: RemediationPullRequest) -> str | None:
@@ -982,14 +1084,14 @@ async def _plan_conflict_fix(
     row: RemediationPullRequest, head_sha: str, *, base_sha: str = ""
 ) -> ConflictFixInput | None:
     """A conflict fix for ``row`` when its budget allows and its base has moved
-    since the last rebase; the attempt is counted here, before the run."""
+    since the last rebase. Nothing is recorded here: the fix counts its attempt
+    when its agent starts (:func:`run_dependency_conflict_fix`)."""
     if not row.creator_user_id or row.conflict_fix_attempts >= settings.REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS:
         return None
     if not base_sha:
         base_sha = await github_checks.branch_head_sha(row.repo, row.base_branch)
         if base_sha == row.rebased_onto_sha:
             return None
-    await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=True)
     return ConflictFixInput(
         remediation_id=row.remediation_id,
         repo=row.repo,
@@ -1014,11 +1116,13 @@ async def _rebase_behind(row: RemediationPullRequest, head_sha: str, outcome: Re
             return
         new_head = await github_checks.rebase_pull(row.repo, row.pr_number, head_sha)
     except github_checks.RebaseRefused as exc:
-        await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=False)
         await report_store.append_remediation_event(
             row.remediation_id, "rebase_refused", {"base_sha": base_sha, "head_sha": head_sha, "error": str(exc)}
         )
         outcome.conflict_fix = await _plan_conflict_fix(row, head_sha, base_sha=base_sha)
+        if outcome.conflict_fix is None:
+            # No fix will follow: the refusal itself settles this base commit.
+            await report_store.record_remediation_rebase(row.remediation_id, base_sha, conflict=False)
         return
     except Exception as exc:
         logger.warning("rebase of %s failed", row.pr_url, exc_info=True)
@@ -1179,6 +1283,12 @@ async def run_dependency_conflict_fix(input: ConflictFixInput) -> ConflictFixRes
             "user": current_user.user.user_id,
         },
     )
+
+    async def _count_attempt(base_sha: str) -> None:
+        # Counted as the agent starts, against the base it resolves onto: a
+        # run that fails or applies cleanly before then spends no attempt.
+        await report_store.record_remediation_rebase(input.remediation_id, base_sha, conflict=True)
+
     result = await sandbox_remediation.run_conflict_fix(
         repo=input.repo,
         base_branch=input.base_branch,
@@ -1188,7 +1298,11 @@ async def run_dependency_conflict_fix(input: ConflictFixInput) -> ConflictFixRes
         prompt=prompt,
         commit_title=commit_title,
         on_progress=activity.heartbeat,
+        on_agent_start=_count_attempt,
     )
+    if result.status == "completed" and not result.agent_ran and result.base_sha:
+        # Re-applied cleanly without the agent: the base is done, nothing is spent.
+        await report_store.record_remediation_rebase(input.remediation_id, result.base_sha, conflict=False)
     tail = result.output_tail[-_RESULT_TAIL_CHARS:]
     if result.status != "completed":
         return await _finish(_none(result.error or "the conflict fix failed", tail))
@@ -1249,10 +1363,13 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
         },
     )
     tracked = await remediation_tracking.find(input.repo, input.pr_url)
-    if tracked is not None:
-        # Counted when the run starts: an agent session spends the budget
-        # whether or not it produces anything.
-        await report_store.record_remediation_fix_attempt(tracked.remediation_id, input.head_sha)
+
+    async def _count_attempt(_base_sha: str) -> None:
+        # Counted as the agent starts: a session spends the budget whether or
+        # not it produces anything, and a run that fails before it spends none.
+        if tracked is not None:
+            await report_store.record_remediation_fix_attempt(tracked.remediation_id, input.head_sha)
+
     result = await sandbox_remediation.run_ci_fix(
         repo=input.repo,
         base_branch=input.base_branch,
@@ -1261,6 +1378,7 @@ async def run_dependency_ci_fix(input: CiFixInput) -> CiFixResult:
         prompt=prompt,
         commit_title=_ci_fix_commit_title(input.package),
         on_progress=activity.heartbeat,
+        on_agent_start=_count_attempt,
     )
 
     async def _finish(fix_result: CiFixResult) -> CiFixResult:

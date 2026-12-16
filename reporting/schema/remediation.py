@@ -18,10 +18,10 @@ from pydantic import BaseModel, Field
 #: make, which it treats as a maintainer declining that version.
 RemediationPullRequestState = Literal["open", "merged", "closed", "superseded", "unneeded"]
 
-#: The states a row leaves only by being opened again.
 #: How a listing of tracked pull requests is ordered.
 RemediationPullRequestOrder = Literal["newest", "least_recently_reconciled"]
 
+#: The states a row leaves only by being opened again.
 TERMINAL_STATES: frozenset[str] = frozenset({"merged", "closed", "superseded", "unneeded"})
 
 
@@ -68,6 +68,9 @@ class RemediationPullRequest(BaseModel):
     # branch commit the last rebase of either kind was made onto.
     conflict_fix_attempts: int = 0
     rebased_onto_sha: str = ""
+    # The base-branch commit a reconciliation pass last settled the PR against;
+    # a base head that differs makes the next base poll revisit it.
+    base_sha_seen: str = ""
     creator_user_id: str = ""
     scheduled_query_id: str = ""
     workflow_id: str = ""
@@ -83,6 +86,9 @@ class RemediationPullRequest(BaseModel):
     #: When a reconciliation pass last visited the row, or the in-run watch
     #: last observed its CI; passes visit the oldest first.
     reconciled_at: str | None = None
+    #: When the run that opened the PR stopped watching its CI; None while it
+    #: may still be watching, or when it ended without saying so.
+    run_watch_ended_at: str | None = None
 
 
 class RemediationEvent(BaseModel):

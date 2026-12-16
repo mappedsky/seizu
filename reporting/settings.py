@@ -648,7 +648,8 @@ REMEDIATION_CI_POLL_SECONDS = int_env("REMEDIATION_CI_POLL_SECONDS", 120)
 REMEDIATION_CI_QUEUED_STUCK_SECONDS = int_env("REMEDIATION_CI_QUEUED_STUCK_SECONDS", 1800)
 
 # Max coding-agent CI-fix runs per PR (each is a full sandbox agent session —
-# this bounds spend). 0 → watch and record the CI outcome but never fix.
+# this bounds spend). A run counts when its agent starts; one that fails before
+# then counts nothing. 0 → watch and record the CI outcome but never fix.
 REMEDIATION_CI_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CI_FIX_MAX_ATTEMPTS", 1)
 
 # Optional expected SHA-256 of the pinned gh release tarball for the sandbox's
@@ -713,13 +714,23 @@ REMEDIATION_REBASE_WHEN_BEHIND = bool_env("REMEDIATION_REBASE_WHEN_BEHIND", True
 
 # Max coding-agent sessions per PR spent resolving merge conflicts with its
 # base branch (mergeable_state "dirty", or a rebase GitHub refused). A conflict
-# is retried only after the base branch moves again. A change that re-applies
-# cleanly to the base is pushed without the agent and still counts. 0 → never
-# resolve conflicts.
+# is retried only after the base branch moves again. A fix counts when its agent
+# starts: one that fails before then counts nothing and is tried again, and a
+# change that re-applies cleanly is pushed without the agent and counts
+# nothing. 0 → never resolve conflicts.
 REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS", 2)
 
-# Seconds between reconciliation passes. 0 removes the schedule.
+# Seconds between full visits of each open tracked PR (merges, closes, CI,
+# whether it is still needed). 0 removes the schedule, base polling included.
 REMEDIATION_RECONCILE_INTERVAL_SECONDS = int_env("REMEDIATION_RECONCILE_INTERVAL_SECONDS", 3600)
+
+# Seconds between base-branch polls. Each poll reads the head commit of every
+# base branch an open tracked PR targets -- one conditional request per branch,
+# free when the branch has not moved -- and visits at once the PRs whose base
+# moved, so a conflict or a required rebase is handled within about this long
+# of the push that caused it. Also when a PR's full visit falls due. 0, or a
+# value not below REMEDIATION_RECONCILE_INTERVAL_SECONDS, turns polling off.
+REMEDIATION_BASE_POLL_INTERVAL_SECONDS = int_env("REMEDIATION_BASE_POLL_INTERVAL_SECONDS", 300)
 
 # Timeout in seconds for overall FastAPI request handling and the Gunicorn
 # worker watchdog. Ordinary requests that exceed this limit receive a 504.

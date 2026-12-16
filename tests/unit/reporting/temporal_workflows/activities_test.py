@@ -22,12 +22,13 @@ from reporting.services.sandbox_remediation import RemediationRunResult
 from reporting.temporal_workflows import WorkflowSpec, activities
 from reporting.temporal_workflows.activities import (
     build_code_workflow_input,
+    end_remediation_run_watch,
     execute_configured_activity,
     execute_configured_query,
     get_pr_ci_status,
-    list_open_remediation_pull_requests,
     load_configured_workflow,
     normalize_code_workflow_output,
+    plan_remediation_reconcile_pass,
     reconcile_remediation_pull_request,
     record_configured_workflow_result,
     run_dependency_ci_fix,
@@ -63,6 +64,21 @@ def _model_configuration(mocker):
         "reporting.services.agent_run.model_profiles.environment_snapshot",
         return_value=resolved_model_profile(),
     )
+
+
+def _sandbox_run(result: RemediationRunResult, *, agent_base: str | None = "") -> Any:
+    """A sandbox run returning ``result`` that, unless ``agent_base`` is None,
+    starts the agent (calling ``on_agent_start`` with that base) first."""
+    from unittest.mock import AsyncMock
+
+    async def run(**kwargs: Any) -> RemediationRunResult:
+        if agent_base is not None:
+            if (hook := kwargs.get("on_agent_start")) is not None:
+                await hook(agent_base)
+            result.agent_ran = True
+        return result
+
+    return AsyncMock(side_effect=run)
 
 
 def _tracked_row(**updates) -> RemediationPullRequest:
@@ -895,10 +911,7 @@ def _mock_ci_fix_deps(mocker, run_result: RemediationRunResult, ci_context: str 
         "reporting.services.github_checks.fetch_pr_head",
         mocker.AsyncMock(return_value=("seizu-bot/app", "actual-pr-head")),
     )
-    run = mocker.patch(
-        "reporting.services.sandbox_remediation.run_ci_fix",
-        mocker.AsyncMock(return_value=run_result),
-    )
+    run = mocker.patch("reporting.services.sandbox_remediation.run_ci_fix", _sandbox_run(run_result))
     post = mocker.patch(
         "reporting.services.github_checks.post_pr_comment",
         mocker.AsyncMock(return_value="https://github.com/org/app/pull/42#issuecomment-1"),
@@ -1347,23 +1360,116 @@ async def test_ci_fix_counts_against_the_tracked_budget_and_records_the_outcome(
     assert event.await_args.args[2]["action"] == "pushed"
 
 
+async def test_a_ci_fix_that_fails_before_its_agent_spends_no_attempt(mocker, _tracking):
+    _mock_ci_fix_deps(mocker, RemediationRunResult(status="failed", error="setup phase: clone failed"))
+    mocker.patch(
+        "reporting.services.sandbox_remediation.run_ci_fix",
+        _sandbox_run(RemediationRunResult(status="failed", error="setup phase: clone failed"), agent_base=None),
+    )
+    _tracking.find.return_value = _tracked_row()
+    attempt = mocker.patch("reporting.services.report_store.record_remediation_fix_attempt", mocker.AsyncMock())
+    mocker.patch("reporting.services.report_store.append_remediation_event", mocker.AsyncMock())
+
+    result = await ActivityEnvironment().run(run_dependency_ci_fix, _ci_fix_input())
+
+    assert result.error
+    attempt.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # Reconciliation
 # ---------------------------------------------------------------------------
 
 
-async def test_list_open_remediation_pull_requests_returns_open_ids(mocker):
+def _iso_ago(**delta) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
+
+
+def _plan_deps(mocker, rows, *, poll=300, heads=None):
+    mocker.patch("reporting.settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS", 3_600)
+    mocker.patch("reporting.settings.REMEDIATION_BASE_POLL_INTERVAL_SECONDS", poll)
     listing = mocker.patch(
-        "reporting.services.report_store.list_remediation_pull_requests",
-        mocker.AsyncMock(return_value=[_tracked_row(), _tracked_row(remediation_id="rem-2", pr_number=43)]),
+        "reporting.services.report_store.list_remediation_pull_requests", mocker.AsyncMock(return_value=rows)
     )
 
-    ids = await ActivityEnvironment().run(list_open_remediation_pull_requests)
+    async def head(repo, branch):
+        answer = (heads or {})[(repo, branch)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    assert ids == ["rem-1", "rem-2"]
-    assert listing.await_args.kwargs["states"] == ["open"]
+    reads = mocker.patch("reporting.services.github_checks.branch_head_sha", mocker.AsyncMock(side_effect=head))
+    return SimpleNamespace(listing=listing, reads=reads)
+
+
+async def test_without_base_polling_a_pass_visits_every_open_row(mocker):
+    deps = _plan_deps(mocker, [_tracked_row(), _tracked_row(remediation_id="rem-2", pr_number=43)], poll=0)
+
+    planned = await ActivityEnvironment().run(plan_remediation_reconcile_pass)
+
+    assert planned == [RemediationReconcileInput("rem-1"), RemediationReconcileInput("rem-2")]
+    assert deps.listing.await_args.kwargs["states"] == ["open"]
     # Least recently reconciled first, so a bounded pass rotates through every open row.
-    assert listing.await_args.kwargs["order"] == "least_recently_reconciled"
+    assert deps.listing.await_args.kwargs["order"] == "least_recently_reconciled"
+    deps.reads.assert_not_awaited()
+
+
+async def test_a_base_poll_visits_moved_and_due_rows_only(mocker):
+    head, old = "b" * 40, "a" * 40
+    rows = [
+        # Reconciled recently against the current base: left alone.
+        _tracked_row(remediation_id="settled", reconciled_at=_iso_ago(minutes=5), base_sha_seen=head),
+        # Its base moved since it was settled: visited, carrying the new head.
+        _tracked_row(remediation_id="moved", reconciled_at=_iso_ago(minutes=5), base_sha_seen=old),
+        # Never settled against any base: visited.
+        _tracked_row(remediation_id="new", reconciled_at=_iso_ago(minutes=5)),
+        # Full visit due even though its base has not moved.
+        _tracked_row(remediation_id="due", reconciled_at=_iso_ago(minutes=56), base_sha_seen=head),
+        # Moved, but the run that opened it may still be watching it.
+        _tracked_row(remediation_id="watched", reconciled_at=_iso_ago(minutes=5), created_at=_iso_ago(minutes=10)),
+        # Moved, opened recently, and its run recorded the end of its watch.
+        _tracked_row(
+            remediation_id="handed-over",
+            reconciled_at=_iso_ago(minutes=5),
+            created_at=_iso_ago(minutes=10),
+            run_watch_ended_at=_iso_ago(minutes=6),
+        ),
+    ]
+    deps = _plan_deps(mocker, rows, heads={("org/app", "develop"): head})
+
+    planned = await ActivityEnvironment().run(plan_remediation_reconcile_pass)
+
+    assert {visit.remediation_id: visit.base_sha for visit in planned} == {
+        "moved": head,
+        "new": head,
+        "due": head,
+        "handed-over": head,
+    }
+    # One read per distinct base branch, however many PRs target it.
+    deps.reads.assert_awaited_once_with("org/app", "develop")
+
+
+async def test_a_base_that_cannot_be_read_waits_for_the_full_visit(mocker):
+    rows = [
+        _tracked_row(remediation_id="recent", reconciled_at=_iso_ago(minutes=5)),
+        _tracked_row(remediation_id="due", repo="org/lib", reconciled_at=_iso_ago(hours=2)),
+    ]
+    _plan_deps(mocker, rows, heads={("org/app", "develop"): RuntimeError("502"), ("org/lib", "develop"): "c" * 40})
+
+    planned = await ActivityEnvironment().run(plan_remediation_reconcile_pass)
+
+    assert planned == [RemediationReconcileInput("due", base_sha="c" * 40)]
+
+
+async def test_end_remediation_run_watch_stamps_the_row(mocker):
+    update = mocker.patch("reporting.services.report_store.update_remediation_pull_request", mocker.AsyncMock())
+
+    await ActivityEnvironment().run(end_remediation_run_watch, "rem-1")
+
+    assert update.await_args.args[0] == "rem-1"
+    assert set(update.await_args.args[1]) == {"run_watch_ended_at"}
 
 
 def _reconcile_deps(mocker, row, status, *, still_open=True, creator=None):
@@ -1427,6 +1533,67 @@ async def test_reconcile_leaves_a_pr_still_inside_its_runs_watch_to_that_run(moc
     outcome = await ActivityEnvironment().run(reconcile_remediation_pull_request, RemediationReconcileInput("rem-1"))
 
     assert outcome.fix is None
+
+
+async def test_reconcile_acts_at_once_on_a_pr_whose_run_has_stopped_watching(mocker):
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).isoformat()
+    _reconcile_deps(mocker, _tracked_row(created_at=now, run_watch_ended_at=now), _FAILING_STATUS)
+
+    outcome = await ActivityEnvironment().run(reconcile_remediation_pull_request, RemediationReconcileInput("rem-1"))
+
+    assert outcome.fix is not None
+
+
+def _settled_bases(mocker) -> list[str]:
+    update = activities.report_store.update_remediation_pull_request
+    return [call.args[1]["base_sha_seen"] for call in update.await_args_list if "base_sha_seen" in call.args[1]]
+
+
+@pytest.mark.parametrize(
+    ("mergeable_state", "row_updates", "settled"),
+    [
+        ("clean", {}, True),
+        ("dirty", {}, True),
+        # GitHub has not compared the branch with the new base yet: the next poll asks again.
+        ("unknown", {}, False),
+        ("", {}, False),
+        # The run that opened it may still be watching: nothing was decided.
+        ("clean", {"created_at": "now"}, False),
+        # Already settled against this commit.
+        ("clean", {"base_sha_seen": "b" * 40}, False),
+    ],
+)
+async def test_reconcile_settles_the_pr_against_the_polled_base(mocker, mergeable_state, row_updates, settled):
+    from datetime import UTC, datetime
+
+    if row_updates.get("created_at") == "now":
+        row_updates = {"created_at": datetime.now(UTC).isoformat()}
+    _reconcile_deps(
+        mocker,
+        _tracked_row(**row_updates),
+        PrCiStatusResult(state="success", head_sha="h1", mergeable_state=mergeable_state),
+    )
+    _rebase_deps(mocker, base_sha="b" * 40)
+
+    await ActivityEnvironment().run(
+        reconcile_remediation_pull_request, RemediationReconcileInput("rem-1", base_sha="b" * 40)
+    )
+
+    assert _settled_bases(mocker) == (["b" * 40] if settled else [])
+
+
+async def test_reconcile_does_not_settle_a_base_it_failed_to_rebase_onto(mocker):
+    _reconcile_deps(mocker, _tracked_row(), PrCiStatusResult(state="success", head_sha="h1", mergeable_state="behind"))
+    _rebase_deps(mocker, rebase=mocker.AsyncMock(side_effect=RuntimeError("502")))
+
+    outcome = await ActivityEnvironment().run(
+        reconcile_remediation_pull_request, RemediationReconcileInput("rem-1", base_sha=_BASE_SHA)
+    )
+
+    assert "rebase failed" in outcome.error
+    assert _settled_bases(mocker) == []
 
 
 async def test_reconcile_closes_a_pr_whose_vulnerability_is_gone(mocker):
@@ -1616,9 +1783,23 @@ async def test_reconcile_turns_a_refused_rebase_into_a_conflict_fix(mocker):
         scheduled_query_id="sq-1",
         head_sha="h1",
     )
-    assert [call.kwargs["conflict"] for call in deps.record.await_args_list] == [False, True]
+    # The fix counts itself when its agent starts; nothing is recorded yet.
+    deps.record.assert_not_awaited()
     assert deps.event.await_args.args[1] == "rebase_refused"
     assert deps.event.await_args.args[2]["error"] == "Merge conflict"
+
+
+async def test_a_refused_rebase_with_no_fix_budget_left_settles_the_base(mocker):
+    row = _tracked_row(conflict_fix_attempts=2)
+    _reconcile_deps(mocker, row, PrCiStatusResult(state="success", head_sha="h1", mergeable_state="behind"))
+    deps = _rebase_deps(
+        mocker, rebase=mocker.AsyncMock(side_effect=activities.github_checks.RebaseRefused("Merge conflict"))
+    )
+
+    outcome = await _reconcile()
+
+    assert outcome.conflict_fix is None
+    deps.record.assert_awaited_once_with("rem-1", _BASE_SHA, conflict=False)
 
 
 async def test_reconcile_reports_a_failed_rebase_and_retries_next_pass(mocker):
@@ -1644,7 +1825,8 @@ async def test_reconcile_offers_a_conflict_fix_for_a_conflicting_branch(mocker):
     assert outcome.conflict_fix is not None
     assert outcome.conflict_fix.head_sha == "h1"
     deps.rebase.assert_not_awaited()
-    deps.record.assert_awaited_once_with("rem-1", _BASE_SHA, conflict=True)
+    # The fix counts itself when its agent starts; planning it records nothing.
+    deps.record.assert_not_awaited()
 
 
 async def test_reconcile_retries_a_conflict_only_after_the_base_moves(mocker):
@@ -1723,7 +1905,10 @@ def _conflict_fix_input(**updates) -> ConflictFixInput:
     return ConflictFixInput(**values)
 
 
-def _mock_conflict_fix_deps(mocker, run_result: RemediationRunResult, pull: dict | None = None):
+def _mock_conflict_fix_deps(
+    mocker, run_result: RemediationRunResult, pull: dict | None = None, agent_base: str | None = "c" * 40
+):
+    mocker.patch("reporting.services.report_store.record_remediation_rebase", mocker.AsyncMock())
     mocker.patch(
         "reporting.temporal_workflows.activities.resolve_stored_user",
         mocker.AsyncMock(return_value=_current_user()),
@@ -1744,7 +1929,7 @@ def _mock_conflict_fix_deps(mocker, run_result: RemediationRunResult, pull: dict
         ),
     )
     run = mocker.patch(
-        "reporting.services.sandbox_remediation.run_conflict_fix", mocker.AsyncMock(return_value=run_result)
+        "reporting.services.sandbox_remediation.run_conflict_fix", _sandbox_run(run_result, agent_base=agent_base)
     )
     event = mocker.patch("reporting.services.report_store.append_remediation_event", mocker.AsyncMock())
     return run, event
@@ -1768,6 +1953,41 @@ async def test_run_dependency_conflict_fix_pushes_the_rebuilt_branch(mocker):
     assert "CVE" not in kwargs["prompt"]
     assert event.await_args.args[:2] == ("rem-1", "conflict_fix")
     assert event.await_args.args[2]["action"] == "pushed"
+
+
+async def test_a_conflict_fix_counts_its_attempt_when_the_agent_starts(mocker):
+    _mock_conflict_fix_deps(mocker, RemediationRunResult(status="completed", pushed=True), agent_base="c" * 40)
+
+    await ActivityEnvironment().run(run_dependency_conflict_fix, _conflict_fix_input())
+
+    record = activities.report_store.record_remediation_rebase
+    # Against the base the setup rebuilt the change on.
+    record.assert_awaited_once_with("rem-1", "c" * 40, conflict=True)
+
+
+async def test_a_conflict_fix_that_applies_cleanly_settles_the_base_without_counting(mocker):
+    _mock_conflict_fix_deps(
+        mocker, RemediationRunResult(status="completed", pushed=True, base_sha="c" * 40), agent_base=None
+    )
+
+    result = await ActivityEnvironment().run(run_dependency_conflict_fix, _conflict_fix_input())
+
+    assert result.action == "pushed"
+    activities.report_store.record_remediation_rebase.assert_awaited_once_with("rem-1", "c" * 40, conflict=False)
+
+
+async def test_a_conflict_fix_that_fails_before_its_agent_records_nothing(mocker):
+    """Neither an attempt nor the base: the next full visit tries again."""
+    _mock_conflict_fix_deps(
+        mocker,
+        RemediationRunResult(status="failed", error="setup phase: clone failed", base_sha=""),
+        agent_base=None,
+    )
+
+    result = await ActivityEnvironment().run(run_dependency_conflict_fix, _conflict_fix_input())
+
+    assert result.action == "none"
+    activities.report_store.record_remediation_rebase.assert_not_awaited()
 
 
 async def test_run_dependency_conflict_fix_stops_when_the_branch_moved(mocker):

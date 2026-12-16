@@ -273,3 +273,80 @@ async def test_ci_watch_ends_when_pr_is_merged():
     (dep,) = result["per_dependency"]
     assert dep["ci_status"] == "merged"
     assert fix_calls == []
+
+
+def _tracked_remediation(status: str = "completed") -> Any:
+    @activity.defn(name="run_dependency_remediation")
+    async def _mock(inp: DependencyRemediationInput) -> DependencyRemediationResult:
+        return DependencyRemediationResult(
+            repo=inp.repo,
+            package=inp.package,
+            pr_url=f"https://github.com/{inp.repo}/pull/1",
+            status=status,
+            base_branch="main",
+            branch_name="seizu/dependency-update/pip-requests-2.32.4",
+            tracking_id=f"rem-{inp.package}",
+        )
+
+    return _mock
+
+
+def _end_watch_activity(*, fails: bool = False) -> tuple[Any, list[str]]:
+    calls: list[str] = []
+
+    @activity.defn(name="end_remediation_run_watch")
+    async def _mock(remediation_id: str) -> None:
+        calls.append(remediation_id)
+        if fails:
+            raise RuntimeError("store down")
+
+    return _mock, calls
+
+
+async def test_the_run_hands_each_pr_it_opened_to_reconciliation_after_its_watch():
+    status, polls = _status_activity([PrCiStatusResult(state="success", head_sha="h1")])
+    end, ended = _end_watch_activity()
+    rows = [{"repo": "org/app", "package": "requests"}, {"repo": "org/app", "package": "flask"}]
+
+    result = await _run_workflow(
+        _input(rows=rows, ci_watch_max_seconds=600, ci_poll_seconds=10),
+        [_tracked_remediation(), status, end],
+        "wf-end-watch",
+    )
+
+    assert [r["ci_status"] for r in result["per_dependency"]] == ["passed", "passed"]
+    assert sorted(ended) == ["rem-flask", "rem-requests"]
+    assert len(polls) == 2
+
+
+async def test_a_run_with_the_watch_off_still_hands_its_pr_over():
+    end, ended = _end_watch_activity()
+
+    await _run_workflow(
+        _input(rows=[{"repo": "org/app", "package": "requests"}]), [_tracked_remediation(), end], "wf-no-watch"
+    )
+
+    assert ended == ["rem-requests"]
+
+
+async def test_a_skipped_run_leaves_the_pr_to_the_run_that_opened_it():
+    end, ended = _end_watch_activity()
+
+    await _run_workflow(
+        _input(rows=[{"repo": "org/app", "package": "requests"}]),
+        [_tracked_remediation(status="skipped"), end],
+        "wf-skipped",
+    )
+
+    assert ended == []
+
+
+async def test_failing_to_record_the_watch_end_does_not_fail_the_run():
+    end, ended = _end_watch_activity(fails=True)
+
+    result = await _run_workflow(
+        _input(rows=[{"repo": "org/app", "package": "requests"}]), [_tracked_remediation(), end], "wf-end-fails"
+    )
+
+    assert result["per_dependency"][0]["status"] == "completed"
+    assert len(ended) == 3  # retried, then given up on

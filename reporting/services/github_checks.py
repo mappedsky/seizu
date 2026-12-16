@@ -237,14 +237,30 @@ async def close_pull(repo: str, pr_number: int, comment: str) -> None:
         close_resp.raise_for_status()
 
 
+#: ETag and commit of each branch ref last read, by URL. A conditional read of
+#: an unchanged ref is answered 304, which GitHub does not count against the
+#: token's rate limit. Bounded; cleared when full.
+_BRANCH_HEADS: dict[str, tuple[str, str]] = {}
+_BRANCH_HEADS_MAX = 2048
+
+
 async def branch_head_sha(repo: str, branch: str) -> str:
     """The commit a branch currently points at."""
+    path = f"/repos/{repo}/git/ref/heads/{branch}"
+    key = api_base_url() + path
+    cached = _BRANCH_HEADS.get(key)
     async with _client() as client:
-        resp = await client.get(f"/repos/{repo}/git/ref/heads/{branch}")
+        resp = await client.get(path, headers={"If-None-Match": cached[0]} if cached else None)
+        if resp.status_code == 304 and cached is not None:
+            return cached[1]
         resp.raise_for_status()
         sha = str((resp.json().get("object") or {}).get("sha") or "")
     if not sha:
         raise RuntimeError(f"branch {branch} of {repo} has no commit")
+    if etag := resp.headers.get("ETag"):
+        if len(_BRANCH_HEADS) >= _BRANCH_HEADS_MAX:
+            _BRANCH_HEADS.clear()
+        _BRANCH_HEADS[key] = (etag, sha)
     return sha
 
 

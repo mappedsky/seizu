@@ -190,6 +190,7 @@ class RemediationPullRequestRecord(SQLModel, table=True):  # type: ignore[call-a
     ci_fix_head_sha: str = ""
     conflict_fix_attempts: int = 0
     rebased_onto_sha: str = ""
+    base_sha_seen: str = ""
     creator_user_id: str = ""
     scheduled_query_id: str = ""
     workflow_id: str = ""
@@ -203,6 +204,7 @@ class RemediationPullRequestRecord(SQLModel, table=True):  # type: ignore[call-a
     updated_at: str
     closed_at: str | None = None
     reconciled_at: str | None = None
+    run_watch_ended_at: str | None = None
 
 
 class RemediationEventRecord(SQLModel, table=True):  # type: ignore[call-arg]
@@ -228,8 +230,10 @@ _REMEDIATION_PR_KEPT_FIELDS = frozenset(
         "ci_fix_head_sha",
         "conflict_fix_attempts",
         "rebased_onto_sha",
+        "base_sha_seen",
         "superseded_by",
         "closed_at",
+        "run_watch_ended_at",
     }
 )
 

@@ -63,6 +63,8 @@ class _FakeBackend:
     async def run_bash_streaming(
         self, cmd: str, *, timeout_seconds: int, on_output: Any, envs: dict[str, str] | None = None
     ) -> str:
+        # Every phase runs in a subshell, so its exit never reaches the login shell.
+        assert cmd.startswith("(\n") and cmd.endswith("\n)"), cmd[:80]
         phase = _phase_of(cmd)
         self.calls.append((phase, dict(envs or {})))
         output = self._outputs.get(phase, f"{phase} ok\n")
@@ -946,9 +948,10 @@ def test_push_script_fork_branch_is_cross_repo() -> None:
     # ancestor objects server-side.
     assert "merge-upstream" in push
     # PR creation and the exists-fallback always address the target repo
-    # explicitly (two remotes exist in fork mode).
+    # explicitly (two remotes exist in fork mode), by the same qualified head:
+    # a bare branch name finds no PR whose head is on a fork.
     assert 'gh pr create --repo "$SEIZU_REPO"' in push
-    assert 'gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO"' in push
+    assert 'gh pr view "$PR_HEAD" --repo "$SEIZU_REPO"' in push
     assert "$GH_TOKEN" not in push
 
 
@@ -1647,3 +1650,111 @@ def test_conflict_push_replaces_the_branch_only_at_the_observed_head() -> None:
     assert "git apply" in push
     assert "gh pr create" not in push
     assert "$GH_TOKEN" not in push
+
+
+async def test_a_phase_scripts_exit_does_not_reach_the_login_shell(tmp_path):
+    """A failing ~/.bash_logout must not replace a phase script's exit status.
+
+    Bash runs it when a login shell executes the ``exit`` builtin, as a sandbox
+    command's shell is; the agent image's logout fails without a terminal.
+    """
+    import asyncio
+    import os
+
+    (tmp_path / ".bash_logout").write_text("false\n")
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+
+    async def status(command: str) -> int:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", "-l", "-c", command, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        )
+        return await proc.wait()
+
+    succeeding = "set -euo pipefail\necho Conflicting files:\nexit 0\n"
+    assert await status(succeeding) == 1  # what the bare script did
+    assert await status(sandbox_remediation.in_subshell(succeeding)) == 0
+    assert await status(sandbox_remediation.in_subshell("exit 7")) == 7
+    assert await status(sandbox_remediation.in_subshell("set -e\nfalse\necho unreachable")) == 1
+
+
+async def test_the_agent_start_hook_runs_just_before_the_agent_with_the_rebuilt_on_base() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    seen: list[tuple[str, list[str]]] = []
+
+    async def hook(base_sha: str) -> None:
+        seen.append((base_sha, [phase for phase, _ in agent.calls]))
+
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    assert seen == [(_BASE_SHA, ["install", "setup"])]
+    assert (result.agent_ran, result.base_sha) == (True, _BASE_SHA)
+
+
+async def test_without_conflicts_the_hook_never_runs_and_the_result_says_so() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran, result.base_sha) == ("completed", False, _BASE_SHA)
+
+
+async def test_a_run_that_fails_before_the_agent_reports_it_never_ran() -> None:
+    agent = _FakeBackend(fail_phase="setup")
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran) == ("failed", False)
+
+
+async def test_a_failing_agent_start_hook_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=AsyncMock(side_effect=RuntimeError("db")))
+
+    assert [phase for phase, _ in agent.calls] == ["install", "setup"]
+    assert result.status == "failed"
+    assert (result.error or "").startswith("agent_start phase:")
+    assert result.agent_ran is False
+
+
+@pytest.mark.parametrize(
+    ("head_repo", "expected_head"),
+    [
+        ("bot-forks/app", "bot-forks:seizu/dependency-update/pip-requests-2.32.4"),
+        ("org/app", "seizu/dependency-update/pip-requests-2.32.4"),
+    ],
+)
+async def test_fix_pushes_look_the_pr_up_by_its_head_owner(tmp_path, head_repo: str, expected_head: str) -> None:
+    """A bare branch name finds no PR whose head is on a fork, so a fork push named the PR's owner."""
+    import asyncio
+    import os
+
+    for script in (sandbox_remediation._FIX_PUSH_SCRIPT, sandbox_remediation._CONFLICT_PUSH_SCRIPT):
+        assert sandbox_remediation._PR_LOOKUP in script
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "https://github.com/org/app/pull/for/$3"\n')  # gh pr view <head> ...
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SEIZU_REPO": "org/app",
+        "SEIZU_HEAD_REPO": head_repo,
+        "SEIZU_BRANCH": "seizu/dependency-update/pip-requests-2.32.4",
+    }
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        "-c",
+        f'set -euo pipefail\n{sandbox_remediation._PR_LOOKUP}echo "$PR_URL"',
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    out, _ = await proc.communicate()
+
+    assert proc.returncode == 0
+    assert out.decode().strip() == f"https://github.com/org/app/pull/for/{expected_head}"

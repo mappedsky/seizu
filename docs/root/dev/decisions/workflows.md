@@ -465,11 +465,12 @@ share through the row.
   creator, whose authority the query then runs under. It is user-supplied
   Cypher, so it is held to the query activity's read-only validation on save
   and again before it runs.
-- **The run that opened a PR owns its CI until its watch could have ended.**
-  Reconciliation starts no fix on a PR younger than
+- **The run that opened a PR owns its CI until its watch ends.**
+  Reconciliation starts no fix on a PR until that run records the end of its
+  watch (WF-014), or, if it never does, until the PR is older than
   `REMEDIATION_CI_MAX_WAIT_SECONDS + REMEDIATION_TIMEOUT_SECONDS`, so the two
-  never fix one failure twice; a fix is counted when it starts, against the
-  head it was for.
+  never fix one failure twice; a fix is counted when its agent starts, against
+  the head it was for (WF-013).
 
 Seizu closes PRs; it never deletes forks or branches -- that would need
 `delete_repo` on the bot token, a wider scope than remediation otherwise needs.
@@ -505,9 +506,12 @@ GitHub's `mergeable_state`:
 | anything else | Nothing |
 
 In one pass: a conflict first, else a CI fix (WF-006), else a `behind`
-rebase. Every rebase attempt, clean or not, records the base commit it was made
-onto, and none is tried again until the base has moved past it. Nothing here
-runs inside the window the opening run may still be watching (WF-012).
+rebase. A GitHub rebase, a conflict fix whose agent started, and one that
+re-applied cleanly without the agent each record the base commit they were made
+onto, and none is tried again until the base has moved past it. A conflict or
+CI fix counts against its budget only once its agent starts; one that fails
+before then records nothing and is tried again at the PR's next visit. Nothing
+here runs inside the window the opening run may still be watching (WF-012).
 
 **Why:**
 
@@ -542,6 +546,14 @@ runs inside the window the opening run may still be watching (WF-012).
   forever; once the fix budget is spent, the rebase goes ahead.
 - **Once per base commit bounds a hopeless conflict** to one agent session per
   movement of the base, and the budget bounds it overall.
+- **The budget counts agent sessions, not runs.** It bounds what the agent
+  spends, so it is taken as the agent starts (`on_agent_start`, before the
+  session, so a worker that dies mid-session still counted it). Counting when a
+  fix was planned let a failure before the agent spend both an attempt and the
+  base commit: the first live conflict fix (below) failed in setup and left the
+  PR unfixable until its base moved again. A failure before the agent costs a
+  clone and no model calls, and with the base unrecorded it recurs at most once
+  per full visit.
 
 Measured against real repositories with the phase scripts (a local harness,
 2026-12-11): a PR branch more than 50 commits behind needs the setup phase's
@@ -550,6 +562,82 @@ branch was not synced rejects a push from a shallow clone ("shallow update not
 allowed") — hence the full-history retry in the push phase, which keeps the
 lease.
 
+The first conflict fix against a live PR (`mappedsky/omnibot#24`, 2026-12-16)
+failed in setup with exit 1, although the script had listed the conflicting
+files and run `exit 0`. E2B runs each command in a bash login shell, whose
+`exit` builtin also runs `~/.bash_logout`; the agent image's calls
+`clear_console`, which fails without a terminal, and its status replaced the
+script's. A test harness running the script under plain `bash` cannot see this.
+Every phase script therefore runs in a subshell
+(`sandbox_remediation.in_subshell`), whose `exit` never reaches the login shell.
+
+The retry then resolved the conflicts and force-pushed the branch, and failed
+reading the PR's URL back: `gh pr view <branch>` finds only a PR whose head is
+on the target repository, so in fork mode it finds none. Every lookup of an
+existing PR passes `OWNER:BRANCH` when the head is a fork (`_PR_LOOKUP`, and the
+create path's fallback); `gh pr list --head` matches a branch name in any
+repository and filters on the owner itself.
+
 **Don't:** rebase because the base moved when the PR can merge; replay commits
 one by one to resolve a conflict; push a rebuilt branch without the lease; let
-anything run in a token-holding sandbox after the agent has.
+anything run in a token-holding sandbox after the agent has; run a phase script
+outside `in_subshell`; count a fix attempt anywhere but as its agent starts;
+look an existing PR up by a bare branch name.
+
+## WF-014 — Moved base branches are found by polling, and a run hands its PR over when its watch ends
+
+**Applies to:** `plan_remediation_reconcile_pass`, `end_remediation_run_watch`,
+`reconcile_remediation_pull_request`, `github_checks.branch_head_sha`,
+`remediation_tracking.base_polling`, `remediation_pull_requests.base_sha_seen` /
+`run_watch_ended_at`, `REMEDIATION_BASE_POLL_INTERVAL_SECONDS`
+
+The reconciliation schedule (WF-012) fires every
+`REMEDIATION_BASE_POLL_INTERVAL_SECONDS` (default 300). Each pass reads the
+head of every base branch an open tracked PR targets, one conditional request
+per distinct branch, and visits a PR when its base head differs from
+`base_sha_seen` and its opening run is no longer watching it, or when its full
+visit is due (`REMEDIATION_RECONCILE_INTERVAL_SECONDS` since it was last
+reconciled, within one poll). A visit records the polled commit as
+`base_sha_seen` only once GitHub has compared the branch with it
+(`mergeable_state` not `unknown`), the run's watch is over, and nothing failed.
+The run that opened a PR records `run_watch_ended_at` when it stops watching
+it; reconciliation acts on the PR from then on, and the age window of WF-012
+remains for a run that ended without saying so.
+
+**Why:**
+
+- **A conflict waited up to two hours.** On 2026-12-16 a base push made
+  `mappedsky/omnibot#24` conflict at 08:17, four minutes after its run opened
+  it. The hourly pass at 09:00 skipped it as still inside the run's 90-minute
+  window, though the run had stopped watching at 08:17 (the repository has no
+  CI), and the fix could start no sooner than the 10:00 pass.
+- **Not webhooks.** Dependabot hears a base push at once because it runs inside
+  GitHub. A repository or organization webhook on the targets needs admin there,
+  which the fork mode exists to avoid (the token needs no write access to a
+  target), and events on the bot's fork say nothing about pushes to the
+  upstream base. A GitHub App installed on the target organizations would
+  receive them, at the price of a new credential type and a public endpoint;
+  polling needs neither. A poll costs one request per base branch, not per PR,
+  and a 304 to a conditional request does not count against the token's rate
+  limit, so an unchanged branch is free.
+- **One schedule, two cadences.** A second schedule for polling would run
+  beside the full pass, and both could plan a conflict fix for one PR at once.
+  One schedule whose overlap policy is `SKIP` keeps passes serial, and the
+  full visit keeps its own cadence through `reconciled_at`.
+- **A base is settled only once GitHub has looked at it.** GitHub computes
+  mergeability lazily after a base push, and the first read can say `unknown`.
+  Recording the commit then would hide the move until the next full visit; not
+  recording it makes the next poll ask again. The same holds inside the run's
+  watch, where the pass decides nothing, and after a failed GitHub write, which
+  the next poll retries.
+- **The run says when it is done.** The age window assumes the longest watch a
+  run could have; most end far sooner (no CI, checks that pass, a spent fix
+  budget). Recording the end lets reconciliation act on the next poll rather
+  than an hour and a half later. The call is behind a `workflow.patched` marker,
+  so a run already in flight replays without it, and its PR falls back to the
+  window.
+
+**Don't:** poll per PR rather than per base branch; record a base as settled
+while `mergeable_state` is `unknown`, inside the run's watch, or after a failed
+write; add a second schedule for polling; drop the age window, which is what
+covers a run that died before recording the end of its watch.

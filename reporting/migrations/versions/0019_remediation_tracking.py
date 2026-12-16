@@ -52,6 +52,7 @@ def upgrade() -> None:
             sa.Column("ci_fix_head_sha", sa.String(), nullable=False),
             sa.Column("conflict_fix_attempts", sa.Integer(), nullable=False),
             sa.Column("rebased_onto_sha", sa.String(), nullable=False),
+            sa.Column("base_sha_seen", sa.String(), nullable=False),
             sa.Column("creator_user_id", sa.String(), nullable=False),
             sa.Column("scheduled_query_id", sa.String(), nullable=False),
             sa.Column("workflow_id", sa.String(), nullable=False),
@@ -63,6 +64,7 @@ def upgrade() -> None:
             sa.Column("updated_at", sa.String(), nullable=False),
             sa.Column("closed_at", sa.String(), nullable=True),
             sa.Column("reconciled_at", sa.String(), nullable=True),
+            sa.Column("run_watch_ended_at", sa.String(), nullable=True),
             sa.UniqueConstraint("github_host", "repo", "pr_number", name="uq_remediation_pull_requests_pr"),
         )
     indexes = (

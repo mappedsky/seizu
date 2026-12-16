@@ -57,6 +57,18 @@ def github_host() -> str:
     return settings.REMEDIATION_GITHUB_HOST
 
 
+def base_polling() -> bool:
+    """Whether reconciliation passes run between full visits to catch moved base branches."""
+    return 0 < settings.REMEDIATION_BASE_POLL_INTERVAL_SECONDS < settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS
+
+
+def pass_interval_seconds() -> int:
+    """Seconds between reconciliation passes."""
+    if base_polling():
+        return settings.REMEDIATION_BASE_POLL_INTERVAL_SECONDS
+    return settings.REMEDIATION_RECONCILE_INTERVAL_SECONDS
+
+
 # --- Versions ---------------------------------------------------------------
 
 
