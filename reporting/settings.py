@@ -648,7 +648,8 @@ REMEDIATION_CI_POLL_SECONDS = int_env("REMEDIATION_CI_POLL_SECONDS", 120)
 REMEDIATION_CI_QUEUED_STUCK_SECONDS = int_env("REMEDIATION_CI_QUEUED_STUCK_SECONDS", 1800)
 
 # Max coding-agent CI-fix runs per PR (each is a full sandbox agent session —
-# this bounds spend). 0 → watch and record the CI outcome but never fix.
+# this bounds spend). A run counts when its agent starts; one that fails before
+# then counts nothing. 0 → watch and record the CI outcome but never fix.
 REMEDIATION_CI_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CI_FIX_MAX_ATTEMPTS", 1)
 
 # Optional expected SHA-256 of the pinned gh release tarball for the sandbox's
@@ -697,6 +698,39 @@ REMEDIATION_FORK_ORG = str_env("REMEDIATION_FORK_ORG", "")
 # git author identity for the remediation commits.
 REMEDIATION_GIT_USER = str_env("REMEDIATION_GIT_USER", "seizu-remediation-bot")
 REMEDIATION_GIT_EMAIL = str_env("REMEDIATION_GIT_EMAIL", "seizu-remediation@localhost")
+
+# --- Remediation reconciliation ------------------------------------------
+# A Temporal Schedule revisits every open remediation PR Seizu tracks: it
+# records merges, closes and CI state, resumes CI-fix runs within the PR's
+# REMEDIATION_CI_FIX_MAX_ATTEMPTS budget, rebases PRs whose base branch has
+# moved (below), and closes PRs whose vulnerability is gone. It runs when
+# REMEDIATION_GITHUB_TOKEN is set.
+
+# Rebase a PR onto its moved base branch when GitHub reports it must be up to
+# date to merge (mergeable_state "behind", which only a base branch requiring
+# up-to-date branches produces). GitHub performs the rebase; nothing runs in a
+# sandbox. At most once per base-branch commit. False leaves such PRs behind.
+REMEDIATION_REBASE_WHEN_BEHIND = bool_env("REMEDIATION_REBASE_WHEN_BEHIND", True)
+
+# Max coding-agent sessions per PR spent resolving merge conflicts with its
+# base branch (mergeable_state "dirty", or a rebase GitHub refused). A conflict
+# is retried only after the base branch moves again. A fix counts when its agent
+# starts: one that fails before then counts nothing and is tried again, and a
+# change that re-applies cleanly is pushed without the agent and counts
+# nothing. 0 → never resolve conflicts.
+REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS = int_env("REMEDIATION_CONFLICT_FIX_MAX_ATTEMPTS", 2)
+
+# Seconds between full visits of each open tracked PR (merges, closes, CI,
+# whether it is still needed). 0 removes the schedule, base polling included.
+REMEDIATION_RECONCILE_INTERVAL_SECONDS = int_env("REMEDIATION_RECONCILE_INTERVAL_SECONDS", 3600)
+
+# Seconds between base-branch polls. Each poll reads the head commit of every
+# base branch an open tracked PR targets -- one conditional request per branch,
+# free when the branch has not moved -- and visits at once the PRs whose base
+# moved, so a conflict or a required rebase is handled within about this long
+# of the push that caused it. Also when a PR's full visit falls due. 0, or a
+# value not below REMEDIATION_RECONCILE_INTERVAL_SECONDS, turns polling off.
+REMEDIATION_BASE_POLL_INTERVAL_SECONDS = int_env("REMEDIATION_BASE_POLL_INTERVAL_SECONDS", 300)
 
 # Timeout in seconds for overall FastAPI request handling and the Gunicorn
 # worker watchdog. Ordinary requests that exceed this limit receive a 504.

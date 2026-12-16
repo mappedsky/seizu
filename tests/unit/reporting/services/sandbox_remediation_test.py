@@ -14,6 +14,7 @@ from reporting.services.sandbox_remediation import (
     RemediationRunResult,
     config_error,
     run_ci_fix,
+    run_conflict_fix,
     run_remediation,
     validate_target,
 )
@@ -62,6 +63,8 @@ class _FakeBackend:
     async def run_bash_streaming(
         self, cmd: str, *, timeout_seconds: int, on_output: Any, envs: dict[str, str] | None = None
     ) -> str:
+        # Every phase runs in a subshell, so its exit never reaches the login shell.
+        assert cmd.startswith("(\n") and cmd.endswith("\n)"), cmd[:80]
         phase = _phase_of(cmd)
         self.calls.append((phase, dict(envs or {})))
         output = self._outputs.get(phase, f"{phase} ok\n")
@@ -88,6 +91,8 @@ def _phase_of(cmd: str) -> str:
         return "push"  # push-sandbox script (clone + apply + commit + push + PR)
     if "gh pr view" in cmd and "git push origin" in cmd:
         return "push"  # fix-mode push (existing PR: fast-forward push, no create)
+    if "--force-with-lease" in cmd:
+        return "push"  # conflict-mode push (replaces the existing PR branch)
     if "git clone" in cmd or "git checkout -b" in cmd:
         return "setup"  # agent-sandbox clone + branch (no PR)
     if "cli/cli/releases" in cmd:
@@ -488,25 +493,92 @@ async def test_run_refuses_before_any_sandbox_without_an_agent_template() -> Non
     assert opens == []
 
 
-async def test_guard_skips_agent_and_push_when_open_pr_exists() -> None:
-    # The guard finds an existing open PR → the agent, extract, and the entire
-    # push sandbox never run; the result reports the existing PR as skipped.
-    agent = _FakeBackend(outputs={"guard": "SEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"})
+_GUARD_TWO_PRS = (
+    "SEIZU_PR_EXISTS=https://github.com/org/app/pull/8\nSEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"
+)
+
+
+async def test_guard_skips_agent_and_push_when_remediations_own_pr_is_open() -> None:
+    # The guard finds remediation's own open PR → the agent, extract, and the
+    # entire push sandbox never run; the result reports that PR as skipped.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
     opens: list[dict[str, Any]] = []
-    with _settings(), _patched_open([agent], opens):
+    owned = AsyncMock(return_value="https://github.com/org/app/pull/9")
+    with (
+        _settings(),
+        _patched_open([agent], opens),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", owned),
+    ):
         result = await run_remediation(**_TARGET)
 
     assert len(opens) == 1  # push sandbox never opened
     assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
     assert result.status == "skipped"
     assert result.pr_url == "https://github.com/org/app/pull/9"
+    assert owned.await_args.args == (
+        "org/app",
+        ["https://github.com/org/app/pull/8", "https://github.com/org/app/pull/9"],
+    )
 
 
-def test_guard_script_checks_for_open_pr() -> None:
+async def test_guard_does_not_skip_for_a_pr_someone_else_opened() -> None:
+    # A same-named branch someone else opened a PR from must not block the run.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/10\n"})
+    with (
+        _settings(),
+        _patched_open([agent, push], []),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", AsyncMock(return_value=None)),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert "agent" in [p for p, _ in agent.calls]
+    assert result.status == "completed"
+    assert result.pr_url == "https://github.com/org/app/pull/10"
+
+
+def test_guard_script_lists_every_open_pr_on_the_branch() -> None:
     guard = sandbox_remediation._GUARD_SCRIPT
     assert "gh pr list --head" in guard
     assert "--state open" in guard
+    assert "'.[].url'" in guard  # every match, not just the first
     assert "SEIZU_PR_EXISTS=" in guard
+    # A failed lookup fails the phase; it is never read as "no PR".
+    assert "|| true" not in guard
+    assert "set -euo pipefail" in guard
+
+
+async def test_a_failed_guard_lookup_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(fail_phase="guard")
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert (result.error or "").startswith("guard phase:")
+    assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
+    assert len(opens) == 1  # the push sandbox never opened
+
+
+async def test_the_push_refuses_to_overwrite_a_branch_a_pr_uses() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "https://github.com/org/app/pull/7\nSEIZU_BRANCH_HAS_PR\n"}, fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" in (result.error or "")
+    assert result.pr_url is None
+
+
+async def test_a_quoted_branch_marker_from_the_agent_is_not_a_refusal() -> None:
+    agent = _FakeBackend(outputs={"agent": "echo SEIZU_BRANCH_HAS_PR\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" not in (result.error or "")
 
 
 async def test_no_secrets_written_to_sandbox_files() -> None:
@@ -763,7 +835,7 @@ async def test_github_enterprise_host() -> None:
 
 
 def _patched_fork(mock: AsyncMock) -> Any:
-    return patch("reporting.services.github_checks.ensure_fork", mock)
+    return patch("reporting.services.remediation_tracking.ensure_fork", mock)
 
 
 async def test_fork_mode_pushes_to_the_fork_and_opens_a_cross_repo_pr() -> None:
@@ -869,15 +941,17 @@ def test_push_script_fork_branch_is_cross_repo() -> None:
     push = sandbox_remediation._PUSH_SCRIPT
     # Fork mode pushes the branch to the fork remote and opens the PR on the
     # target repo with a fork-owner-qualified head.
-    assert 'git push --force -u fork "$SEIZU_BRANCH"' in push
-    assert "${SEIZU_FORK_REPO%%/*}:$SEIZU_BRANCH" in push
+    assert "REMOTE=fork" in push
+    assert 'HEAD_OWNER="${SEIZU_FORK_REPO%%/*}"' in push
+    assert 'PR_HEAD="$HEAD_OWNER:$SEIZU_BRANCH"' in push
     # The fork's base branch is synced first so the shallow push finds its
     # ancestor objects server-side.
     assert "merge-upstream" in push
     # PR creation and the exists-fallback always address the target repo
-    # explicitly (two remotes exist in fork mode).
+    # explicitly (two remotes exist in fork mode), by the same qualified head:
+    # a bare branch name finds no PR whose head is on a fork.
     assert 'gh pr create --repo "$SEIZU_REPO"' in push
-    assert 'gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO"' in push
+    assert 'gh pr view "$PR_HEAD" --repo "$SEIZU_REPO"' in push
     assert "$GH_TOKEN" not in push
 
 
@@ -1126,7 +1200,14 @@ def test_push_script_applies_patch_in_a_fresh_clone_and_reports_pr_url() -> None
     assert "SEIZU_PR_URL=" in push
     assert "gh pr create" in push
     assert "gh auth setup-git" in push
-    assert "git push --force" in push
+    # Never a bare force push: an absent branch is only created (empty lease),
+    # and an existing one is replaced only at the commit observed, and only
+    # when no pull request uses it.
+    assert "git push --force " not in push
+    assert 'git push --force-with-lease="refs/heads/$SEIZU_BRANCH:$EXISTING"' in push
+    assert 'git ls-remote "$REMOTE" "refs/heads/$SEIZU_BRANCH"' in push
+    assert "--state all" in push
+    assert "SEIZU_BRANCH_HAS_PR" in push
     # gh's helper supplies auth; the token is never in the push command.
     assert "$GH_TOKEN" not in push
     # The agent-written title file wins over the fallback env title.
@@ -1409,3 +1490,271 @@ def test_fix_push_script_fast_forwards_without_force_or_pr_create() -> None:
     assert "--force" not in push  # fast-forward only; a race fails loudly
     assert "gh pr view" in push and "SEIZU_PR_URL=" in push
     assert "$GH_TOKEN" not in push
+
+
+# ---------------------------------------------------------------------------
+# Conflict mode: rebuild an existing PR's change on its moved base branch
+# ---------------------------------------------------------------------------
+
+_HEAD_SHA = "a" * 40
+_BASE_SHA = "b" * 40
+_CONFLICT_TARGET: dict[str, Any] = {
+    "repo": "org/app",
+    "base_branch": "main",
+    "branch_name": "seizu/dependency-update/pip-requests-2.32.4",
+    "head_repo": "seizu-bot/app",
+    "expected_head_sha": _HEAD_SHA,
+    "prompt": "Resolve the conflicts.",
+    "commit_title": "Bump requests from 2.31.0 to 2.32.4",
+}
+_CONFLICTED_SETUP = f"SEIZU_BASE_SHA={_BASE_SHA}\nConflicting files:\nuv.lock\n"
+
+
+async def test_conflict_fix_keeps_the_token_out_of_the_agent_and_pushes_from_a_fresh_sandbox() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent, push], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 2
+    assert [p for p, _ in agent.calls] == ["install", "setup", "agent", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    envs = dict(agent.calls)
+    assert envs["setup"]["GH_TOKEN"] == _GH_TOKEN  # before any untrusted code
+    assert envs["setup"]["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert envs["setup"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert envs["agent"] == {"ANTHROPIC_API_KEY": _AGENT_KEY}
+    assert "GH_TOKEN" not in envs["extract"]
+    push_env = dict(push.calls)["push"]
+    assert push_env["GH_TOKEN"] == _GH_TOKEN
+    assert push_env["SEIZU_BASE_SHA"] == _BASE_SHA  # the base the change was rebuilt on
+    assert push_env["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert push_env["SEIZU_COMMIT_TITLE"] == "Bump requests from 2.31.0 to 2.32.4"
+    assert push_env["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert push_env["SEIZU_REPO"] == "org/app"
+    assert result.status == "completed"
+    assert result.pushed is True
+    assert result.pr_url == "https://github.com/org/app/pull/42"
+
+
+async def test_conflict_fix_without_conflicts_skips_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert [p for p, _ in agent.calls] == ["install", "setup", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    assert result.status == "completed"
+
+
+async def test_conflict_fix_prompt_carries_the_conflict_footer() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent, _FakeBackend()], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+
+    prompt = " ".join(agent.files[sandbox_agent.PROMPT_PATH].split())
+    assert "Security boundary" in prompt
+    assert "git merge --squash" in prompt
+    assert "Leave no conflict markers" in prompt
+    assert "do NOT push" in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in agent.files
+
+
+@pytest.mark.parametrize(
+    ("phase", "output", "message"),
+    [
+        ("setup", "SEIZU_HEAD_MOVED\n", "moved after it was observed"),
+        ("setup", "SEIZU_NO_MERGE_BASE\n", "shares no history"),
+        ("setup", f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CHANGES\n", "already on the base branch"),
+        ("extract", "SEIZU_UNRESOLVED_CONFLICTS\n", "left merge conflicts unresolved"),
+    ],
+)
+async def test_conflict_fix_reports_why_it_stopped(phase: str, output: str, message: str) -> None:
+    outputs = {"setup": _CONFLICTED_SETUP, phase: output}
+    agent = _FakeBackend(outputs=outputs, fail_phase=phase)
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 1  # nothing was pushed
+    assert result.status == "failed"
+    assert message in (result.error or "")
+    assert (result.error or "").startswith(f"{phase} phase:")
+
+
+async def test_conflict_fix_ignores_markers_quoted_by_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP, "agent": "echo SEIZU_HEAD_MOVED\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert result.status == "failed"
+    assert "moved" not in (result.error or "")
+    assert (result.error or "").startswith("push phase:")
+
+
+async def test_conflict_fix_needs_the_base_commit_from_setup() -> None:
+    agent = _FakeBackend(outputs={"setup": "Conflicting files:\nuv.lock\n"})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+    assert result.status == "failed"
+    assert "no base commit" in (result.error or "")
+    assert [p for p, _ in agent.calls] == ["install", "setup"]
+
+
+@pytest.mark.parametrize("head_sha", ["", "abc", "A" * 40, "a" * 39 + ";"])
+async def test_conflict_fix_refuses_an_invalid_head_before_any_sandbox(head_sha: str) -> None:
+    backend = _FakeBackend()
+    with _settings(), _patched_backend(backend):
+        result = await run_conflict_fix(**{**_CONFLICT_TARGET, "expected_head_sha": head_sha})
+    assert result.status == "failed"
+    assert backend.calls == []
+
+
+async def test_conflict_fix_never_ensures_a_fork() -> None:
+    ensure = AsyncMock(return_value="seizu-bot/other")
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend()
+    with _settings(REMEDIATION_USE_FORK=True), _patched_fork(ensure), _patched_open([agent, push], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+    ensure.assert_not_called()
+    assert dict(push.calls)["push"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+
+
+def test_conflict_setup_rebuilds_the_change_on_the_base_without_pushing() -> None:
+    setup = sandbox_remediation._CONFLICT_SETUP_SCRIPT
+    assert '--branch "$SEIZU_BASE_BRANCH"' in setup
+    assert '"$SEIZU_EXPECTED_HEAD"' in setup  # the observed head is checked first
+    assert "git merge --squash" in setup
+    assert "SEIZU_BASE_SHA=" in setup
+    assert "git push" not in setup
+    assert "github.com" not in setup
+
+
+def test_conflict_extract_has_no_token_and_rejects_conflict_markers() -> None:
+    extract = sandbox_remediation._CONFLICT_EXTRACT_SCRIPT
+    assert "$GH_TOKEN" not in extract
+    assert "--diff-filter=U" in extract
+    assert "<<<<<<<" in extract
+    assert "origin/$SEIZU_BASE_BRANCH..HEAD" in extract
+
+
+def test_conflict_push_replaces_the_branch_only_at_the_observed_head() -> None:
+    push = sandbox_remediation._CONFLICT_PUSH_SCRIPT
+    assert 'LEASE="refs/heads/$SEIZU_BRANCH:$SEIZU_EXPECTED_HEAD"' in push
+    assert push.count('--force-with-lease="$LEASE"') == 2  # the full-history retry is leased too
+    assert 'git checkout -q -b "$SEIZU_BRANCH" "$SEIZU_BASE_SHA"' in push
+    assert "git apply" in push
+    assert "gh pr create" not in push
+    assert "$GH_TOKEN" not in push
+
+
+async def test_a_phase_scripts_exit_does_not_reach_the_login_shell(tmp_path):
+    """A failing ~/.bash_logout must not replace a phase script's exit status.
+
+    Bash runs it when a login shell executes the ``exit`` builtin, as a sandbox
+    command's shell is; the agent image's logout fails without a terminal.
+    """
+    import asyncio
+    import os
+
+    (tmp_path / ".bash_logout").write_text("false\n")
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+
+    async def status(command: str) -> int:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", "-l", "-c", command, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        )
+        return await proc.wait()
+
+    succeeding = "set -euo pipefail\necho Conflicting files:\nexit 0\n"
+    assert await status(succeeding) == 1  # what the bare script did
+    assert await status(sandbox_remediation.in_subshell(succeeding)) == 0
+    assert await status(sandbox_remediation.in_subshell("exit 7")) == 7
+    assert await status(sandbox_remediation.in_subshell("set -e\nfalse\necho unreachable")) == 1
+
+
+async def test_the_agent_start_hook_runs_just_before_the_agent_with_the_rebuilt_on_base() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    seen: list[tuple[str, list[str]]] = []
+
+    async def hook(base_sha: str) -> None:
+        seen.append((base_sha, [phase for phase, _ in agent.calls]))
+
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    assert seen == [(_BASE_SHA, ["install", "setup"])]
+    assert (result.agent_ran, result.base_sha) == (True, _BASE_SHA)
+
+
+async def test_without_conflicts_the_hook_never_runs_and_the_result_says_so() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran, result.base_sha) == ("completed", False, _BASE_SHA)
+
+
+async def test_a_run_that_fails_before_the_agent_reports_it_never_ran() -> None:
+    agent = _FakeBackend(fail_phase="setup")
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran) == ("failed", False)
+
+
+async def test_a_failing_agent_start_hook_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=AsyncMock(side_effect=RuntimeError("db")))
+
+    assert [phase for phase, _ in agent.calls] == ["install", "setup"]
+    assert result.status == "failed"
+    assert (result.error or "").startswith("agent_start phase:")
+    assert result.agent_ran is False
+
+
+@pytest.mark.parametrize(
+    ("head_repo", "expected_head"),
+    [
+        ("bot-forks/app", "bot-forks:seizu/dependency-update/pip-requests-2.32.4"),
+        ("org/app", "seizu/dependency-update/pip-requests-2.32.4"),
+    ],
+)
+async def test_fix_pushes_look_the_pr_up_by_its_head_owner(tmp_path, head_repo: str, expected_head: str) -> None:
+    """A bare branch name finds no PR whose head is on a fork, so a fork push named the PR's owner."""
+    import asyncio
+    import os
+
+    for script in (sandbox_remediation._FIX_PUSH_SCRIPT, sandbox_remediation._CONFLICT_PUSH_SCRIPT):
+        assert sandbox_remediation._PR_LOOKUP in script
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "https://github.com/org/app/pull/for/$3"\n')  # gh pr view <head> ...
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SEIZU_REPO": "org/app",
+        "SEIZU_HEAD_REPO": head_repo,
+        "SEIZU_BRANCH": "seizu/dependency-update/pip-requests-2.32.4",
+    }
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        "-c",
+        f'set -euo pipefail\n{sandbox_remediation._PR_LOOKUP}echo "$PR_URL"',
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    out, _ = await proc.communicate()
+
+    assert proc.returncode == 0
+    assert out.decode().strip() == f"https://github.com/org/app/pull/for/{expected_head}"

@@ -31,8 +31,8 @@ credentials from the VM's metadata service (SBX-022).
 
 Fork mode (``REMEDIATION_USE_FORK=true``, or ``SMOKE_FORK=1`` to force it for
 one run) exercises the fork path instead: the worker ensures the bot fork via
-the real ``github_checks.ensure_fork`` (creation, readiness poll,
-``REMEDIATION_FORK_ORG``), and the push sandbox syncs the fork's base branch
+the real ``remediation_tracking.ensure_fork`` (reusing the recorded fork,
+adopting or creating one, readiness poll, ``REMEDIATION_FORK_ORG``), and the push sandbox syncs the fork's base branch
 (merge-upstream) and pushes/deletes the branch on the **fork** — ``SMOKE_REPO``
 then only needs read/fork access, not push. PR creation is not exercised in
 either mode (the smoke test never opens PRs on the target repo).
@@ -51,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from reporting import settings  # noqa: E402
 from reporting.services import (
-    github_checks,  # noqa: E402
+    remediation_tracking,  # noqa: E402
     sandbox_agent,  # noqa: E402
 )
 from reporting.services import sandbox_remediation as sr  # noqa: E402
@@ -196,7 +196,7 @@ async def _run() -> int:
     if settings.REMEDIATION_USE_FORK or os.environ.get("SMOKE_FORK"):
         print(f"Fork mode: ensuring fork of {repo} (org={settings.REMEDIATION_FORK_ORG or '(token user)'})")
         try:
-            fork_repo = await github_checks.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
+            fork_repo = await remediation_tracking.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
         except Exception as exc:  # noqa: BLE001
             return _fail(f"ensure_fork failed: {mask(str(exc))[:800]}")
         if not sr._REPO_FULLNAME_RE.match(fork_repo):
@@ -210,7 +210,9 @@ async def _run() -> int:
 
     async def run(backend: SandboxBackend, name: str, script: str, envs: dict[str, str]) -> str:
         print(f"\n===== {name} =====")
-        return await backend.run_bash_streaming(script, timeout_seconds=300, on_output=on_output, envs=envs)
+        return await backend.run_bash_streaming(
+            sr.in_subshell(script), timeout_seconds=300, on_output=on_output, envs=envs
+        )
 
     print(
         f"Smoke test: repo={repo} host={host} branch={branch} "
@@ -301,7 +303,7 @@ async def _run_proxy() -> int:
     ) -> str:
         print(f"\n===== {name} =====")
         return await backend.run_bash_streaming(
-            script, timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
+            sr.in_subshell(script), timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
         )
 
     # Say which template is under test: nothing inspects it, so this line is
