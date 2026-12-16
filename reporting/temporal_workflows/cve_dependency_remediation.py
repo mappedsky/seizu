@@ -13,7 +13,9 @@ checks it runs the CI-fix activity (bounded by ``ci_fix_max_attempts``): the
 coding agent either pushes fixes — after which the watch resumes for the
 re-triggered checks — or posts a comment explaining that the failures are
 unrelated to the dependency change. Everything stays sequential on purpose:
-it bounds concurrent coding-agent spend per run.
+it bounds concurrent coding-agent spend per run. When the run is done with a
+PR it opened, it records so on the tracked row, and reconciliation takes the
+PR over from then on (WF-014).
 """
 
 from datetime import timedelta
@@ -24,6 +26,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from reporting.temporal_workflows.activities import (
+        end_remediation_run_watch,
         get_pr_ci_status,
         run_dependency_ci_fix,
         run_dependency_remediation,
@@ -44,6 +47,9 @@ _MAX_STATUS_ERRORS = 3
 # Polls returning "no checks at all" tolerated before concluding the repo has
 # no CI on this PR — right after a push, CI may not have registered runs yet.
 _MAX_EMPTY_POLLS = 3
+# Gates the call recording the end of a run's watch on the tracked row: a
+# history recorded without it replays without the call.
+_RUN_WATCH_END_PATCH = "remediation-run-watch-end-v1"
 
 
 @workflow.defn(name="cve_dependency_remediation")
@@ -63,6 +69,7 @@ class CveDependencyRemediationWorkflow:
                         cves=by_dependency[(repo, package)],
                         creator_user_id=input.creator_user_id,
                         scheduled_query_id=input.scheduled_query_id,
+                        open_vulnerabilities_cypher=input.open_vulnerabilities_cypher,
                     ),
                     start_to_close_timeout=timedelta(seconds=input.timeout_seconds + 60),
                     # The sandbox run heartbeats on every output chunk and at
@@ -71,8 +78,8 @@ class CveDependencyRemediationWorkflow:
                     heartbeat_timeout=timedelta(seconds=300),
                     # A retry repeats a very expensive coding-agent session and
                     # risks duplicate PRs — record the failure instead. Manual
-                    # re-runs are safe: deterministic branch names mean the run
-                    # updates the existing PR rather than opening another.
+                    # re-runs are safe: the run converges on the tracked PR for
+                    # the package rather than opening another (WF-012).
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
             except ActivityError as exc:
@@ -87,8 +94,9 @@ class CveDependencyRemediationWorkflow:
                 )
                 continue
             # Watch CI only on a freshly pushed PR. A "skipped" run means an
-            # earlier run's PR already exists — that run watched it (re-checking
-            # here would re-trigger fixes/comments on every schedule tick).
+            # earlier run's PR already exists — that run watched it, and the
+            # reconciliation schedule follows it up within its recorded budget
+            # (re-checking here would re-trigger fixes/comments every tick).
             if input.ci_watch_max_seconds > 0 and result.status == "completed" and result.pr_url:
                 await self._watch_pr_ci(result, input)
                 workflow.logger.info(
@@ -97,8 +105,22 @@ class CveDependencyRemediationWorkflow:
                     result.ci_status,
                     f" ({result.ci_detail})" if result.ci_detail else "",
                 )
+            if result.status == "completed" and result.tracking_id and workflow.patched(_RUN_WATCH_END_PATCH):
+                await self._end_watch(result.tracking_id)
             results.append(result)
         return CveDependencyRemediationResult(per_dependency=results)
+
+    async def _end_watch(self, tracking_id: str) -> None:
+        """Hand the PR this run opened to reconciliation; a failure only delays that."""
+        try:
+            await workflow.execute_activity(
+                end_remediation_run_watch,
+                tracking_id,
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+        except ActivityError as exc:
+            workflow.logger.warning("could not record the end of the watch on %s: %s", tracking_id, exc)
 
     async def _watch_pr_ci(self, result: DependencyRemediationResult, input: CveDependencyRemediationInput) -> None:
         """Poll one PR's checks until they settle; record the outcome on ``result``."""
@@ -178,6 +200,7 @@ class CveDependencyRemediationWorkflow:
                         creator_user_id=input.creator_user_id,
                         scheduled_query_id=input.scheduled_query_id,
                         ignored=status.ignored,
+                        head_sha=status.head_sha,
                     ),
                     start_to_close_timeout=timedelta(seconds=input.timeout_seconds + 60),
                     heartbeat_timeout=timedelta(seconds=300),

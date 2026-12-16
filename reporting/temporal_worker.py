@@ -19,6 +19,7 @@ from reporting import (
 from reporting.services import (
     chat_schedules,
     encryption,
+    remediation_reconcile_schedule,
     sandbox_bedrock_runtime,
     session_reaper_schedule,
     telemetry,
@@ -28,6 +29,7 @@ from reporting.temporal_workflows.activities import (
     build_code_workflow_input,
     check_configured_workflow_watch,
     check_scheduled_chat_watch,
+    end_remediation_run_watch,
     execute_configured_activity,
     execute_configured_query,
     finalize_chat_turn,
@@ -35,13 +37,16 @@ from reporting.temporal_workflows.activities import (
     load_configured_workflow,
     load_scheduled_chat,
     normalize_code_workflow_output,
+    plan_remediation_reconcile_pass,
     reap_idle_sessions,
+    reconcile_remediation_pull_request,
     record_configured_workflow_result,
     record_scheduled_chat_run_result,
     run_agent_chat_session,
     run_chat_turn,
     run_chat_worker_step,
     run_dependency_ci_fix,
+    run_dependency_conflict_fix,
     run_dependency_remediation,
     run_repo_cve_chat,
     run_scheduled_chat_session,
@@ -59,6 +64,7 @@ from reporting.temporal_workflows.configured_workflow import (
 )
 from reporting.temporal_workflows.cve_dependency_remediation import CveDependencyRemediationWorkflow
 from reporting.temporal_workflows.cve_repo_report import CveRepoReportWorkflow
+from reporting.temporal_workflows.remediation_reconcile import RemediationReconcileWorkflow
 from reporting.temporal_workflows.scheduled_chat import ScheduledChatWatchPoll, ScheduledChatWorkflow
 from reporting.temporal_workflows.session_reap import SessionReapWorkflow
 from reporting.worker_bootstrap import chat_worker_resources, install_shutdown_handlers
@@ -108,6 +114,7 @@ async def _run_worker() -> None:
                 ScheduledChatWatchPoll,
                 AgentChatWorkflow,
                 SessionReapWorkflow,
+                RemediationReconcileWorkflow,
             ],
             activities=[
                 load_configured_workflow,
@@ -122,6 +129,7 @@ async def _run_worker() -> None:
                 run_dependency_remediation,
                 get_pr_ci_status,
                 run_dependency_ci_fix,
+                run_dependency_conflict_fix,
                 load_scheduled_chat,
                 check_scheduled_chat_watch,
                 finalize_chat_turn,
@@ -131,6 +139,9 @@ async def _run_worker() -> None:
                 record_scheduled_chat_run_result,
                 run_agent_chat_session,
                 reap_idle_sessions,
+                plan_remediation_reconcile_pass,
+                end_remediation_run_watch,
+                reconcile_remediation_pull_request,
             ],
         )
         logger.info(
@@ -148,6 +159,7 @@ async def _run_worker() -> None:
             # it from every replica is safe -- the id is fixed and the call is
             # idempotent.
             await session_reaper_schedule.reconcile()
+            await remediation_reconcile_schedule.reconcile()
             reconcile_task = asyncio.create_task(_reconcile_loop())
             # Takes minutes when it changes anything, so beside the worker rather
             # than before it; a no-op unless the bedrock sandbox is in use, and

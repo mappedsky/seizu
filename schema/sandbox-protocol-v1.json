@@ -62,6 +62,30 @@
             "result": {
                 "$ref": "#/$defs/WipeResult"
             }
+        },
+        "exec_start": {
+            "args": {
+                "$ref": "#/$defs/ExecStartArgs"
+            },
+            "result": {
+                "$ref": "#/$defs/ExecStartResult"
+            }
+        },
+        "exec_read": {
+            "args": {
+                "$ref": "#/$defs/ExecReadArgs"
+            },
+            "result": {
+                "$ref": "#/$defs/ExecReadResult"
+            }
+        },
+        "exec_kill": {
+            "args": {
+                "$ref": "#/$defs/ExecKillArgs"
+            },
+            "result": {
+                "$ref": "#/$defs/ExecKillResult"
+            }
         }
     },
     "oneOf": [
@@ -135,7 +159,7 @@
                     "type": "array"
                 },
                 "capabilities": {
-                    "description": "Optional features; none are defined in v1.",
+                    "description": "Optional features the image implements. v1 defines one: 'exec' (the exec_* ops).",
                     "items": {
                         "type": "string"
                     },
@@ -434,6 +458,157 @@
             "title": "WipeResult",
             "type": "object"
         },
+        "ExecStartArgs": {
+            "properties": {
+                "id": {
+                    "description": "Seizu's id for the command. Starting an id that already exists starts nothing.",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "title": "Id",
+                    "type": "string"
+                },
+                "command": {
+                    "description": "Run as `bash -c`, in a process group of its own, stdin from /dev/null.",
+                    "title": "Command",
+                    "type": "string"
+                },
+                "cwd": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "description": "Working directory; $HOME when omitted.",
+                    "title": "Cwd"
+                },
+                "env": {
+                    "additionalProperties": {
+                        "type": "string"
+                    },
+                    "description": "Added to the image's environment for this command only. May hold credentials: never log it, and keep none of it once the process has started.",
+                    "title": "Env",
+                    "type": "object"
+                }
+            },
+            "required": [
+                "id",
+                "command"
+            ],
+            "title": "ExecStartArgs",
+            "type": "object"
+        },
+        "ExecStartResult": {
+            "properties": {
+                "started": {
+                    "description": "False when a command with this id already existed, which is left as it is.",
+                    "title": "Started",
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "started"
+            ],
+            "title": "ExecStartResult",
+            "type": "object"
+        },
+        "ExecReadArgs": {
+            "properties": {
+                "id": {
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "title": "Id",
+                    "type": "string"
+                },
+                "offset": {
+                    "default": 0,
+                    "description": "Byte offset into the command's output to read from.",
+                    "minimum": 0,
+                    "title": "Offset",
+                    "type": "integer"
+                },
+                "wait_seconds": {
+                    "default": 0,
+                    "description": "Wait up to this long for output past `offset`, or for the command to end, before answering.",
+                    "minimum": 0,
+                    "title": "Wait Seconds",
+                    "type": "integer"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "title": "ExecReadArgs",
+            "type": "object"
+        },
+        "ExecReadResult": {
+            "properties": {
+                "output_b64": {
+                    "default": "",
+                    "description": "The command's interleaved stdout and stderr from `offset` on, base64-encoded; may be partial.",
+                    "title": "Output B64",
+                    "type": "string"
+                },
+                "next_offset": {
+                    "description": "Offset to read from next: `offset` plus the bytes returned.",
+                    "title": "Next Offset",
+                    "type": "integer"
+                },
+                "done": {
+                    "description": "True once the command has exited and every byte of its output has been returned.",
+                    "title": "Done",
+                    "type": "boolean"
+                },
+                "exit_code": {
+                    "anyOf": [
+                        {
+                            "type": "integer"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "description": "The command's exit status, once `done`.",
+                    "title": "Exit Code"
+                }
+            },
+            "required": [
+                "next_offset",
+                "done"
+            ],
+            "title": "ExecReadResult",
+            "type": "object"
+        },
+        "ExecKillArgs": {
+            "properties": {
+                "id": {
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "title": "Id",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "title": "ExecKillArgs",
+            "type": "object"
+        },
+        "ExecKillResult": {
+            "properties": {
+                "killed": {
+                    "description": "True when the command was still running and has been killed.",
+                    "title": "Killed",
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "killed"
+            ],
+            "title": "ExecKillResult",
+            "type": "object"
+        },
         "Op": {
             "description": "Every operation an image must implement.",
             "enum": [
@@ -443,7 +618,10 @@
                 "read_file",
                 "write_file",
                 "list_files",
-                "wipe"
+                "wipe",
+                "exec_start",
+                "exec_read",
+                "exec_kill"
             ],
             "title": "Op",
             "type": "string"

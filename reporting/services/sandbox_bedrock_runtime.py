@@ -1,15 +1,16 @@
-"""Provision the Amazon Bedrock AgentCore runtime that hosts sandboxes.
+"""Provision the Amazon Bedrock AgentCore runtimes that host sandboxes.
 
-:func:`reconcile_runtime` makes the runtime named
-:func:`sandbox_bedrock.runtime_name` match the ``SANDBOX_BEDROCK_*`` settings:
-it creates the runtime when it is missing and updates it only when what is
-deployed differs from what is configured. It runs in the Temporal worker at
-startup; web processes never write, they only look the runtime up
-(:func:`sandbox_bedrock.resolve_runtime_arn`).
+There are two, each a :class:`sandbox_bedrock.RuntimeSpec`: the chat sandbox's
+(``SANDBOX_BEDROCK_*``) and the coding agent's (``SANDBOX_AGENT_BEDROCK_*``).
+:func:`reconcile_runtime` makes one match its settings: it creates the runtime
+when it is missing and updates it only when what is deployed differs from what
+is configured. It runs in the Temporal worker at startup; web processes never
+write, they only look a runtime up (:func:`sandbox_bedrock.resolve_runtime_arn`).
 
-With ``SANDBOX_BEDROCK_MANAGE_RUNTIME=false`` an operator owns the runtime and
-Seizu only reads it: :func:`check_operator_runtime` verifies that the version
-the configured endpoint serves mounts the workspace Seizu deletes and reaps.
+With ``<prefix>_MANAGE_RUNTIME=false`` an operator owns the runtime and Seizu
+only reads it: :func:`check_operator_runtime` verifies that the version the
+configured endpoint serves mounts the workspace Seizu deletes and reaps (or, for
+the coding agent's, mounts none).
 
 Every Create/Update carries a ``clientToken`` derived from the configuration it
 applies and the version it replaces, so worker replicas starting together send
@@ -29,6 +30,7 @@ import time
 from typing import Any
 
 from reporting.services import sandbox_bedrock
+from reporting.services.sandbox_bedrock import RuntimeSpec
 from reporting.services.sandbox_protocol import WORKSPACE_MOUNT
 
 logger = logging.getLogger(__name__)
@@ -40,10 +42,14 @@ _POLL_SECONDS = 10.0
 _PLATFORM_VERSION = "V2"
 
 
-def _filesystem_configuration() -> dict[str, Any]:
+def _filesystem_configuration(spec: RuntimeSpec | None = None) -> dict[str, Any] | None:
+    """The workspace mount ``spec`` (the chat sandbox's by default) needs, or ``None`` for none."""
     from reporting import settings
 
-    if sandbox_bedrock.storage_mode() == "s3":
+    spec = spec or sandbox_bedrock.sandbox_runtime()
+    if spec.storage == "none":
+        return None
+    if spec.storage == "s3":
         mount: dict[str, Any] = {
             "bucket": settings.SANDBOX_BEDROCK_S3_BUCKET,
             "mountPath": WORKSPACE_MOUNT,
@@ -59,32 +65,34 @@ def _filesystem_configuration() -> dict[str, Any]:
     return {"sessionStorage": {"mountPath": WORKSPACE_MOUNT}}
 
 
-def desired_configuration() -> dict[str, Any]:
-    """The runtime fields Seizu manages, as Create/Update request parameters."""
-    from reporting import settings
+def desired_configuration(spec: RuntimeSpec | None = None) -> dict[str, Any]:
+    """The runtime fields Seizu manages, as Create/Update request parameters.
 
-    if settings.SANDBOX_BEDROCK_SUBNETS:
+    A runtime with no storage carries no ``filesystemConfigurations`` at all;
+    :func:`differences` notices one that has gained a mount.
+    """
+    spec = spec or sandbox_bedrock.sandbox_runtime()
+    if spec.subnets:
         network: dict[str, Any] = {
             "networkMode": "VPC",
-            "networkModeConfig": {
-                "subnets": list(settings.SANDBOX_BEDROCK_SUBNETS),
-                "securityGroups": list(settings.SANDBOX_BEDROCK_SECURITY_GROUPS),
-            },
+            "networkModeConfig": {"subnets": list(spec.subnets), "securityGroups": list(spec.security_groups)},
         }
     else:
         network = {"networkMode": "PUBLIC"}
-    return {
-        "agentRuntimeArtifact": {"containerConfiguration": {"containerUri": settings.SANDBOX_BEDROCK_IMAGE}},
-        "roleArn": settings.SANDBOX_BEDROCK_ROLE_ARN,
+    desired: dict[str, Any] = {
+        "agentRuntimeArtifact": {"containerConfiguration": {"containerUri": spec.image}},
+        "roleArn": spec.role_arn,
         "networkConfiguration": network,
         "protocolConfiguration": {"serverProtocol": "HTTP"},
         "lifecycleConfiguration": {
-            "idleRuntimeSessionTimeout": settings.SANDBOX_SESSION_TIMEOUT_SECONDS,
-            "maxLifetime": settings.SANDBOX_BEDROCK_MAX_LIFETIME_SECONDS,
+            "idleRuntimeSessionTimeout": spec.idle_timeout_seconds,
+            "maxLifetime": spec.max_lifetime_seconds,
         },
-        "filesystemConfigurations": [_filesystem_configuration()],
         "platformVersion": _PLATFORM_VERSION,
     }
+    if (mount := _filesystem_configuration(spec)) is not None:
+        desired["filesystemConfigurations"] = [mount]
+    return desired
 
 
 def _matches(desired: Any, current: Any) -> bool:
@@ -107,6 +115,8 @@ def _matches(desired: Any, current: Any) -> bool:
 def differences(desired: dict[str, Any], current: dict[str, Any]) -> list[str]:
     """Names of the managed fields whose deployed value differs from the configured one."""
     changed = [key for key, value in desired.items() if not _matches(value, current.get(key))]
+    if "filesystemConfigurations" not in desired and current.get("filesystemConfigurations"):
+        changed.append("filesystemConfigurations")
     if not (current.get("metadataConfiguration") or {}).get("requireMMDSV2"):
         changed.append("metadataConfiguration")
     return changed
@@ -137,14 +147,16 @@ async def _wait_ready(runtime_id: str) -> dict[str, Any]:
         await asyncio.sleep(_POLL_SECONDS)
 
 
-async def _update(runtime: dict[str, Any], desired: dict[str, Any], changed: list[str]) -> dict[str, Any]:
+async def _update(
+    runtime: dict[str, Any], desired: dict[str, Any], changed: list[str], spec: RuntimeSpec
+) -> dict[str, Any]:
     runtime_id = str(runtime["agentRuntimeId"])
     logger.warning(
         "Updating sandbox runtime %s (%s). This creates a new runtime version%s.",
         runtime.get("agentRuntimeName"),
         ", ".join(changed),
         "; with session storage every sandbox starts again with an empty workspace"
-        if sandbox_bedrock.storage_mode() != "s3"
+        if spec.storage == "session"
         else "",
     )
     client = sandbox_bedrock.control_client()
@@ -158,32 +170,53 @@ async def _update(runtime: dict[str, Any], desired: dict[str, Any], changed: lis
     return await _wait_ready(runtime_id)
 
 
-async def reconcile_runtime() -> dict[str, Any] | None:
-    """Create or update the sandbox runtime to match settings; return it when READY.
+def runtime_wanted(spec: RuntimeSpec) -> bool:
+    """Whether this deployment runs sandboxes on ``spec``'s runtime at all.
 
-    Does nothing (returns ``None``) unless the sandbox is enabled on the bedrock
-    provider. With ``SANDBOX_BEDROCK_MANAGE_RUNTIME=false`` it changes nothing
-    either: it checks the operator's runtime, so a problem is reported at
-    startup rather than at the first sandbox, and returns ``None``.
+    The chat sandbox's when the sandbox is enabled on the bedrock provider; the
+    coding agent's when the agent runs on bedrock and its runtime is configured
+    (:func:`sandbox_agent.bedrock_runtime_configured`), validly -- a deployment
+    that only runs chat on bedrock must not be told about a runtime it never
+    asked for, and an invalid configuration is reported, not sent to AWS.
     """
     from reporting import settings
+    from reporting.services import sandbox_agent
+
+    if spec.kind == "agent":
+        return (
+            sandbox_agent.sandbox_provider() == "bedrock"
+            and sandbox_agent.bedrock_runtime_configured()
+            and not settings.sandbox_agent_bedrock_configuration_errors()
+        )
+    return settings.SANDBOX_ENABLED and settings.SANDBOX_PROVIDER == "bedrock"
+
+
+async def reconcile_runtime(spec: RuntimeSpec | None = None) -> dict[str, Any] | None:
+    """Create or update a runtime (the chat sandbox's by default) to match settings; return it when READY.
+
+    Does nothing (returns ``None``) unless the runtime is wanted
+    (:func:`runtime_wanted`). With ``<prefix>_MANAGE_RUNTIME=false`` it changes
+    nothing either: it checks the operator's runtime, so a problem is reported
+    at startup rather than at the first sandbox, and returns ``None``.
+    """
     from reporting.services.sandbox_backend import deployment_id
 
-    if not (settings.SANDBOX_ENABLED and settings.SANDBOX_PROVIDER == "bedrock"):
+    spec = spec or sandbox_bedrock.sandbox_runtime()
+    if not runtime_wanted(spec):
         return None
-    if not settings.SANDBOX_BEDROCK_MANAGE_RUNTIME:
-        await sandbox_bedrock.resolve_runtime_arn()
+    if not spec.manage:
+        await sandbox_bedrock.resolve_runtime_arn(spec)
         return None
-    name = sandbox_bedrock.runtime_name()
-    desired = desired_configuration()
-    summary = await sandbox_bedrock.run_blocking(sandbox_bedrock.find_runtime)
+    name = spec.name
+    desired = desired_configuration(spec)
+    summary = await sandbox_bedrock.run_blocking(sandbox_bedrock.find_runtime, spec)
     if summary is None:
         logger.info("Creating sandbox runtime %s", name)
         client = sandbox_bedrock.control_client()
         created = await sandbox_bedrock.run_blocking(
             client.create_agent_runtime,
             agentRuntimeName=name,
-            description="Seizu chat sandbox (seizu-sandbox/1)",
+            description=spec.description,
             tags={"seizu:deployment": deployment_id()},
             clientToken=_client_token("create", name, desired),
             **desired,
@@ -203,7 +236,7 @@ async def reconcile_runtime() -> dict[str, Any] | None:
     # also runs once right after creation.
     changed = differences(desired, runtime)
     if changed:
-        runtime = await _update(runtime, desired, changed)
+        runtime = await _update(runtime, desired, changed, spec)
     logger.info(
         "Sandbox runtime ready",
         extra={"runtime": name, "runtime_version": runtime.get("agentRuntimeVersion", "")},
@@ -211,19 +244,35 @@ async def reconcile_runtime() -> dict[str, Any] | None:
     return runtime
 
 
-async def reconcile_in_background() -> None:
-    """:func:`reconcile_runtime`, with failures logged rather than raised.
-
-    Run as a task beside the worker: provisioning takes minutes, and the
-    worker's other activities must not wait on it. Until it succeeds, opening a
-    sandbox fails the way it does with no runtime at all.
-    """
+async def _reconcile_logged(spec: RuntimeSpec) -> None:
     try:
-        await reconcile_runtime()
+        await reconcile_runtime(spec)
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.exception("Sandbox runtime reconciliation failed; Bedrock sandboxes are unavailable until it succeeds")
+        logger.exception(
+            "Sandbox runtime %s reconciliation failed; its Bedrock sandboxes are unavailable until it succeeds",
+            spec.name,
+        )
+
+
+async def reconcile_in_background() -> None:
+    """:func:`reconcile_runtime` for both runtimes, with failures logged rather than raised.
+
+    Run as a task beside the worker: provisioning takes minutes, and the
+    worker's other activities must not wait on it. Until a runtime is ready,
+    opening one of its sandboxes fails the way it does with no runtime at all.
+    The two are independent, so one failing does not hold up the other.
+    """
+    from reporting.services import sandbox_agent
+
+    if sandbox_agent.sandbox_provider() == "bedrock" and (error := sandbox_agent.agent_config_error()) is not None:
+        if sandbox_agent.bedrock_runtime_configured():
+            logger.warning("The coding agent cannot run on Bedrock as configured: %s", error)
+    await asyncio.gather(
+        _reconcile_logged(sandbox_bedrock.sandbox_runtime()),
+        _reconcile_logged(sandbox_bedrock.agent_runtime()),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -240,30 +289,40 @@ def _describe_mount(mount: dict[str, Any]) -> str:
     return ", ".join(sorted(mount)) or "nothing"
 
 
-def operator_runtime_findings(runtime: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """``(problems, warnings)`` for serving sandboxes from this runtime version.
+def operator_runtime_findings(runtime: dict[str, Any], spec: RuntimeSpec | None = None) -> tuple[list[str], list[str]]:
+    """``(problems, warnings)`` for serving ``spec``'s sandboxes from this runtime version.
 
     A problem makes the version unusable as configured: the workspace it mounts
-    is not the one Seizu deletes and reaps, it does not speak HTTP, or it has
-    internet access nobody accepted. A warning is worth an operator's attention
-    but does not stop sandboxes.
+    is not the one Seizu deletes and reaps (for the coding agent's runtime, it
+    mounts one at all -- Seizu deletes nothing from it), it does not speak HTTP,
+    or the chat sandbox's has internet access nobody accepted. A warning is
+    worth an operator's attention but does not stop sandboxes.
     """
     from reporting import settings
 
+    spec = spec or sandbox_bedrock.sandbox_runtime()
     problems: list[str] = []
     protocol = (runtime.get("protocolConfiguration") or {}).get("serverProtocol", "")
     if protocol != "HTTP":
         problems.append(f"its server protocol is {protocol or 'unset'}, not HTTP")
-    wanted = _filesystem_configuration()
+    wanted = _filesystem_configuration(spec)
     mounts = [dict(m) for m in runtime.get("filesystemConfigurations") or []]
-    if not any(_matches(wanted, mount) for mount in mounts):
-        found = "; ".join(_describe_mount(m) for m in mounts) or "nothing"
+    found = "; ".join(_describe_mount(m) for m in mounts) or "nothing"
+    if wanted is None:
+        if mounts:
+            problems.append(
+                f"it mounts {found}, but its sandboxes are discarded after every run and Seizu deletes nothing "
+                "from a mounted workspace; remove the filesystem configuration"
+            )
+    elif not any(_matches(wanted, mount) for mount in mounts):
         problems.append(
-            f"it must mount {_describe_mount(wanted)} (SANDBOX_BEDROCK_STORAGE={sandbox_bedrock.storage_mode()}), "
+            f"it must mount {_describe_mount(wanted)} ({spec.settings_prefix}_STORAGE={spec.storage}), "
             f"but mounts {found}"
         )
     network = (runtime.get("networkConfiguration") or {}).get("networkMode", "")
-    if network != "VPC" and not settings.SANDBOX_ALLOW_INTERNET:
+    # The coding agent's runtime is meant to reach the internet; only the chat
+    # sandbox's is held to SANDBOX_ALLOW_INTERNET.
+    if spec.kind == "sandbox" and network != "VPC" and not settings.SANDBOX_ALLOW_INTERNET:
         problems.append(
             f"it runs in {network or 'an unknown'} network mode, with internet access, and SANDBOX_ALLOW_INTERNET "
             "is false"
@@ -278,31 +337,30 @@ def _runtime_id(arn: str) -> str:
     return arn.rsplit("/", 1)[-1]
 
 
-async def check_operator_runtime() -> tuple[str, str, list[str]]:
+async def check_operator_runtime(spec: RuntimeSpec | None = None) -> tuple[str, str, list[str]]:
     """``(runtime ARN, version, warnings)`` for the version Seizu's endpoint serves.
 
-    Reads, never writes: the runtime is found by ``SANDBOX_BEDROCK_RUNTIME_ARN``
-    (else by name), the endpoint ``SANDBOX_BEDROCK_QUALIFIER`` names gives the
-    live version, and that version must pass :func:`operator_runtime_findings`.
-    Anything that makes it unusable raises
-    :class:`sandbox_bedrock.SandboxRuntimeUnavailable`; a failed AWS call
+    Reads, never writes: the runtime (the chat sandbox's by default) is found by
+    its ``<prefix>_RUNTIME_ARN`` (else by name), the endpoint its
+    ``<prefix>_QUALIFIER`` names gives the live version, and that version must
+    pass :func:`operator_runtime_findings`. Anything that makes it unusable
+    raises :class:`sandbox_bedrock.SandboxRuntimeUnavailable`; a failed AWS call
     propagates.
     """
-    from reporting import settings
-
+    spec = spec or sandbox_bedrock.sandbox_runtime()
     unavailable = sandbox_bedrock.SandboxRuntimeUnavailable
     client = sandbox_bedrock.control_client()
-    qualifier = settings.SANDBOX_BEDROCK_QUALIFIER
-    if settings.SANDBOX_BEDROCK_RUNTIME_ARN:
-        label = settings.SANDBOX_BEDROCK_RUNTIME_ARN
+    qualifier = spec.qualifier
+    if spec.arn:
+        label = spec.arn
         runtime_id = _runtime_id(label)
     else:
-        label = sandbox_bedrock.runtime_name()
-        summary = await sandbox_bedrock.run_blocking(sandbox_bedrock.find_runtime)
+        label = spec.name
+        summary = await sandbox_bedrock.run_blocking(sandbox_bedrock.find_runtime, spec)
         if summary is None:
             raise unavailable(
-                f"sandbox runtime {label!r} does not exist; with SANDBOX_BEDROCK_MANAGE_RUNTIME=false it is created "
-                "outside Seizu"
+                f"sandbox runtime {label!r} does not exist; with {spec.settings_prefix}_MANAGE_RUNTIME=false it is "
+                "created outside Seizu"
             )
         runtime_id = str(summary["agentRuntimeId"])
     try:
@@ -326,7 +384,7 @@ async def check_operator_runtime() -> tuple[str, str, list[str]]:
     )
     if runtime.get("status") != "READY":
         raise unavailable(f"sandbox runtime {label!r} version {version} is {runtime.get('status') or 'not ready'}")
-    problems, warnings = operator_runtime_findings(runtime)
+    problems, warnings = operator_runtime_findings(runtime, spec)
     if problems:
         raise unavailable(
             f"sandbox runtime {label!r} version {version} (endpoint {qualifier!r}) cannot serve sandboxes: "

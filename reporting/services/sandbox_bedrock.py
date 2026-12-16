@@ -23,13 +23,22 @@ Data-plane calls are retried by :func:`_with_retries`, never by the SDK, so code
 never runs twice; they run on thread pools of their own, code apart from
 everything else (:func:`run_blocking`).
 
-The runtime itself is provisioned by
-:mod:`reporting.services.sandbox_bedrock_runtime`, or by an operator; this
-module only finds it (and, for an operator's runtime, has it checked).
+There are two runtimes, each described by a :class:`RuntimeSpec`: the chat
+sandbox's (``SANDBOX_BEDROCK_*``, :func:`sandbox_runtime`) and the coding
+agent's (``SANDBOX_AGENT_BEDROCK_*``, :func:`agent_runtime`), which remediation
+runs on. They differ in what the sandbox may reach -- the agent's has internet
+access and a role that can call Bedrock models, the chat sandbox's must have
+neither -- so they are never the same runtime (SBX-022).
+
+Each runtime is provisioned by :mod:`reporting.services.sandbox_bedrock_runtime`,
+or by an operator; this module only finds it (and, for an operator's runtime,
+has it checked).
 """
 
 import asyncio
 import base64
+import codecs
+import contextlib
 import contextvars
 import functools
 import json
@@ -41,16 +50,20 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from botocore.exceptions import ConnectionClosedError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
 from reporting.services import get_boto_client
 from reporting.services.sandbox_protocol import (
+    EXEC_CAPABILITY,
     MARKER_FILENAME,
     PROTOCOL_VERSION,
     ErrorCode,
+    ExecReadResult,
+    ExecStartResult,
     HelloResult,
     ListFilesResult,
     Op,
@@ -92,11 +105,25 @@ _MAX_LIST_PAGES = 200
 _MAX_ATTEMPTS = 5
 
 #: Operations whose repetition repeats no effect: reads, whole-file writes,
-#: ``hello`` (the image creates the marker exclusively) and ``wipe``. Running
-#: code is not among them, so a failure that may have happened after the code
-#: ran is never retried.
-_REPEATABLE_OPS = frozenset({Op.HELLO, Op.READ_FILE, Op.WRITE_FILE, Op.LIST_FILES, Op.WIPE})
-_EXEC_OPS = frozenset({Op.RUN_PYTHON, Op.RUN_BASH})
+#: ``hello`` (the image creates the marker exclusively), ``wipe``, and the
+#: ``exec_*`` operations (a command id is started at most once, and reading or
+#: killing it twice changes nothing). Running code with ``run_python`` or
+#: ``run_bash`` is not among them, so a failure that may have happened after the
+#: code ran is never retried.
+_REPEATABLE_OPS = frozenset(
+    {Op.HELLO, Op.READ_FILE, Op.WRITE_FILE, Op.LIST_FILES, Op.WIPE, Op.EXEC_START, Op.EXEC_READ, Op.EXEC_KILL}
+)
+#: Operations that hold their thread for as long as the sandbox takes: running
+#: code, and an ``exec_read`` waiting for output.
+_EXEC_OPS = frozenset({Op.RUN_PYTHON, Op.RUN_BASH, Op.EXEC_READ})
+
+#: How long one ``exec_read`` waits for output before answering. Short enough
+#: that a quiet command is still polled well inside any timeout, long enough
+#: that a quiet command costs a request every few seconds rather than many.
+_EXEC_POLL_SECONDS = 20
+
+#: Bound on the best-effort kill of a command that is being abandoned.
+_EXEC_KILL_SECONDS = 30
 
 #: Error codes AgentCore answers with before a request reaches the sandbox, so
 #: retrying them cannot run anything twice.
@@ -135,23 +162,142 @@ class SandboxRuntimeUnavailable(RuntimeError):
     """The AgentCore runtime does not exist yet or is not ready to serve."""
 
 
+class CommandExitError(RuntimeError):
+    """A streamed command ended with a non-zero exit status.
+
+    Raised rather than reported because its callers run builds and pushes,
+    where a non-zero exit is the step failing (as on E2B, whose streaming
+    command raises the same way).
+    """
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(f"command exited with code {exit_code}")
+        self.exit_code = exit_code
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
+RuntimeKind = Literal["sandbox", "agent"]
 
-def runtime_name() -> str:
-    """The AgentCore runtime name: configured, or derived from the deployment."""
-    from reporting import settings
+
+@dataclass(frozen=True)
+class RuntimeSpec:
+    """One AgentCore runtime Seizu runs sandboxes on, as its settings describe it.
+
+    Built from settings on every call, so a test (or a settings change) is
+    always reflected. ``storage`` is ``"session"`` or ``"s3"`` for a workspace
+    that persists between stops, or ``"none"`` for a sandbox discarded with its
+    session. ``internet`` says whether a sandbox may be opened asking for
+    internet access: network access is the runtime's, never a session's.
+    """
+
+    kind: RuntimeKind
+    #: Settings family, for messages naming what to change.
+    settings_prefix: str
+    name: str
+    arn: str
+    qualifier: str
+    manage: bool
+    image: str
+    role_arn: str
+    subnets: tuple[str, ...]
+    security_groups: tuple[str, ...]
+    storage: str
+    internet: bool
+    idle_timeout_seconds: int
+    max_lifetime_seconds: int
+    description: str
+
+
+def _derived_name(stem: str) -> str:
     from reporting.services.sandbox_backend import deployment_id
 
-    if settings.SANDBOX_BEDROCK_RUNTIME_NAME:
-        return settings.SANDBOX_BEDROCK_RUNTIME_NAME
-    name = _RUNTIME_NAME_RE.sub("_", f"seizu_sandbox_{deployment_id()}")
-    return name[:48]
+    return _RUNTIME_NAME_RE.sub("_", f"{stem}_{deployment_id()}")[:48]
+
+
+def sandbox_runtime() -> RuntimeSpec:
+    """The chat sandbox's runtime (``SANDBOX_BEDROCK_*``)."""
+    from reporting import settings
+
+    return RuntimeSpec(
+        kind="sandbox",
+        settings_prefix="SANDBOX_BEDROCK",
+        name=settings.SANDBOX_BEDROCK_RUNTIME_NAME or _derived_name("seizu_sandbox"),
+        arn=settings.SANDBOX_BEDROCK_RUNTIME_ARN,
+        qualifier=settings.SANDBOX_BEDROCK_QUALIFIER,
+        manage=settings.SANDBOX_BEDROCK_MANAGE_RUNTIME,
+        image=settings.SANDBOX_BEDROCK_IMAGE,
+        role_arn=settings.SANDBOX_BEDROCK_ROLE_ARN,
+        subnets=tuple(settings.SANDBOX_BEDROCK_SUBNETS),
+        security_groups=tuple(settings.SANDBOX_BEDROCK_SECURITY_GROUPS),
+        storage=settings.SANDBOX_BEDROCK_STORAGE,
+        # The chat sandbox's network access is decided once, for the runtime,
+        # by SANDBOX_ALLOW_INTERNET; no caller may widen it per sandbox.
+        internet=False,
+        idle_timeout_seconds=settings.SANDBOX_SESSION_TIMEOUT_SECONDS,
+        max_lifetime_seconds=settings.SANDBOX_BEDROCK_MAX_LIFETIME_SECONDS,
+        description="Seizu chat sandbox (seizu-sandbox/1)",
+    )
+
+
+#: Idle timeout of the coding agent's sessions. Every command is polled every
+#: few seconds and a running command keeps the session busy, so a session goes
+#: idle only once its run has stopped using it -- a worker that died mid-run.
+AGENT_IDLE_TIMEOUT_SECONDS = 900
+
+
+def agent_max_lifetime_seconds() -> int:
+    """Longest an agent session may live: the remediation deadline plus slack.
+
+    E2B is given this per sandbox; AgentCore only per runtime, so it is derived
+    from the same setting rather than configured twice.
+    """
+    from reporting import settings
+    from reporting.services.sandbox_agent import SANDBOX_LIFETIME_SLACK_SECONDS
+
+    wanted = settings.REMEDIATION_TIMEOUT_SECONDS + SANDBOX_LIFETIME_SLACK_SECONDS
+    return max(AGENT_IDLE_TIMEOUT_SECONDS, min(28_800, wanted))
+
+
+def agent_runtime() -> RuntimeSpec:
+    """The coding agent's runtime (``SANDBOX_AGENT_BEDROCK_*``), used by remediation."""
+    from reporting import settings
+
+    return RuntimeSpec(
+        kind="agent",
+        settings_prefix="SANDBOX_AGENT_BEDROCK",
+        name=settings.SANDBOX_AGENT_BEDROCK_RUNTIME_NAME or _derived_name("seizu_agent"),
+        arn=settings.SANDBOX_AGENT_BEDROCK_RUNTIME_ARN,
+        qualifier=settings.SANDBOX_AGENT_BEDROCK_QUALIFIER,
+        manage=settings.SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME,
+        image=settings.SANDBOX_AGENT_BEDROCK_IMAGE,
+        role_arn=settings.SANDBOX_AGENT_BEDROCK_ROLE_ARN,
+        subnets=tuple(settings.SANDBOX_AGENT_BEDROCK_SUBNETS),
+        security_groups=tuple(settings.SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS),
+        # Discarded with its session: nothing in a run is worth keeping, and a
+        # session a dead worker leaks then leaves no workspace behind.
+        storage="none",
+        # Cloning, pushing and installing dependencies is the job.
+        internet=True,
+        idle_timeout_seconds=AGENT_IDLE_TIMEOUT_SECONDS,
+        max_lifetime_seconds=agent_max_lifetime_seconds(),
+        description="Seizu coding agent sandbox (seizu-sandbox/1, exec)",
+    )
+
+
+def runtime_spec(kind: RuntimeKind = "sandbox") -> RuntimeSpec:
+    return agent_runtime() if kind == "agent" else sandbox_runtime()
+
+
+def runtime_name() -> str:
+    """The chat sandbox runtime's name: configured, or derived from the deployment."""
+    return sandbox_runtime().name
 
 
 def storage_mode() -> str:
+    """The chat sandbox runtime's storage mode."""
     from reporting import settings
 
     return settings.SANDBOX_BEDROCK_STORAGE
@@ -321,18 +467,25 @@ async def _with_retries[T](call: Callable[[], T], *, repeatable: bool, pool: str
 # Runtime lookup
 # ---------------------------------------------------------------------------
 
-_runtime_arn: str | None = None
-_runtime_version = ""
-_runtime_checked_at = 0.0
+
+@dataclass
+class _ResolvedRuntime:
+    arn: str | None = None
+    version: str = ""
+    checked_at: float = 0.0
+
+
+#: What each runtime resolved to in this process, by :attr:`RuntimeSpec.kind`.
+_resolved: dict[str, _ResolvedRuntime] = {}
 
 #: How long an operator-managed runtime's check is trusted. Its endpoint can be
 #: moved to another version at any time, so the check is repeated.
 _OPERATOR_RECHECK_SECONDS = 300.0
 
 
-def find_runtime() -> dict[str, Any] | None:
-    """The runtime summary named :func:`runtime_name`, or ``None``. Blocking."""
-    name = runtime_name()
+def find_runtime(spec: RuntimeSpec | None = None) -> dict[str, Any] | None:
+    """The summary of the runtime ``spec`` names (the chat sandbox's by default), or ``None``. Blocking."""
+    name = (spec or sandbox_runtime()).name
     paginator = control_client().get_paginator("list_agent_runtimes")
     for page in paginator.paginate():
         for runtime in page.get("agentRuntimes", []):
@@ -341,38 +494,37 @@ def find_runtime() -> dict[str, Any] | None:
     return None
 
 
-async def resolve_runtime_arn() -> str:
-    """The ARN of a READY runtime, looked up once per process.
+async def resolve_runtime_arn(spec: RuntimeSpec | None = None) -> str:
+    """The ARN of a READY runtime (the chat sandbox's by default), looked up once per process.
 
     Never creates or changes the runtime: that is the Temporal worker's job
     (:func:`sandbox_bedrock_runtime.reconcile_runtime`). Until the runtime is
     READY every open fails with :class:`SandboxRuntimeUnavailable`, which callers
     already treat as "no sandbox". Only a READY answer is cached.
 
-    With ``SANDBOX_BEDROCK_MANAGE_RUNTIME=false`` the runtime is checked rather
-    than merely found (:func:`_resolve_operator_runtime_arn`).
+    With ``<prefix>_MANAGE_RUNTIME=false`` the runtime is checked rather than
+    merely found (:func:`_resolve_operator_runtime_arn`).
     """
-    from reporting import settings
-
-    global _runtime_arn
-    if not settings.SANDBOX_BEDROCK_MANAGE_RUNTIME:
-        return await _resolve_operator_runtime_arn()
-    if _runtime_arn:
-        return _runtime_arn
-    runtime = await run_blocking(find_runtime)
+    spec = spec or sandbox_runtime()
+    if not spec.manage:
+        return await _resolve_operator_runtime_arn(spec)
+    cached = _resolved.setdefault(spec.kind, _ResolvedRuntime())
+    if cached.arn:
+        return cached.arn
+    runtime = await run_blocking(find_runtime, spec)
     if runtime is None:
         raise SandboxRuntimeUnavailable(
-            f"sandbox runtime {runtime_name()!r} does not exist yet; the Temporal worker creates it at startup "
-            "when SANDBOX_BEDROCK_MANAGE_RUNTIME is true"
+            f"sandbox runtime {spec.name!r} does not exist yet; the Temporal worker creates it at startup "
+            f"when {spec.settings_prefix}_MANAGE_RUNTIME is true"
         )
     status = runtime.get("status", "")
     if status != "READY":
-        raise SandboxRuntimeUnavailable(f"sandbox runtime {runtime_name()!r} is {status or 'not ready'}")
-    _runtime_arn = str(runtime["agentRuntimeArn"])
-    return _runtime_arn
+        raise SandboxRuntimeUnavailable(f"sandbox runtime {spec.name!r} is {status or 'not ready'}")
+    cached.arn = str(runtime["agentRuntimeArn"])
+    return cached.arn
 
 
-async def _resolve_operator_runtime_arn() -> str:
+async def _resolve_operator_runtime_arn(spec: RuntimeSpec) -> str:
     """The ARN of an operator-managed runtime whose live version passed its check.
 
     The answer is re-checked every :data:`_OPERATOR_RECHECK_SECONDS`. A check
@@ -381,31 +533,30 @@ async def _resolve_operator_runtime_arn() -> str:
     """
     from reporting.services import sandbox_bedrock_runtime
 
-    global _runtime_arn, _runtime_version, _runtime_checked_at
-    if _runtime_arn and time.monotonic() - _runtime_checked_at < _OPERATOR_RECHECK_SECONDS:
-        return _runtime_arn
+    cached = _resolved.setdefault(spec.kind, _ResolvedRuntime())
+    if cached.arn and time.monotonic() - cached.checked_at < _OPERATOR_RECHECK_SECONDS:
+        return cached.arn
     try:
-        arn, version, warnings = await sandbox_bedrock_runtime.check_operator_runtime()
+        arn, version, warnings = await sandbox_bedrock_runtime.check_operator_runtime(spec)
     except SandboxRuntimeUnavailable:
-        _runtime_arn, _runtime_version = None, ""
+        cached.arn, cached.version = None, ""
         raise
     except Exception:
-        if _runtime_arn is None:
+        if cached.arn is None:
             raise
-        logger.warning("could not re-check the sandbox runtime; keeping version %s", _runtime_version, exc_info=True)
-        _runtime_checked_at = time.monotonic()
-        return _runtime_arn
-    if version != _runtime_version:
+        logger.warning("could not re-check the sandbox runtime; keeping version %s", cached.version, exc_info=True)
+        cached.checked_at = time.monotonic()
+        return cached.arn
+    if version != cached.version:
         logger.info("Sandbox runtime ready", extra={"runtime": arn, "runtime_version": version})
         for warning in warnings:
             logger.warning("sandbox runtime %s version %s: %s", arn, version, warning)
-    _runtime_arn, _runtime_version, _runtime_checked_at = arn, version, time.monotonic()
-    return _runtime_arn
+    cached.arn, cached.version, cached.checked_at = arn, version, time.monotonic()
+    return cached.arn
 
 
 def _reset_runtime_cache() -> None:
-    global _runtime_arn, _runtime_version, _runtime_checked_at
-    _runtime_arn, _runtime_version, _runtime_checked_at = None, "", 0.0
+    _resolved.clear()
     _clients.clear()
 
 
@@ -414,14 +565,21 @@ def _reset_runtime_cache() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _invoke_sync(arn: str, session_id: str, op: Op, args: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+def _qualifier(qualifier: str | None) -> str:
+    """``qualifier``, or the chat sandbox runtime's endpoint when none is given."""
     from reporting import settings
 
+    return qualifier or settings.SANDBOX_BEDROCK_QUALIFIER
+
+
+def _invoke_sync(
+    arn: str, session_id: str, op: Op, args: dict[str, Any], timeout_seconds: int, qualifier: str | None = None
+) -> dict[str, Any]:
     request = SandboxRequest(op=op, args=args, timeout_seconds=timeout_seconds)
     response = data_client().invoke_agent_runtime(
         agentRuntimeArn=arn,
         runtimeSessionId=session_id,
-        qualifier=settings.SANDBOX_BEDROCK_QUALIFIER,
+        qualifier=_qualifier(qualifier),
         contentType="application/json",
         accept="application/json",
         payload=request.model_dump_json().encode(),
@@ -438,7 +596,9 @@ def _invoke_sync(arn: str, session_id: str, op: Op, args: dict[str, Any], timeou
     return parsed.result or {}
 
 
-async def _invoke(arn: str, session_id: str, op: Op, args: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+async def _invoke(
+    arn: str, session_id: str, op: Op, args: dict[str, Any], timeout_seconds: int, qualifier: str | None = None
+) -> dict[str, Any]:
     """One protocol operation, retried as :func:`_with_retries` allows for ``op``.
 
     Code runs on the ``"exec"`` pool, everything else on ``"ops"``. Every call
@@ -446,49 +606,54 @@ async def _invoke(arn: str, session_id: str, op: Op, args: dict[str, Any], timeo
     stopped session (``wipe`` during deletion, say) needs no ``hello`` first.
     """
     return await _with_retries(
-        functools.partial(_invoke_sync, arn, session_id, op, args, timeout_seconds),
+        functools.partial(_invoke_sync, arn, session_id, op, args, timeout_seconds, qualifier),
         repeatable=op in _REPEATABLE_OPS,
         pool="exec" if op in _EXEC_OPS else "ops",
         what=f"sandbox {op.value}",
     )
 
 
-async def _hello(arn: str, session_id: str, *, create_marker: SandboxMarker | None = None) -> HelloResult:
+async def _hello(
+    arn: str, session_id: str, *, create_marker: SandboxMarker | None = None, spec: RuntimeSpec | None = None
+) -> HelloResult:
     """``hello``: the first call any session sees, so the one that absorbs provisioning.
 
     Once it returns, concurrent calls from a distributed batch land on a
     running microVM.
     """
+    spec = spec or sandbox_runtime()
     args: dict[str, Any] = {}
     if create_marker is not None:
         args["create_marker"] = create_marker.model_dump()
-    result = HelloResult.model_validate(await _invoke(arn, session_id, Op.HELLO, args, _FILE_OP_TIMEOUT_SECONDS))
+    result = HelloResult.model_validate(
+        await _invoke(arn, session_id, Op.HELLO, args, _FILE_OP_TIMEOUT_SECONDS, spec.qualifier)
+    )
     if PROTOCOL_VERSION not in result.protocol_versions:
         raise SandboxOpError(
             ErrorCode.UNSUPPORTED_PROTOCOL,
             f"sandbox image speaks protocol versions {result.protocol_versions}, Seizu needs {PROTOCOL_VERSION}",
         )
-    expected = "object" if storage_mode() == "s3" else "posix"
+    expected = "object" if spec.storage == "s3" else "posix"
     if result.storage_semantics != expected:
         logger.warning(
-            "sandbox image reports %s storage semantics; SANDBOX_BEDROCK_STORAGE=%s implies %s",
+            "sandbox image reports %s storage semantics; %s storage %s implies %s",
             result.storage_semantics,
-            storage_mode(),
+            spec.settings_prefix,
+            spec.storage,
             expected,
         )
     return result
 
 
-async def stop_session(arn: str, session_id: str) -> None:
+async def stop_session(arn: str, session_id: str, qualifier: str | None = None) -> None:
     """Stop a session, flushing its workspace. Already stopped is success."""
-    from reporting import settings
 
     def _stop() -> None:
         try:
             data_client().stop_runtime_session(
                 agentRuntimeArn=arn,
                 runtimeSessionId=session_id,
-                qualifier=settings.SANDBOX_BEDROCK_QUALIFIER,
+                qualifier=_qualifier(qualifier),
             )
         except Exception as exc:
             if _error_code(exc) == "ResourceNotFoundException":
@@ -536,12 +701,22 @@ _BASH_TIMEOUT_MESSAGE = (
 class BedrockSandboxBackend:
     """:class:`SandboxBackend` over one AgentCore runtime session."""
 
-    def __init__(self, arn: str, session_id: str) -> None:
+    def __init__(
+        self,
+        arn: str,
+        session_id: str,
+        *,
+        spec: RuntimeSpec | None = None,
+        capabilities: frozenset[str] = frozenset(),
+    ) -> None:
         self._arn = arn
         self._session_id = session_id
+        self._spec = spec or sandbox_runtime()
+        #: What the image said it implements, in this session's ``hello``.
+        self.capabilities = capabilities
 
     async def _call(self, op: Op, args: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
-        return await _invoke(self._arn, self._session_id, op, args, timeout_seconds)
+        return await _invoke(self._arn, self._session_id, op, args, timeout_seconds, self._spec.qualifier)
 
     async def run_python(self, code: str) -> str:
         try:
@@ -592,7 +767,64 @@ class BedrockSandboxBackend:
         on_output: Callable[[str], None],
         envs: dict[str, str] | None = None,
     ) -> str:
-        raise NotImplementedError("the bedrock sandbox provider does not support streaming commands (remediation)")
+        """Run a long command through the image's ``exec`` operations.
+
+        One ``InvokeAgentRuntime`` cannot outlast AgentCore's request limit, so
+        the command is started detached and its output read back by offset,
+        each read waiting a while for more: a run is as long as the timeout
+        allows, ``on_output`` sees output as it arrives, and ``envs`` reach this
+        command only. A non-zero exit raises :class:`CommandExitError`; running
+        past ``timeout_seconds`` kills the command and raises ``TimeoutError``.
+        """
+        if EXEC_CAPABILITY not in self.capabilities:
+            raise SandboxOpError(
+                ErrorCode.UNSUPPORTED_OP,
+                f"the sandbox image behind runtime {self._spec.name!r} does not list the {EXEC_CAPABILITY!r} "
+                "capability, which long-running commands need",
+            )
+        command_id = uuid.uuid4().hex
+        chunks: list[str] = []
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+        def _emit(text: str) -> None:
+            if text:
+                chunks.append(text)
+                on_output(text)
+
+        async def _drive() -> int:
+            start_args = {"id": command_id, "command": cmd, "env": dict(envs or {})}
+            ExecStartResult.model_validate(await self._call(Op.EXEC_START, start_args, _FILE_OP_TIMEOUT_SECONDS))
+            offset = 0
+            while True:
+                read_args = {"id": command_id, "offset": offset, "wait_seconds": _EXEC_POLL_SECONDS}
+                raw = await self._call(Op.EXEC_READ, read_args, _EXEC_POLL_SECONDS + _FILE_OP_TIMEOUT_SECONDS)
+                result = ExecReadResult.model_validate(raw)
+                _emit(decoder.decode(base64.b64decode(result.output_b64)))
+                offset = result.next_offset
+                if result.done:
+                    _emit(decoder.decode(b"", final=True))
+                    if result.exit_code is None:
+                        # Never read as success: a step whose outcome is unknown has not passed.
+                        raise SandboxOpError(ErrorCode.INTERNAL, "sandbox image ended a command with no exit code")
+                    return result.exit_code
+
+        finished = False
+        try:
+            exit_code = await asyncio.wait_for(_drive(), timeout=timeout_seconds)
+            finished = True
+        finally:
+            # Release the command's output, and on any way out but a clean
+            # finish stop the command itself: the session may well outlive it.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    self._call(Op.EXEC_KILL, {"id": command_id}, _FILE_OP_TIMEOUT_SECONDS),
+                    timeout=_EXEC_KILL_SECONDS,
+                )
+            if not finished:
+                logger.info("abandoned sandbox command in %s", self._session_id)
+        if exit_code != 0:
+            raise CommandExitError(exit_code)
+        return "".join(chunks)
 
     async def get_host(self, port: int) -> str:
         raise NotImplementedError("the bedrock sandbox provider does not expose sandbox ports")
@@ -655,7 +887,7 @@ def _delete_s3_prefix_sync(prefix: str) -> None:
     client.delete_object(Bucket=bucket, Key=marker)
 
 
-async def destroy_session(arn: str, session_id: str) -> None:
+async def destroy_session(arn: str, session_id: str, spec: RuntimeSpec | None = None) -> None:
     """Stop a session, then delete its workspace. Raises if either fails.
 
     Stopping first ends every process that could still write to the workspace;
@@ -664,14 +896,17 @@ async def destroy_session(arn: str, session_id: str) -> None:
     Neither storage mode has a provider-side delete: an S3 workspace is deleted
     by its prefix here; session storage is erased from inside the session, which
     is therefore started again -- with nothing else running in it -- wiped and
-    stopped.
+    stopped. A runtime with no storage keeps nothing once stopped.
     """
-    await stop_session(arn, session_id)
-    if storage_mode() == "s3":
+    spec = spec or sandbox_runtime()
+    await stop_session(arn, session_id, spec.qualifier)
+    if spec.storage == "none":
+        return
+    if spec.storage == "s3":
         await run_blocking(_delete_s3_prefix_sync, _session_prefix(session_id))
         return
-    WipeResult.model_validate(await _invoke(arn, session_id, Op.WIPE, {}, _FILE_OP_TIMEOUT_SECONDS))
-    await stop_session(arn, session_id)
+    WipeResult.model_validate(await _invoke(arn, session_id, Op.WIPE, {}, _FILE_OP_TIMEOUT_SECONDS, spec.qualifier))
+    await stop_session(arn, session_id, spec.qualifier)
 
 
 async def kill_bedrock_sandbox(sandbox_id: str) -> None:
@@ -789,19 +1024,22 @@ async def open_bedrock_backend(
     thread: str = "",
     create_if_missing: bool = True,
     detach_on_exit: bool = False,
+    runtime: RuntimeKind = "sandbox",
 ) -> AsyncIterator[BedrockSandboxBackend]:
     """Open (or resume, or attach to) an AgentCore sandbox session.
 
-    Same contract as :func:`sandbox_backend.open_backend`. Network access is a
-    property of the runtime, not of a session, so a per-call request for
-    internet access is refused rather than silently ignored; ``template``,
-    ``allow_public_traffic`` and ``timeout_seconds`` have no per-session
-    equivalent and are ignored (the session lifetime is the runtime's lifecycle
-    configuration).
+    Same contract as :func:`sandbox_backend.open_backend`, on the runtime
+    ``runtime`` names: the chat sandbox's, or the coding agent's. Network access
+    is a property of the runtime, not of a session, so asking for internet
+    access on a runtime that does not have it is refused rather than silently
+    ignored; ``template``, ``allow_public_traffic`` and ``timeout_seconds`` have
+    no per-session equivalent and are ignored (the image is the runtime's, and
+    the session lifetime its lifecycle configuration).
     """
     from reporting.services.sandbox_backend import deployment_id
 
-    if allow_internet:
+    spec = runtime_spec(runtime)
+    if allow_internet and not spec.internet:
         raise RuntimeError(
             "the bedrock sandbox provider cannot grant internet access per sandbox; it is set by the "
             "runtime's network configuration"
@@ -814,17 +1052,18 @@ async def open_bedrock_backend(
             timeout_seconds,
         )
 
-    arn = await resolve_runtime_arn()
+    arn = await resolve_runtime_arn(spec)
     session_id = ""
+    hello: HelloResult | None = None
     if resume_sandbox_id:
         if is_session_id(resume_sandbox_id):
-            hello = await _hello(arn, resume_sandbox_id)
+            hello = await _hello(arn, resume_sandbox_id, spec=spec)
             if hello.marker is not None:
                 session_id = resume_sandbox_id
             else:
                 logger.info("sandbox %s has no workspace any more; creating a new one", resume_sandbox_id)
                 try:
-                    await stop_session(arn, resume_sandbox_id)
+                    await stop_session(arn, resume_sandbox_id, spec.qualifier)
                 except Exception:
                     logger.info("could not stop emptied sandbox %s", resume_sandbox_id, exc_info=True)
         else:
@@ -841,25 +1080,26 @@ async def open_bedrock_backend(
             thread=thread,
             created_at=datetime.now(UTC).isoformat(),
         )
-        hello = await _hello(arn, session_id, create_marker=marker)
+        hello = await _hello(arn, session_id, create_marker=marker, spec=spec)
         if hello.marker is None:
             raise SandboxOpError(ErrorCode.INTERNAL, "sandbox image did not write the session marker")
 
+    assert hello is not None  # every path to here has said hello to session_id
     suspended = False
     try:
-        yield BedrockSandboxBackend(arn, session_id)
+        yield BedrockSandboxBackend(arn, session_id, spec=spec, capabilities=frozenset(hello.capabilities))
     finally:
         if detach_on_exit:
             # Someone else's session (SBX-015): the owner suspends it.
             pass
         elif suspend_on_exit() if callable(suspend_on_exit) else suspend_on_exit:
             try:
-                await stop_session(arn, session_id)
+                await stop_session(arn, session_id, spec.qualifier)
                 suspended = True
             except Exception:
                 logger.warning("could not suspend sandbox %s; destroying it", session_id, exc_info=True)
-                await destroy_session(arn, session_id)
+                await destroy_session(arn, session_id, spec)
         else:
-            await destroy_session(arn, session_id)
+            await destroy_session(arn, session_id, spec)
         if on_teardown is not None:
             on_teardown(suspended)

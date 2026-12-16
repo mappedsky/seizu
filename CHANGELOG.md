@@ -51,6 +51,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: CVE remediation on E2B runs from templates you build from
+  published images, as it does on Bedrock.** The new
+  [mappedsky/seizu-e2b-sandbox-image](https://github.com/mappedsky/seizu-e2b-sandbox-image)
+  publishes attested images for the coding agent (git, gh, Node.js, uv and the
+  Claude Code, Codex and opencode CLIs, all pinned) and the credential proxy,
+  with a builder that turns one into a template in your E2B team and checks it.
+  `SANDBOX_AGENT_E2B_TEMPLATE` replaces `SANDBOX_AGENT_TEMPLATE` and is required
+  on E2B cloud: E2B's own `claude`/`codex`/`opencode` templates are no longer the
+  default, and the push sandbox now uses it too instead of downloading `gh`.
+  `SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE` replaces
+  `SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE` and is required with the proxy.
+  A run is refused while a removed setting is still set. A self-hosted E2B
+  backend (`SANDBOX_DOMAIN`) needs no template and still installs the tools
+  itself. See `docs/root/install/upgrading.md#e2b-templates-for-cve-remediation`.
 - **Per-user external MCP access is no longer experimental.** The validation in
   [#312](https://github.com/mappedsky/seizu/issues/312) is complete, so the
   Chat Connections page drops its experimental banner and the docs drop the
@@ -80,6 +94,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The Obot OAuth proxy profile (`external-mcp-oauth`) and `make
   external_mcp_login`.** Seizu's `user_oauth` connect flow replaces both.
+- **`make build_proxy_template`, `make lock_proxy_requirements`, and the
+  credential proxy's run-time install.** The proxy's LiteLLM is now built into
+  the proxy image of
+  [mappedsky/seizu-e2b-sandbox-image](https://github.com/mappedsky/seizu-e2b-sandbox-image),
+  and the proxy runs only from a template of it, so it needs E2B cloud.
+  `reporting/services/sandbox_proxy_requirements.txt` and
+  `SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE` are gone. See
+  [WF-011](docs/root/dev/decisions/workflows.md).
 
 ### Fixed
 

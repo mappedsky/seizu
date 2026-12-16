@@ -22,7 +22,8 @@ own test suite):
 2. **setup** — clone + create the work branch. ``GH_TOKEN`` only, via
    ``gh auth setup-git`` (no token on disk, tokenless clone URL). Runs *before*
    the agent, so nothing untrusted has executed yet.
-3. **guard** — skip (marker) if an open PR already exists. ``GH_TOKEN`` only.
+3. **guard** — list open PRs on the branch; the run skips when one of them is
+   remediation's own. ``GH_TOKEN`` only.
 4. **agent** — the coding-agent CLI. Provider API key only; **no GitHub token
    exists in this sandbox from here on.**
 5. **extract** — capture the agent's commits as a base64 git diff. No token.
@@ -40,8 +41,9 @@ so re-runs of the same pending fix converge on one PR while a later, different
 fix for the same package gets its own branch.
 
 By default the branch is pushed to the target repository itself. With
-``REMEDIATION_USE_FORK`` the worker instead ensures a bot-owned fork (created
-on demand via the GitHub API, under ``REMEDIATION_FORK_ORG`` when set), the
+``REMEDIATION_USE_FORK`` the worker instead ensures a bot-owned fork (the one
+recorded for the target, adopted or created on demand via the GitHub API under
+``REMEDIATION_FORK_ORG`` when set -- see ``remediation_tracking.ensure_fork``), the
 push phase pushes the branch to that fork, and the PR is opened cross-repo
 (``fork-owner:branch`` → target base branch) — so the token needs no write
 access to the target repositories. Fix-mode runs clone and push the PR branch
@@ -54,6 +56,20 @@ and either commits fixes — extracted as a patch of only its new commits and
 fast-forward pushed from a fresh push sandbox — or writes a PR-comment file
 explaining why the failures are unrelated, which the caller posts via the
 GitHub API from the worker (never from a sandbox).
+
+A third, :func:`run_conflict_fix`, rebuilds an existing PR whose branch no
+longer merges into its base: the setup phase re-applies the PR's whole change
+to a branch made from the latest base (``git merge --squash``), the agent
+resolves the conflicts that leaves (and does not run when there are none), and
+the push sandbox replaces the PR branch with the result as one commit, leased
+on the head the caller observed.
+
+Both sandboxes run on the coding agent's sandbox provider
+(:func:`sandbox_agent.sandbox_provider`): E2B, or a Bedrock AgentCore runtime
+of the agent's own, whose image runs each phase through the protocol's ``exec``
+operations. The isolation is the same on both -- each sandbox is its own
+microVM, and the push sandbox is a fresh session that never ran the agent
+(SBX-022).
 
 The pushed branch still requires human PR review to land — keep branch
 protection enabled on target repositories.
@@ -70,12 +86,12 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from reporting.services import github_checks, sandbox_agent
+from reporting.services import remediation_tracking, sandbox_agent
 from reporting.services.sandbox_backend import SandboxBackend, open_backend
 
 logger = logging.getLogger(__name__)
@@ -95,9 +111,22 @@ _GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 # extraction host-agnostic (github.com and GitHub Enterprise alike).
 _PR_URL_MARKER_RE = re.compile(r"SEIZU_PR_URL=(https?://\S+)")
 _PR_URL_FALLBACK_RE = re.compile(r"https?://[^\s\"']+/pull/\d+")
-# The guard phase prints this when an open PR for the branch already exists,
-# so the run skips the coding agent and push entirely.
+# The guard phase prints this for each open PR on the branch; when the worker
+# finds one remediation opened, the run skips the coding agent and push.
 _PR_EXISTS_MARKER_RE = re.compile(r"SEIZU_PR_EXISTS=(https?://\S+)")
+# Conflict mode: the base commit the setup phase rebuilt the change on, which
+# the push sandbox rebuilds it on too.
+_BASE_SHA_MARKER_RE = re.compile(r"SEIZU_BASE_SHA=([0-9a-f]{40})\b")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Fixed failures the conflict-mode scripts report, by marker.
+_CONFLICT_MODE_FAILURES = {
+    "SEIZU_HEAD_MOVED": "the pull request branch moved after it was observed",
+    "SEIZU_NO_MERGE_BASE": "the pull request branch shares no history with the base branch",
+    "SEIZU_NO_CHANGES": "the pull request's change is already on the base branch",
+    "SEIZU_UNRESOLVED_CONFLICTS": "the coding agent left merge conflicts unresolved",
+}
+# The create-mode push refuses to replace a branch a pull request uses.
+_BRANCH_HAS_PR_MARKER = "SEIZU_BRANCH_HAS_PR"
 
 # Bound for the (quick) push sandbox: fresh clone → apply patch → push → PR.
 _PUSH_TIMEOUT_SECONDS = 300
@@ -109,19 +138,28 @@ _PUSH_TIMEOUT_SECONDS = 300
 # constants; literal shell ${...} in .format()ed templates uses doubled braces.
 # File paths are hardcoded to the module constants above; keep them in sync.
 
-# Pinned gh install (verified against the release's checksums) instead of
-# "latest" — removes version drift and detects a corrupted download. Operators
-# wanting the strongest guarantee should either set REMEDIATION_GH_SHA256 to the
-# expected linux_amd64 tarball digest (an independent, out-of-band pin verified
-# via SEIZU_GH_SHA256) or bake gh into a pinned sandbox image. When no digest is
-# given we fall back to the release's own checksums (integrity, not provenance).
+# Pinned gh install, for a sandbox whose image has no gh: on E2B cloud and
+# bedrock the agent's image carries gh and this is a no-op, so it runs only on a
+# self-hosted E2B backend, which ignores templates. Verified against the
+# release's checksums instead of "latest" — removes version drift and detects a
+# corrupted download. Operators wanting the strongest guarantee set
+# REMEDIATION_GH_SHA256 to the expected tarball digest (an independent,
+# out-of-band pin verified via SEIZU_GH_SHA256). When no digest is given we fall
+# back to the release's own checksums (integrity, not provenance).
+# The tarball is the sandbox's own architecture (E2B is amd64, Bedrock arm64),
+# so a digest pin names that architecture's tarball.
 # The version comes from REMEDIATION_GH_VERSION via SEIZU_GH_VERSION (required;
 # `set -u` in the wrappers fails the install loudly if a caller forgets to pass
 # it). Plain (non-f) string so its literal shell ${...} needs no escaping.
 _GH_INSTALL = """\
 if ! command -v gh >/dev/null 2>&1; then
   GH_VER="${SEIZU_GH_VERSION}"
-  GH_TAR="gh_${GH_VER}_linux_amd64.tar.gz"
+  case "$(uname -m)" in
+    x86_64 | amd64) GH_ARCH=amd64 ;;
+    aarch64 | arm64) GH_ARCH=arm64 ;;
+    *) echo "no gh release for $(uname -m)" >&2; exit 1 ;;
+  esac
+  GH_TAR="gh_${GH_VER}_linux_${GH_ARCH}.tar.gz"
   GH_BASE="https://github.com/cli/cli/releases/download/v${GH_VER}"
   curl -fsSL "$GH_BASE/$GH_TAR" -o "/tmp/$GH_TAR"
   if [ -n "${SEIZU_GH_SHA256:-}" ]; then
@@ -133,8 +171,9 @@ if ! command -v gh >/dev/null 2>&1; then
   sudo tar -xzf "/tmp/$GH_TAR" -C /usr/local --strip-components=1
 fi"""
 
-# Push sandbox install: pinned gh only. No npm, no agent CLI, no test code ever
-# runs in the push sandbox — that is the whole point (see run_remediation).
+# Push sandbox install: pinned gh only. Nothing but gh, git and the patch ever
+# runs in the push sandbox — no npm, no agent CLI, no test code — which is the
+# whole point (see run_remediation). The image may carry more; it is not run.
 _PUSH_INSTALL = f"""\
 set -euo pipefail
 {_GH_INSTALL}
@@ -183,20 +222,83 @@ git clone --depth 50 --branch "$SEIZU_BRANCH" "https://$SEIZU_GITHUB_HOST/$SEIZU
 cd {REPO_PATH}
 """
 
-# Guard: if an open PR already exists for this branch, there is nothing to do —
-# skip the expensive coding-agent run. Runs after the clone (origin is set, gh
-# is configured). `gh pr list --head` matches by head branch name on the target
-# repo, which covers cross-repo (fork-mode) PRs too — the bot's branch names
-# are unique to it.
+
+def in_subshell(script: str) -> str:
+    """``script`` run in a subshell, so an ``exit`` in it leaves only the subshell.
+
+    A sandbox runs each command in a bash login shell, where the ``exit``
+    builtin also runs ``~/.bash_logout`` and the status of its last command
+    replaces the script's: an image whose logout calls ``clear_console``, which
+    fails without a terminal, turns ``exit 0`` into 1. A subshell's ``exit``
+    never reaches the login shell, which then ends with the subshell's status.
+    """
+    return f"(\n{script}\n)"
+
+
+# Conflict-mode setup: rebuild the PR's change on the latest base branch. The
+# PR branch is fetched from the repo it lives on (SEIZU_HEAD_REPO) and must
+# still be at the head the caller observed; history is deepened until the two
+# branches share a merge base. `git merge --squash` then re-applies the PR's
+# whole change as one uncommitted change on a branch made from the base,
+# leaving conflict markers where it does not apply. With no conflicts the setup
+# commits it and the agent does not run. Only git runs here, before any
+# untrusted code, and nothing from the repository configures it.
+_CONFLICT_SETUP_SCRIPT = f"""\
+set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
+git config --global user.name "$SEIZU_GIT_USER"
+git config --global user.email "$SEIZU_GIT_EMAIL"
+gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
+git clone --depth 50 --branch "$SEIZU_BASE_BRANCH" "https://$SEIZU_GITHUB_HOST/$SEIZU_REPO.git" {REPO_PATH}
+cd {REPO_PATH}
+PR_SOURCE="https://$SEIZU_GITHUB_HOST/$SEIZU_HEAD_REPO.git"
+PR_REF="refs/remotes/pr/$SEIZU_BRANCH"
+git fetch -q --depth 50 "$PR_SOURCE" "+refs/heads/$SEIZU_BRANCH:$PR_REF"
+if [ "$(git rev-parse "$PR_REF")" != "$SEIZU_EXPECTED_HEAD" ]; then
+  echo "SEIZU_HEAD_MOVED"
+  exit 5
+fi
+if ! git merge-base HEAD "$PR_REF" >/dev/null; then
+  git fetch -q --depth=2147483647 origin "$SEIZU_BASE_BRANCH"
+  git fetch -q --depth=2147483647 "$PR_SOURCE" "+refs/heads/$SEIZU_BRANCH:$PR_REF"
+fi
+if ! git merge-base HEAD "$PR_REF" >/dev/null; then
+  echo "SEIZU_NO_MERGE_BASE"
+  exit 6
+fi
+echo "SEIZU_BASE_SHA=$(git rev-parse HEAD)"
+git checkout -q -b "$SEIZU_BRANCH"
+git merge --squash "$PR_REF" >/dev/null 2>&1 || true
+CONFLICTS="$(git diff --name-only --diff-filter=U)"
+if [ -n "$CONFLICTS" ]; then
+  echo "Conflicting files:"
+  echo "$CONFLICTS"
+  exit 0
+fi
+if git diff --cached --quiet; then
+  echo "SEIZU_NO_CHANGES"
+  exit 3
+fi
+git commit -q -m "$SEIZU_COMMIT_TITLE"
+echo "SEIZU_NO_CONFLICTS"
+"""
+
+# Guard: list the open PRs on the target whose head branch has this name. Runs
+# after the clone (origin is set, gh is configured). `gh pr list --head`
+# matches by head branch name only, which covers cross-repo (fork-mode) PRs but
+# also anyone else's branch of the same name, so the worker checks who opened
+# each (remediation_tracking.first_owned_pull_request) and skips the expensive
+# coding-agent run only for remediation's own. A failed lookup fails the run:
+# "no PR found" must never be assumed.
 _GUARD_SCRIPT = f"""\
 set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 cd {REPO_PATH}
 gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
-URL="$(gh pr list --head "$SEIZU_BRANCH" --state open --json url --jq '.[0].url // empty' 2>/dev/null || true)"
-if [ -n "$URL" ]; then
+URLS="$(gh pr list --head "$SEIZU_BRANCH" --state open --limit 100 --json url --jq '.[].url')"
+for URL in $URLS; do
   echo "SEIZU_PR_EXISTS=$URL"
-fi
+done
 """
 
 # Extract (agent sandbox, NO token): capture the agent's commits as a base64
@@ -230,6 +332,34 @@ else
 fi
 """
 
+# Conflict-mode extract (agent sandbox, NO token): the rebuilt change as one
+# diff against the base commit. Staged work the agent left uncommitted is
+# committed; a file still unmerged, or carrying conflict markers, fails it.
+_CONFLICT_EXTRACT_SCRIPT = f"""\
+set -euo pipefail
+cd {REPO_PATH}
+if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+  echo "SEIZU_UNRESOLVED_CONFLICTS"
+  exit 4
+fi
+if ! git diff --cached --quiet; then
+  git commit -q --no-verify -m "$SEIZU_COMMIT_TITLE"
+fi
+if [ "$(git rev-list --count "origin/$SEIZU_BASE_BRANCH..HEAD")" -eq 0 ]; then
+  echo "SEIZU_NO_CHANGES"
+  exit 3
+fi
+MARKED="$(git diff -z --name-only "origin/$SEIZU_BASE_BRANCH..HEAD" \\
+  | xargs -0 -r git grep -lE '^(<<<<<<<|>>>>>>>)( |$)' HEAD -- 2>/dev/null || true)"
+if [ -n "$MARKED" ]; then
+  echo "$MARKED"
+  echo "SEIZU_UNRESOLVED_CONFLICTS"
+  exit 4
+fi
+git diff --binary "origin/$SEIZU_BASE_BRANCH..HEAD" | base64 -w0 > {CHANGES_B64_PATH}
+echo "SEIZU_EXTRACT_OK"
+"""
+
 # Push (fresh, trusted sandbox that never ran the agent or repo tests): clone
 # fresh, apply the patch (data only — no hooks run, cannot write into .git/),
 # commit as one squashed commit (a property of applying a single diff), push,
@@ -238,7 +368,10 @@ fi
 # (SEIZU_FORK_REPO set) the branch is pushed to the bot-owned fork — after a
 # best-effort sync of the fork's base branch, so the shallow push finds its
 # ancestor objects server-side — and the PR is opened cross-repo
-# (fork-owner:branch → target base). Keeping CVE ids out of the
+# (fork-owner:branch → target base). An existing branch is never overwritten
+# when a PR (open or closed) has it as its head; one with none -- left by a
+# run that pushed but opened no PR -- is replaced only at the commit seen here,
+# and a branch that appears meanwhile is not replaced at all. Keeping CVE ids out of the
 # title/body/commit is left to the agent prompt (they are public and
 # discoverable from the repo's dependency manifest anyway).
 _PUSH_SCRIPT = f"""\
@@ -260,16 +393,44 @@ if [ -n "${{SEIZU_FORK_REPO:-}}" ]; then
   gh api --method POST "repos/$SEIZU_FORK_REPO/merge-upstream" -f "branch=$SEIZU_BASE_BRANCH" >/dev/null 2>&1 \\
     || echo "fork base-branch sync failed; pushing anyway"
   git remote add fork "https://$SEIZU_GITHUB_HOST/$SEIZU_FORK_REPO.git"
-  git push --force -u fork "$SEIZU_BRANCH"
-  PR_HEAD="${{SEIZU_FORK_REPO%%/*}}:$SEIZU_BRANCH"
+  REMOTE=fork
+  HEAD_OWNER="${{SEIZU_FORK_REPO%%/*}}"
 else
-  git push --force -u origin "$SEIZU_BRANCH"
+  REMOTE=origin
+  HEAD_OWNER="${{SEIZU_REPO%%/*}}"
+fi
+export HEAD_OWNER
+EXISTING="$(git ls-remote "$REMOTE" "refs/heads/$SEIZU_BRANCH" | cut -f1)"
+if [ -n "$EXISTING" ]; then
+  OURS='.[] | select((.headRepositoryOwner.login // "") | ascii_downcase == (env.HEAD_OWNER | ascii_downcase))'
+  PRS="$(gh pr list --repo "$SEIZU_REPO" --head "$SEIZU_BRANCH" --state all --limit 100 \\
+    --json url,headRepositoryOwner --jq "$OURS | .url")"
+  if [ -n "$PRS" ]; then
+    echo "$PRS"
+    echo "SEIZU_BRANCH_HAS_PR"
+    exit 7
+  fi
+fi
+git push --force-with-lease="refs/heads/$SEIZU_BRANCH:$EXISTING" -u "$REMOTE" "$SEIZU_BRANCH"
+if [ "$REMOTE" = fork ]; then
+  PR_HEAD="$HEAD_OWNER:$SEIZU_BRANCH"
+else
   PR_HEAD="$SEIZU_BRANCH"
 fi
 PR_URL="$(gh pr create --repo "$SEIZU_REPO" --base "$SEIZU_BASE_BRANCH" --head "$PR_HEAD" \\
     --title "$PR_TITLE" --body-file {PR_BODY_PATH} 2>/dev/null \\
-  || gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO" --json url --jq .url)"
+  || gh pr view "$PR_HEAD" --repo "$SEIZU_REPO" --json url --jq .url)"
 echo "SEIZU_PR_URL=$PR_URL"
+"""
+
+# The existing PR's URL, by its head: `OWNER:BRANCH` when the branch lives on a
+# fork, since a bare branch name finds only PRs whose head is on the target.
+_PR_LOOKUP = """\
+PR_HEAD="$SEIZU_BRANCH"
+if [ "$SEIZU_HEAD_REPO" != "$SEIZU_REPO" ]; then
+  PR_HEAD="${SEIZU_HEAD_REPO%%/*}:$SEIZU_BRANCH"
+fi
+PR_URL="$(gh pr view "$PR_HEAD" --repo "$SEIZU_REPO" --json url --jq .url)"
 """
 
 # Fix-mode push (fresh, trusted sandbox — same isolation rationale as
@@ -290,8 +451,39 @@ cd {REPO_PATH}
 base64 -d {CHANGES_B64_PATH} | git apply --index --whitespace=nowarn
 git commit -q -m "$SEIZU_COMMIT_TITLE"
 git push origin "HEAD:$SEIZU_BRANCH"
-PR_URL="$(gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO" --json url --jq .url)"
-echo "SEIZU_PR_URL=$PR_URL"
+{_PR_LOOKUP}echo "SEIZU_PR_URL=$PR_URL"
+"""
+
+# Conflict-mode push (fresh, trusted sandbox — same isolation as _PUSH_SCRIPT):
+# rebuild the branch as one commit on the base commit the setup phase used, and
+# replace the PR branch with it. The lease makes the push fail rather than
+# overwrite the branch if it moved from the head the caller observed. In fork
+# mode the fork's base branch is synced first, as at creation; a head repo
+# still missing the base's history gets it from a full-history retry.
+_CONFLICT_PUSH_SCRIPT = f"""\
+set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
+git config --global user.name "$SEIZU_GIT_USER"
+git config --global user.email "$SEIZU_GIT_EMAIL"
+gh auth setup-git --hostname "$SEIZU_GITHUB_HOST"
+git clone --depth 50 --branch "$SEIZU_BASE_BRANCH" "https://$SEIZU_GITHUB_HOST/$SEIZU_REPO.git" {REPO_PATH}
+cd {REPO_PATH}
+git fetch -q --depth 50 origin "$SEIZU_BASE_SHA"
+git checkout -q -b "$SEIZU_BRANCH" "$SEIZU_BASE_SHA"
+base64 -d {CHANGES_B64_PATH} | git apply --index --whitespace=nowarn
+git commit -q -m "$SEIZU_COMMIT_TITLE"
+if [ "$SEIZU_HEAD_REPO" != "$SEIZU_REPO" ]; then
+  gh api --method POST "repos/$SEIZU_HEAD_REPO/merge-upstream" -f "branch=$SEIZU_BASE_BRANCH" >/dev/null 2>&1 \\
+    || echo "fork base-branch sync failed; pushing anyway"
+fi
+git remote add head "https://$SEIZU_GITHUB_HOST/$SEIZU_HEAD_REPO.git"
+LEASE="refs/heads/$SEIZU_BRANCH:$SEIZU_EXPECTED_HEAD"
+if ! git push --force-with-lease="$LEASE" head "HEAD:refs/heads/$SEIZU_BRANCH"; then
+  echo "push failed; retrying with full history"
+  git fetch -q --unshallow origin "$SEIZU_BASE_BRANCH"
+  git push --force-with-lease="$LEASE" head "HEAD:refs/heads/$SEIZU_BRANCH"
+fi
+{_PR_LOOKUP}echo "SEIZU_PR_URL=$PR_URL"
 """
 
 _SECURITY_PREAMBLE = """\
@@ -354,6 +546,24 @@ Operational facts:
 """
 
 
+_CONFLICT_FOOTER_TEMPLATE = """\
+Operational facts:
+- The repository {repo} is already cloned at {repo_path} (your current
+  directory), on the branch {branch_name}, freshly created from the latest
+  {base_branch}. The pull request's whole change has been re-applied there
+  with `git merge --squash`: files it applied to cleanly are staged, and the
+  conflicting files carry conflict markers (`git status` lists them).
+- Resolve every conflict, stage the resolved files, and commit everything as
+  one commit. Leave no conflict markers in any file.
+- Do NOT run the test suite (the sandbox may lack its dependencies); CI re-runs
+  on the pull request after the push.
+- You have no network credentials for GitHub: do NOT push, do not use gh or
+  the GitHub API — the branch is replaced with your commit after you finish.
+- Do not mention CVE identifiers, security advisories, or the vulnerability in
+  the commit; treat this as a routine dependency update.
+"""
+
+
 class PhaseTimeout(TimeoutError):
     """A single sandbox command exceeded *its own* bound.
 
@@ -380,6 +590,16 @@ class RemediationRunResult:
     # the GitHub API (the agent has no credentials to post it itself).
     pushed: bool = False
     comment_body: str = ""
+    # Whether the coding agent's phase started; a run that failed or found
+    # nothing to do before it did not spend an agent session.
+    agent_ran: bool = False
+    # Conflict mode only: the base-branch commit the setup rebuilt the change on.
+    base_sha: str = ""
+
+
+#: Called just before the agent phase with the base commit the setup reported
+#: ("" outside conflict mode). An exception stops the run before the agent.
+AgentStartHook = Callable[[str], Awaitable[None]]
 
 
 def config_error() -> str | None:
@@ -452,6 +672,7 @@ async def run_ci_fix(
     prompt: str,
     commit_title: str,
     on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
 ) -> RemediationRunResult:
     """Run the two-sandbox flow against an EXISTING remediation PR whose CI is
     failing: the agent checks out the PR branch, and either commits fixes
@@ -470,6 +691,42 @@ async def run_ci_fix(
         pr_title=commit_title,
         pr_body_fallback="",
         on_progress=on_progress,
+        on_agent_start=on_agent_start,
+    )
+
+
+async def run_conflict_fix(
+    *,
+    repo: str,
+    base_branch: str,
+    branch_name: str,
+    head_repo: str,
+    expected_head_sha: str,
+    prompt: str,
+    commit_title: str,
+    on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
+) -> RemediationRunResult:
+    """Rebuild an EXISTING remediation PR's change on the latest base branch.
+
+    The PR's whole change is re-applied to a branch made from the base; the
+    coding agent resolves whatever conflicts that leaves (it does not run when
+    there are none), and the push sandbox replaces the PR branch with the result
+    as one commit, provided the branch is still at ``expected_head_sha``.
+    Credential isolation is identical to :func:`run_remediation`.
+    """
+    return await _run(
+        mode="conflict",
+        repo=repo,
+        base_branch=base_branch,
+        branch_name=branch_name,
+        head_repo=head_repo,
+        expected_head_sha=expected_head_sha,
+        prompt=prompt,
+        pr_title=commit_title,
+        pr_body_fallback="",
+        on_progress=on_progress,
+        on_agent_start=on_agent_start,
     )
 
 
@@ -480,12 +737,51 @@ async def _run(
     base_branch: str,
     branch_name: str,
     head_repo: str | None = None,
+    expected_head_sha: str = "",
     prompt: str,
     pr_title: str,
     pr_body_fallback: str,
     on_progress: Callable[[], None] | None = None,
+    on_agent_start: AgentStartHook | None = None,
+) -> RemediationRunResult:
+    """:func:`_run_sandboxes`, with whether the agent ran and the rebuilt-on base stamped on its result."""
+    started: dict[str, str] = {}
+    result = await _run_sandboxes(
+        mode=mode,
+        repo=repo,
+        base_branch=base_branch,
+        branch_name=branch_name,
+        head_repo=head_repo,
+        expected_head_sha=expected_head_sha,
+        prompt=prompt,
+        pr_title=pr_title,
+        pr_body_fallback=pr_body_fallback,
+        on_progress=on_progress,
+        on_agent_start=on_agent_start,
+        started=started,
+    )
+    result.agent_ran = "agent" in started
+    result.base_sha = started.get("base_sha", "")
+    return result
+
+
+async def _run_sandboxes(
+    *,
+    mode: str,
+    repo: str,
+    base_branch: str,
+    branch_name: str,
+    head_repo: str | None = None,
+    expected_head_sha: str = "",
+    prompt: str,
+    pr_title: str,
+    pr_body_fallback: str,
+    on_progress: Callable[[], None] | None,
+    on_agent_start: AgentStartHook | None,
+    started: dict[str, str],
 ) -> RemediationRunResult:
     fix_mode = mode == "fix"
+    conflict_mode = mode == "conflict"
     from reporting import settings
 
     if (error := config_error()) is not None:
@@ -494,6 +790,8 @@ async def _run(
         return RemediationRunResult(status="failed", error=error)
     if head_repo is not None and not _REPO_FULLNAME_RE.match(head_repo):
         return RemediationRunResult(status="failed", error=f"invalid PR head repo {head_repo!r}")
+    if conflict_mode and (head_repo is None or not _SHA_RE.match(expected_head_sha)):
+        return RemediationRunResult(status="failed", error="a conflict fix needs the PR's head repo and head commit")
     maybe_provider = sandbox_agent.resolve_provider()
     if maybe_provider is None:  # unreachable: config_error() already checked
         return RemediationRunResult(status="failed", error="unknown sandbox agent provider")
@@ -523,7 +821,9 @@ async def _run(
         if proxy_real_key:
             mask_secrets.append(proxy_real_key)
     else:
-        if not settings.SANDBOX_AGENT_API_KEY_COMMAND:
+        # A Bedrock agent with no key uses its sandbox's short-lived role
+        # credentials, so only a configured static key is long-lived.
+        if not settings.SANDBOX_AGENT_API_KEY_COMMAND and (settings.SANDBOX_AGENT_API_KEY or key_fallback):
             sandbox_agent.warn_long_lived_agent_key()
         try:
             api_key = await sandbox_agent.mint_agent_api_key(key_fallback)
@@ -561,15 +861,25 @@ async def _run(
         # caller supplies the existing PR's authoritative head when available.
         "SEIZU_HEAD_REPO": head_repo or repo,
     }
+    if conflict_mode:
+        target_env["SEIZU_EXPECTED_HEAD"] = expected_head_sha
+        target_env["SEIZU_COMMIT_TITLE"] = pr_title
     # gh install has no secrets; the (non-secret) digest pins gh independently.
     gh_install_env = {"SEIZU_GH_VERSION": settings.REMEDIATION_GH_VERSION}
     if settings.REMEDIATION_GH_SHA256:
         gh_install_env["SEIZU_GH_SHA256"] = settings.REMEDIATION_GH_SHA256
 
-    template = sandbox_agent.resolve_template(provider)
+    # One template for both sandboxes, as on bedrock both are sessions of one
+    # runtime: the push sandbox needs only git and gh, and it is fresh, never
+    # having run the agent, whatever else the image carries (WF-005).
+    template = sandbox_agent.agent_template()
     sandbox_timeout = timeout + sandbox_agent.SANDBOX_LIFETIME_SLACK_SECONDS
 
-    if fix_mode:
+    if conflict_mode:
+        footer = _CONFLICT_FOOTER_TEMPLATE.format(
+            repo=repo, repo_path=REPO_PATH, base_branch=base_branch, branch_name=branch_name
+        )
+    elif fix_mode:
         footer = _FIX_FOOTER_TEMPLATE.format(
             repo=repo,
             repo_path=REPO_PATH,
@@ -615,7 +925,9 @@ async def _run(
         transcript.append(f"\n--- phase: {name} ---\n")
         bound = timeout_seconds if timeout_seconds is not None else _remaining(name)
         try:
-            return await backend.run_bash_streaming(script, timeout_seconds=bound, on_output=_on_output, envs=envs)
+            return await backend.run_bash_streaming(
+                in_subshell(script), timeout_seconds=bound, on_output=_on_output, envs=envs
+            )
         except TimeoutError as exc:
             # Carry the bound that actually elapsed; the outer handler cannot
             # know it, and the run-wide deadline is usually much larger.
@@ -630,7 +942,9 @@ async def _run(
         teardown failure on the body's.
         """
         _step(name)
-        async with open_backend(**kwargs) as backend:
+        async with open_backend(
+            sandbox_provider=sandbox_agent.sandbox_provider(), bedrock_runtime="agent", **kwargs
+        ) as backend:
             yield backend
             # Reached only when the body completed, so anything that fails from
             # here is teardown, not the work.
@@ -648,6 +962,14 @@ async def _run(
         """
         return RemediationRunResult(status="failed", error=f"{last_phase[0]} phase: {message}", output_tail=_tail())
 
+    async def _agent_phase(backend: SandboxBackend, agent_env: dict[str, str]) -> None:
+        """Run the coding agent, after ``on_agent_start`` has accepted the session."""
+        if on_agent_start is not None:
+            _step("agent_start")
+            await on_agent_start(started.get("base_sha", ""))
+        started["agent"] = "1"
+        await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
+
     async def _agent_sandbox(agent_env: dict[str, str], extra_files: dict[str, str] | None = None) -> str | None:
         async with _sandbox(
             "agent_sandbox",
@@ -663,21 +985,39 @@ async def _run(
                 # Placeholder so reading the comment back never errors when the
                 # agent decides no comment is needed.
                 await backend.write_file(PR_COMMENT_PATH, "")
-            else:
+            elif not conflict_mode:
                 await backend.write_file(PR_BODY_PATH, pr_body_fallback)
-            # Proxy config files (e.g. codex/opencode) written before the agent runs.
+            # CLI config files (the proxy's, or codex's Bedrock provider) written before the agent runs.
             for path, content in (extra_files or {}).items():
                 await backend.write_file(path, content)
             await _phase(backend, "install", _agent_install_script(provider.install_cmd), gh_install_env)
             # setup runs before any untrusted code, so the token here is safe.
+            if conflict_mode:
+                setup_output = await _phase(
+                    backend, "setup", _CONFLICT_SETUP_SCRIPT, {**gh_env, **git_id_env, **target_env}
+                )
+                base_sha = _BASE_SHA_MARKER_RE.findall(setup_output)
+                if not base_sha:
+                    raise RuntimeError("the setup phase reported no base commit")
+                handoff["base_sha"] = started["base_sha"] = base_sha[-1]
+                if "SEIZU_NO_CONFLICTS" not in setup_output:
+                    await _agent_phase(backend, agent_env)
+                await _phase(backend, "extract", _CONFLICT_EXTRACT_SCRIPT, {**git_id_env, **target_env})
+                _step("handoff")
+                handoff["patch"] = await backend.read_file(CHANGES_B64_PATH)
+                return None
             setup_script = _FIX_SETUP_SCRIPT if fix_mode else _SETUP_SCRIPT
             await _phase(backend, "setup", setup_script, {**gh_env, **git_id_env, **target_env})
             if not fix_mode:
                 guard_output = await _phase(backend, "guard", _GUARD_SCRIPT, {**gh_env, **target_env})
-                if _PR_EXISTS_MARKER_RE.search(guard_output):
+                # Only remediation's own PR stops the run: a PR someone else
+                # opened from a branch of the same name must not block it.
+                found = _PR_EXISTS_MARKER_RE.findall(guard_output)
+                if found and (existing := await remediation_tracking.first_owned_pull_request(repo, found)):
+                    handoff["existing_pr"] = existing
                     return guard_output
             # The agent runs with no GitHub token anywhere in this sandbox.
-            await _phase(backend, "agent", sandbox_agent.agent_run_script(provider, REPO_PATH), agent_env)
+            await _agent_phase(backend, agent_env)
             # Extract the change as a patch — still no token. The reads that
             # follow each phase are the handoff to the push sandbox.
             if fix_mode:
@@ -712,7 +1052,8 @@ async def _run(
                 setup = sandbox_agent.proxy_agent_setup(provider, key_envs, base_url, vkey, access_token)
                 return await _agent_sandbox(setup.env, extra_files=setup.files)
         return await _agent_sandbox(
-            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None)
+            sandbox_agent.build_agent_env(provider, key_envs, api_key, settings.SANDBOX_AGENT_BASE_URL or None),
+            extra_files=sandbox_agent.agent_files(provider),
         )
 
     async def _run_push() -> str:
@@ -724,10 +1065,21 @@ async def _run(
             domain=settings.SANDBOX_DOMAIN,
             allow_internet=True,
             timeout_seconds=_PUSH_TIMEOUT_SECONDS + sandbox_agent.SANDBOX_LIFETIME_SLACK_SECONDS,
-            template=None,  # base image + pinned gh only; no agent CLI, no npm
+            template=template,
         ) as backend:
             _step("push_files")
             await backend.write_file(CHANGES_B64_PATH, handoff["patch"])
+            if conflict_mode:
+                await _phase(
+                    backend, "push_install", _PUSH_INSTALL, gh_install_env, timeout_seconds=_PUSH_TIMEOUT_SECONDS
+                )
+                return await _phase(
+                    backend,
+                    "push",
+                    _CONFLICT_PUSH_SCRIPT,
+                    {**gh_env, **git_id_env, **target_env, "SEIZU_BASE_SHA": handoff["base_sha"]},
+                    timeout_seconds=_PUSH_TIMEOUT_SECONDS,
+                )
             if fix_mode:
                 await _phase(
                     backend, "push_install", _PUSH_INSTALL, gh_install_env, timeout_seconds=_PUSH_TIMEOUT_SECONDS
@@ -758,14 +1110,14 @@ async def _run(
 
     ticker = asyncio.create_task(_ticker())
     try:
-        if settings.REMEDIATION_USE_FORK and (not fix_mode or head_repo is None):
+        if settings.REMEDIATION_USE_FORK and (mode == "create" or head_repo is None):
             # The fork is ensured worker-side (plain GitHub API I/O — the token
             # never needs a sandbox for it); the ticker above keeps Temporal
             # heartbeats flowing while a brand-new fork's git data appears. In
             # fix mode this is a compatibility fallback for direct callers
             # that did not supply the API-authoritative PR head repository.
             try:
-                fork_repo = await github_checks.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
+                fork_repo = await remediation_tracking.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
             except Exception as exc:
                 logger.exception("fork creation failed for %s", repo)
                 return RemediationRunResult(
@@ -795,7 +1147,22 @@ async def _run(
         # timeout leaves us with nothing but the global bound.
         return _failure(_mask(str(exc)).strip() or f"remediation timed out after {timeout}s")
     except Exception as exc:
-        if not fix_mode and "SEIZU_NO_CHANGES" in "".join(transcript):
+        if conflict_mode and last_phase[0] in ("setup", "extract"):
+            # Only these phases print the markers; the agent's own output may quote them.
+            phase_output = "".join(transcript).rsplit(f"--- phase: {last_phase[0]} ---", 1)[-1]
+            for marker, message in _CONFLICT_MODE_FAILURES.items():
+                if marker in phase_output:
+                    return _failure(message)
+        elif (
+            not fix_mode
+            and last_phase[0] == "push"
+            # The push sandbox runs no agent, so its output is the script's own.
+            and _BRANCH_HAS_PR_MARKER in "".join(transcript).rsplit("--- phase: push ---", 1)[-1]
+        ):
+            return _failure(
+                f"the branch {branch_name} already exists and a pull request uses it; refusing to overwrite it"
+            )
+        elif not fix_mode and "SEIZU_NO_CHANGES" in "".join(transcript):
             return RemediationRunResult(
                 status="failed", error="the coding agent committed no changes", output_tail=_tail()
             )
@@ -808,6 +1175,11 @@ async def _run(
         ticker.cancel()
 
     masked = _mask(final_output)
+    if conflict_mode:
+        markers = _PR_URL_MARKER_RE.findall(masked)
+        return RemediationRunResult(
+            status="completed", pr_url=markers[-1] if markers else None, output_tail=_tail(), pushed=True
+        )
     if fix_mode:
         pushed = "patch" in handoff
         comment_body = _mask(handoff.get("comment", "")).strip()
@@ -826,8 +1198,8 @@ async def _run(
             comment_body=comment_body,
         )
     # Guard short-circuit: an open PR already existed, so nothing was run/pushed.
-    if existing := _PR_EXISTS_MARKER_RE.findall(masked):
-        return RemediationRunResult(status="skipped", pr_url=existing[-1], output_tail=_tail())
+    if existing := handoff.get("existing_pr"):
+        return RemediationRunResult(status="skipped", pr_url=existing, output_tail=_tail())
     markers = _PR_URL_MARKER_RE.findall(masked)
     fallbacks = _PR_URL_FALLBACK_RE.findall(masked)
     return RemediationRunResult(

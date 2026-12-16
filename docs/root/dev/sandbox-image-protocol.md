@@ -42,9 +42,10 @@ An image must:
 ## `GET /ping`
 
 Return HTTP 200 with `{"status": "Healthy"}`, or `{"status": "HealthyBusy"}`
-while **any** `/invocations` request is in flight. `HealthyBusy` holds off the
-runtime's idle timeout, so a long Python run is not stopped half-way. If you
-include `time_of_last_update`, change it only when the status changes.
+while **any** `/invocations` request is in flight or any
+[`exec` command](#long-running-commands-exec) is running. `HealthyBusy` holds
+off the runtime's idle timeout, so a long Python run is not stopped half-way. If
+you include `time_of_last_update`, change it only when the status changes.
 
 ## `POST /invocations`
 
@@ -77,13 +78,37 @@ call it in parallel — except where an operation says otherwise.
 
 | `op` | `args` | `result` | Notes |
 |------|--------|----------|-------|
-| `hello` | `create_marker?` | `protocol_versions`, `capabilities`, `home`, `storage_semantics`, `marker` | See [the marker](#the-marker). `storage_semantics` is `"object"` when the workspace is an object-store mount (no append, in-place edit, rename or symlink) and `"posix"` otherwise. `capabilities` is empty in v1. |
+| `hello` | `create_marker?` | `protocol_versions`, `capabilities`, `home`, `storage_semantics`, `marker` | See [the marker](#the-marker). `storage_semantics` is `"object"` when the workspace is an object-store mount (no append, in-place edit, rename or symlink) and `"posix"` otherwise. `capabilities` lists the optional features the image implements; v1 defines one, `"exec"`. |
 | `run_python` | `code` | `stdout`, `stderr`, `text`, `error`, `restarted` | Runs in **one persistent interpreter** per session: variables and imports survive between calls, as in a notebook. Calls are serialized. If the code ends in an expression, its `repr()` is `text`. An exception is a *successful* operation with `error: {name, value, traceback}`. If the code exceeds `timeout_seconds`, kill and restart the interpreter and return `restarted: true` (or the `timeout` error); its state is gone. |
 | `run_bash` | `command`, `cwd?` | `stdout`, `stderr`, `exit_code`, `timed_out` | `bash -c` with `cwd` defaulting to `$HOME`. A non-zero exit is a successful operation. A command past `timeout_seconds` is killed and reported with `timed_out: true` (or the `timeout` error). |
 | `read_file` | `path` | `content_b64`, `size` | Raw bytes, base64-encoded. `not_found` if the path is not a file. |
 | `write_file` | `path`, `content_b64` | `size` | Creates parent directories. Overwrites. |
 | `list_files` | `path` | `entries: [{name, type: "file" \| "dir"}]` | One level, no recursion. `not_found` if the path is not a directory. |
 | `wipe` | — | `removed` | Delete everything in `/mnt/workspace`, the marker included. Seizu uses this to delete a conversation's sandbox. |
+
+### Long-running commands (`exec`)
+
+An image that lists `"exec"` in `hello`'s `capabilities` implements three more
+operations. The chat sandbox does not use them. The coding agent
+([CVE remediation](../install/cve-remediation.md#running-on-amazon-bedrock-agentcore))
+runs every step through them, so its image must list `"exec"`.
+
+| `op` | `args` | `result` | Notes |
+|------|--------|----------|-------|
+| `exec_start` | `id`, `command`, `cwd?`, `env?` | `started` | Start `bash -c command` detached, in a process group of its own, with stdin from `/dev/null`, `cwd` defaulting to `$HOME`, and `env` added to the image's environment **for this process only**. Return at once; the command outlives the request. `id` (`[A-Za-z0-9_-]{1,64}`) is chosen by Seizu: if a command with that id already exists, start nothing and return `started: false`. Seizu retries a start whose response it lost, so this is required. |
+| `exec_read` | `id`, `offset`, `wait_seconds` | `output_b64`, `next_offset`, `done`, `exit_code` | Return the command's stdout and stderr, interleaved as written, from byte `offset` on, base64-encoded. Bound one response's size (1 MiB is a good choice); `next_offset` is `offset` plus the bytes returned. When there is nothing past `offset` yet and the command is still running, wait up to `wait_seconds` (and never past `timeout_seconds`) for output or for it to end. `done` is true only once the command has exited **and** every byte has been returned; `exit_code` is its status then and `null` before. `not_found` for an unknown id. |
+| `exec_kill` | `id` | `killed` | Kill the command's process group if it is still running (`killed: true`), and release its output, after which `exec_read` answers `not_found`. An unknown id is `killed: false`, not an error. |
+
+Rules that matter for security, because these commands are how credentials
+reach a single step:
+
+- **`env` must never be logged, written to disk, or kept** once the process
+  has started. It reaches that command and its children and nothing else: not
+  a later `exec_start`, not `run_bash`, not `run_python`.
+- **Keep output outside the workspace** (under `/tmp`, say), and delete it on
+  `exec_kill`. Seizu releases every command when it finishes with it.
+- A command whose output is never read is still retained until `exec_kill` or
+  the end of the session; do not discard unread output.
 
 ### The marker
 
@@ -134,4 +159,6 @@ python scripts/sandbox_image_conformance.py --url http://localhost:8080
 On an amd64 host, run the arm64 image under QEMU emulation, or build a native
 variant of the same Dockerfile for the check. The checker wipes the workspace,
 so never point it at a sandbox holding data. `--skip-timeouts` drops the two
-slower timeout checks.
+slower timeout checks. The `exec` operations are checked whenever the image
+lists the capability; pass `--require-exec` for an image meant for the coding
+agent, so that a missing capability fails rather than skips.

@@ -5,8 +5,9 @@ directory laid out like the real image (a workspace directory plus a ``home``
 symlink into it), with a persistent Python kernel subprocess so interpreter
 state, timeouts and restarts behave as the protocol requires.
 :class:`FakeAgentCore` stands in for the ``bedrock-agentcore`` boto client:
-one image per session id, ``StopRuntimeSession`` ending the kernel but keeping
-the files -- the AgentCore semantics the backend relies on.
+one image per session id, ``StopRuntimeSession`` ending the kernel (and any
+``exec`` command) but keeping the files -- the AgentCore semantics the backend
+relies on.
 
 ``serve()`` exposes an image over HTTP so the conformance checker can be tested
 against it.
@@ -18,16 +19,22 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from reporting.services.sandbox_protocol import HOME, MARKER_FILENAME, PROTOCOL, ErrorCode, Op
+from reporting.services.sandbox_protocol import EXEC_CAPABILITY, HOME, MARKER_FILENAME, PROTOCOL, ErrorCode, Op
+
+#: Most output one exec_read returns, as the real image bounds it.
+EXEC_READ_MAX_BYTES = 1 << 20
 
 _KERNEL = r"""
 import ast, contextlib, io, json, sys, traceback
@@ -60,6 +67,27 @@ class _OpFailed(Exception):
         self.code = code
 
 
+class _ExecCommand:
+    """One ``exec_start`` command: its process and the file its output goes to."""
+
+    def __init__(self, proc: subprocess.Popen[bytes], output: Path) -> None:
+        self.proc = proc
+        self.output = output
+
+    def running(self) -> bool:
+        return self.proc.poll() is None
+
+    def kill(self) -> bool:
+        running = self.running()
+        if running:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.proc.wait()
+        return running
+
+
 class FakeSandboxImage:
     def __init__(
         self,
@@ -68,6 +96,7 @@ class FakeSandboxImage:
         storage_semantics: str = "posix",
         protocol_versions: tuple[int, ...] = (1,),
         write_marker: bool = True,
+        capabilities: tuple[str, ...] = (EXEC_CAPABILITY,),
     ) -> None:
         self.mount = root / "mnt" / "workspace"
         self.mount.mkdir(parents=True, exist_ok=True)
@@ -77,7 +106,15 @@ class FakeSandboxImage:
         self.storage_semantics = storage_semantics
         self.protocol_versions = list(protocol_versions)
         self.write_marker = write_marker
+        self.capabilities = list(capabilities)
         self.ops: list[str] = []
+        #: Every env an exec_start received, for asserting what reached a command.
+        self.exec_envs: list[dict[str, str]] = []
+        self._execs: dict[str, _ExecCommand] = {}
+        self._exec_lock = threading.Lock()
+        # Outside the workspace, as the real image keeps it: output is not a
+        # file the sandbox's own code should find under $HOME.
+        self._exec_dir = Path(tempfile.mkdtemp(prefix="seizu-exec-", dir=root))
         self._kernel: subprocess.Popen[str] | None = None
         self._kernel_lock = threading.Lock()
         self._busy = 0
@@ -95,9 +132,14 @@ class FakeSandboxImage:
     # -- lifecycle -----------------------------------------------------------
 
     def stop(self) -> None:
-        """End the kernel (as a stopped session would); files stay."""
+        """End the kernel and every command (as a stopped session would); files stay."""
         with self._kernel_lock:
             self._kill_kernel()
+        with self._exec_lock:
+            commands = list(self._execs.values())
+            self._execs.clear()
+        for command in commands:
+            command.kill()
 
     def _kill_kernel(self) -> None:
         if self._kernel is not None:
@@ -122,8 +164,10 @@ class FakeSandboxImage:
     # -- protocol ------------------------------------------------------------
 
     def ping(self) -> dict[str, Any]:
+        with self._exec_lock:
+            commands_running = any(command.running() for command in self._execs.values())
         with self._busy_lock:
-            return {"status": "HealthyBusy" if self._busy else "Healthy"}
+            return {"status": "HealthyBusy" if self._busy or commands_running else "Healthy"}
 
     def handle(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._busy_lock:
@@ -135,6 +179,8 @@ class FakeSandboxImage:
                 op = Op(body.get("op"))
             except ValueError:
                 raise _OpFailed(ErrorCode.UNSUPPORTED_OP, str(body.get("op"))) from None
+            if op.value.startswith("exec_") and EXEC_CAPABILITY not in self.capabilities:
+                raise _OpFailed(ErrorCode.UNSUPPORTED_OP, op.value)
             self.ops.append(op.value)
             args = body.get("args") or {}
             timeout = int(body.get("timeout_seconds") or 30)
@@ -158,7 +204,7 @@ class FakeSandboxImage:
         marker = json.loads(marker_path.read_text()) if marker_path.exists() else None
         return {
             "protocol_versions": self.protocol_versions,
-            "capabilities": [],
+            "capabilities": self.capabilities,
             "home": HOME,
             "storage_semantics": self.storage_semantics,
             "marker": marker,
@@ -182,9 +228,12 @@ class FakeSandboxImage:
             return {"restarted": True, "error": {"name": "KernelDied", "value": "", "traceback": ""}}
         return dict(json.loads(line))
 
+    def _base_env(self) -> dict[str, str]:
+        return {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+
     def _op_run_bash(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
         cwd = self.real(args["cwd"]) if args.get("cwd") else self.home
-        env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+        env = self._base_env()
         try:
             done = subprocess.run(
                 ["bash", "-c", args["command"]], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout
@@ -214,6 +263,71 @@ class FakeSandboxImage:
             raise _OpFailed(ErrorCode.NOT_FOUND, args["path"])
         entries = [{"name": p.name, "type": "dir" if p.is_dir() else "file"} for p in sorted(path.iterdir())]
         return {"entries": entries}
+
+    def _op_exec_start(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
+        command_id = args["id"]
+        env = dict(args.get("env") or {})
+        cwd = self.real(args["cwd"]) if args.get("cwd") else self.home
+        with self._exec_lock:
+            if command_id in self._execs:
+                return {"started": False}
+            self.exec_envs.append(env)
+            output = self._exec_dir / f"{command_id}.out"
+            with output.open("wb") as sink:
+                proc = subprocess.Popen(
+                    ["bash", "-c", args["command"]],
+                    cwd=cwd,
+                    env={**self._base_env(), **env},
+                    stdin=subprocess.DEVNULL,
+                    stdout=sink,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            self._execs[command_id] = _ExecCommand(proc, output)
+        return {"started": True}
+
+    def _exec(self, command_id: str) -> _ExecCommand:
+        with self._exec_lock:
+            command = self._execs.get(command_id)
+        if command is None:
+            raise _OpFailed(ErrorCode.NOT_FOUND, command_id)
+        return command
+
+    def _op_exec_read(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
+        command = self._exec(args["id"])
+        offset = int(args.get("offset") or 0)
+        deadline = time.monotonic() + min(int(args.get("wait_seconds") or 0), timeout)
+        while True:
+            exit_code = command.proc.poll()
+            size = command.output.stat().st_size if command.output.exists() else 0
+            if size > offset or exit_code is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        with command.output.open("rb") as source:
+            source.seek(offset)
+            data = source.read(EXEC_READ_MAX_BYTES)
+        next_offset = offset + len(data)
+        done = exit_code is not None and next_offset >= command.output.stat().st_size
+        return {
+            "output_b64": base64.b64encode(data).decode(),
+            "next_offset": next_offset,
+            "done": done,
+            "exit_code": exit_code if done else None,
+        }
+
+    def _op_exec_kill(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
+        with self._exec_lock:
+            command = self._execs.pop(args["id"], None)
+        if command is None:
+            return {"killed": False}
+        killed = command.kill()
+        command.output.unlink(missing_ok=True)
+        return {"killed": killed}
+
+    def running_execs(self) -> list[str]:
+        """Ids of exec commands still running."""
+        with self._exec_lock:
+            return [command_id for command_id, command in self._execs.items() if command.running()]
 
     def _op_wipe(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
         removed = 0
@@ -279,7 +393,8 @@ class FakeAgentCore:
     """Stand-in for the ``bedrock-agentcore`` data-plane client.
 
     One :class:`FakeSandboxImage` per session id. ``stopped`` records every
-    StopRuntimeSession; ``invocations`` every (session id, op) pair.
+    StopRuntimeSession; ``invocations`` every (session id, op) pair;
+    ``qualifiers`` the endpoint every call (invoke or stop) named.
     """
 
     def __init__(self, root: Path, **image_kwargs: Any) -> None:
@@ -288,6 +403,7 @@ class FakeAgentCore:
         self.images: dict[str, FakeSandboxImage] = {}
         self.stopped: list[str] = []
         self.invocations: list[tuple[str, str]] = []
+        self.qualifiers: list[str] = []
         self.conflicts_before_ready: int = 0
 
     def image(self, session_id: str) -> FakeSandboxImage:
@@ -306,12 +422,14 @@ class FakeAgentCore:
                 {"Error": {"Code": "RetryableConflictException", "Message": "provisioning"}}, "InvokeAgentRuntime"
             )
         self.invocations.append((session_id, str(body.get("op"))))
+        self.qualifiers.append(str(kwargs.get("qualifier", "")))
         response = self.image(session_id).handle(body)
         return {"response": _Body(json.dumps(response).encode()), "runtimeSessionId": session_id}
 
     def stop_runtime_session(self, **kwargs: Any) -> dict[str, Any]:
         session_id = kwargs["runtimeSessionId"]
         self.stopped.append(session_id)
+        self.qualifiers.append(str(kwargs.get("qualifier", "")))
         if session_id in self.images:
             self.images[session_id].stop()
         return {}

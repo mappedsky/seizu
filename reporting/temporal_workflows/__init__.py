@@ -56,7 +56,10 @@ def _cve_dependency_remediation_input(context: WorkflowInputContext) -> CveDepen
     # own (much larger) timeout instead of the context's generic chat activity
     # timeout. Lazy import keeps this module light for the web process.
     from reporting import settings
+    from reporting.temporal_workflows import remediation_config
 
+    if error := remediation_config.config_error(context.action_config):
+        raise ValueError(error)
     return CveDependencyRemediationInput(
         scheduled_query_id=context.scheduled_query_id,
         creator_user_id=context.creator_user_id,
@@ -66,6 +69,7 @@ def _cve_dependency_remediation_input(context: WorkflowInputContext) -> CveDepen
         ci_poll_seconds=settings.REMEDIATION_CI_POLL_SECONDS,
         ci_queued_stuck_seconds=settings.REMEDIATION_CI_QUEUED_STUCK_SECONDS,
         ci_fix_max_attempts=settings.REMEDIATION_CI_FIX_MAX_ATTEMPTS,
+        open_vulnerabilities_cypher=remediation_config.open_vulnerabilities_cypher(context.action_config),
     )
 
 
@@ -86,6 +90,9 @@ class WorkflowSpec:
     # optional validator for the submitted activity parameters.
     config_fields: Callable[[], list["ActionConfigFieldDef"]] | None = None
     config_validator: Callable[[dict[str, Any]], str | None] | None = None
+    # Config fields holding Cypher, validated read-only (validate_query) when
+    # the workflow is saved; an empty value is not validated.
+    cypher_config_fields: tuple[str, ...] = ()
     # Inspects the validated output_type instance for a partial failure the
     # workflow chose to report rather than raise (e.g. one failed dependency
     # remediation out of several). Returns STATUS_COMPLETED_WITH_ERRORS or
@@ -152,6 +159,18 @@ def _agent_chat_input(context: WorkflowInputContext) -> object:
     return agent_chat_config.build_input(context)
 
 
+def _remediation_config_fields() -> list["ActionConfigFieldDef"]:
+    from reporting.temporal_workflows import remediation_config
+
+    return remediation_config.config_fields()
+
+
+def _remediation_config_validator(action_config: dict[str, Any]) -> str | None:
+    from reporting.temporal_workflows import remediation_config
+
+    return remediation_config.config_error(action_config)
+
+
 def _agent_chat_config_fields() -> list["ActionConfigFieldDef"]:
     from reporting.temporal_workflows import agent_chat_config
 
@@ -213,6 +232,9 @@ WORKFLOW_REGISTRY: dict[str, WorkflowSpec] = {
             " (REMEDIATION_GITHUB_TOKEN plus an agent API key)."
         ),
         input_factory=_cve_dependency_remediation_input,
+        config_fields=_remediation_config_fields,
+        config_validator=_remediation_config_validator,
+        cypher_config_fields=("open_vulnerabilities_cypher",),
         output_type=CveDependencyRemediationResult,
         summarize_output=_cve_dependency_remediation_summary,
     ),

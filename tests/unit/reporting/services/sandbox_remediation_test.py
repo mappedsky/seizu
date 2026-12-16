@@ -1,17 +1,20 @@
 """Tests for the phase-isolated sandbox remediation service."""
 
 import logging
+import os
 from contextlib import ExitStack, asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from reporting import settings
 from reporting.services import sandbox_agent, sandbox_remediation
 from reporting.services.sandbox_remediation import (
     RemediationRunResult,
     config_error,
     run_ci_fix,
+    run_conflict_fix,
     run_remediation,
     validate_target,
 )
@@ -60,6 +63,8 @@ class _FakeBackend:
     async def run_bash_streaming(
         self, cmd: str, *, timeout_seconds: int, on_output: Any, envs: dict[str, str] | None = None
     ) -> str:
+        # Every phase runs in a subshell, so its exit never reaches the login shell.
+        assert cmd.startswith("(\n") and cmd.endswith("\n)"), cmd[:80]
         phase = _phase_of(cmd)
         self.calls.append((phase, dict(envs or {})))
         output = self._outputs.get(phase, f"{phase} ok\n")
@@ -74,9 +79,6 @@ def _phase_of(cmd: str) -> str:
     # specific markers (agent CLI, gh pr create) before the generic clone check.
     if "litellm --config" in cmd:
         return "proxy_start"
-    # The install reads the hash-locked file; it never names a requirement.
-    if "--require-hashes" in cmd:
-        return "proxy_install"
     if "npm install -g" in cmd:
         return "install"  # agent-sandbox install (gh + provider CLI)
     if "gh pr list --head" in cmd:
@@ -89,6 +91,8 @@ def _phase_of(cmd: str) -> str:
         return "push"  # push-sandbox script (clone + apply + commit + push + PR)
     if "gh pr view" in cmd and "git push origin" in cmd:
         return "push"  # fix-mode push (existing PR: fast-forward push, no create)
+    if "--force-with-lease" in cmd:
+        return "push"  # conflict-mode push (replaces the existing PR branch)
     if "git clone" in cmd or "git checkout -b" in cmd:
         return "setup"  # agent-sandbox clone + branch (no PR)
     if "cli/cli/releases" in cmd:
@@ -147,9 +151,8 @@ def _settings(**overrides: Any) -> ExitStack:
         "REMEDIATION_GH_SHA256": "",
         "SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED": False,
         "SANDBOX_AGENT_CREDENTIAL_PROXY_MAX_BUDGET": "5",
-        "SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE": "",
-        "SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE": "",
-        "SANDBOX_AGENT_TEMPLATE": "",
+        "SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE": "seizu-litellm-proxy:build-1",
+        "SANDBOX_AGENT_E2B_TEMPLATE": "seizu-agent:build-1",
         "REMEDIATION_GITHUB_HOST": "github.com",
         "REMEDIATION_GITHUB_TOKEN": _GH_TOKEN,
         "REMEDIATION_USE_FORK": False,
@@ -159,9 +162,17 @@ def _settings(**overrides: Any) -> ExitStack:
         "SANDBOX_API_KEY": "e2b-key",
         "SANDBOX_DOMAIN": "",
         "SANDBOX_MAX_OUTPUT_BYTES": 50_000,
+        "SANDBOX_PROVIDER": "e2b",
+        "SANDBOX_AGENT_SANDBOX_PROVIDER": "",
+        "SANDBOX_AGENT_MODEL_PROVIDER": "",
     }
     values.update(overrides)
     stack = ExitStack()
+    # Removed settings are read from the environment, which a developer's .env
+    # may still carry.
+    stack.enter_context(patch.dict(os.environ))
+    for name in settings._REMOVED_SANDBOX_AGENT_SETTINGS:
+        os.environ.pop(name, None)
     for name, value in values.items():
         stack.enter_context(patch(f"reporting.settings.{name}", value))
     return stack
@@ -207,15 +218,145 @@ async def test_two_sandboxes_isolate_the_token_from_the_agent() -> None:
     assert push_env["SEIZU_PR_TITLE"] == _TARGET["pr_title"]
     assert "ANTHROPIC_API_KEY" not in push_env
 
-    # No secrets at creation for either sandbox; the agent sandbox uses the
-    # provider template, the push sandbox uses the base image (no agent CLI).
+    # No secrets at creation for either sandbox. Both come from the agent
+    # template (git, gh and the CLIs, pinned): the push sandbox is fresh, not a
+    # different image.
     assert all("envs" not in o for o in opens)
-    assert opens[0]["template"] == "claude"
+    assert opens[0]["template"] == "seizu-agent:build-1"
     assert opens[0]["allow_internet"] is True
-    assert opens[1]["template"] is None
+    assert opens[1]["template"] == "seizu-agent:build-1"
 
     assert result.status == "completed"
     assert result.pr_url == "https://github.com/org/app/pull/42"
+
+
+# ---------------------------------------------------------------------------
+# On Bedrock AgentCore (SBX-022)
+# ---------------------------------------------------------------------------
+
+_BEDROCK: dict[str, Any] = {
+    "SANDBOX_PROVIDER": "bedrock",
+    "SANDBOX_BEDROCK_REGION": "us-west-2",
+    "SANDBOX_BEDROCK_RUNTIME_ARN": "",
+    "SANDBOX_BEDROCK_RUNTIME_NAME": "",
+    "SANDBOX_AGENT_BEDROCK_IMAGE": "123456789012.dkr.ecr.us-west-2.amazonaws.com/seizu-agent:1",
+    "SANDBOX_AGENT_BEDROCK_ROLE_ARN": "arn:aws:iam::123456789012:role/seizu-agent",
+    "SANDBOX_AGENT_BEDROCK_SUBNETS": [],
+    "SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS": [],
+    "SANDBOX_AGENT_BEDROCK_RUNTIME_NAME": "",
+    "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN": "",
+    "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME": True,
+}
+
+
+async def test_on_bedrock_both_sandboxes_open_on_the_agent_runtime() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    opens: list[dict[str, Any]] = []
+    with _settings(**_BEDROCK), _patched_open([agent, push], opens):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    # Still two sandboxes -- the push one a fresh session that never ran the agent.
+    assert len(opens) == 2
+    assert all(o["sandbox_provider"] == "bedrock" and o["bedrock_runtime"] == "agent" for o in opens)
+    assert all(o["allow_internet"] is True for o in opens)
+    envs = dict(agent.calls)
+    assert "GH_TOKEN" not in envs["agent"] and "GH_TOKEN" not in envs["extract"]
+    assert dict(push.calls)["push"]["GH_TOKEN"] == _GH_TOKEN
+
+
+async def test_remediation_can_run_on_e2b_while_chat_runs_on_bedrock() -> None:
+    opens: list[dict[str, Any]] = []
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(**{**_BEDROCK, "SANDBOX_AGENT_SANDBOX_PROVIDER": "e2b"}),
+        _patched_open([_FakeBackend(), push], opens),
+    ):
+        result = await run_remediation(**_TARGET)
+    assert result.status == "completed", result.error
+    assert [o["sandbox_provider"] for o in opens] == ["e2b", "e2b"]
+
+
+async def test_bedrock_models_with_the_runtime_role_carry_no_key(caplog: pytest.LogCaptureFixture) -> None:
+    """No key anywhere: the agent uses its sandbox's role, and nothing long-lived is exposed."""
+    sandbox_agent._warned_static_key = False
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK, SANDBOX_AGENT_MODEL_PROVIDER="bedrock", SANDBOX_AGENT_API_KEY="", ANTHROPIC_API_KEY="sk-g"
+        ),
+        _patched_open([agent, push], []),
+        caplog.at_level(logging.WARNING),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    assert dict(agent.calls)["agent"] == {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}
+    assert not any("long-lived API key" in r.message for r in caplog.records)
+    sandbox_agent._warned_static_key = False
+
+
+async def test_a_minted_bedrock_api_key_reaches_only_the_agent_phase() -> None:
+    agent = _FakeBackend(outputs={"agent": "using bedrock-key-123\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK,
+            SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+            SANDBOX_AGENT_API_KEY="",
+            SANDBOX_AGENT_API_KEY_COMMAND="mint",
+        ),
+        patch.object(sandbox_agent, "mint_agent_api_key", AsyncMock(return_value="bedrock-key-123")),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    envs = dict(agent.calls)
+    assert envs["agent"]["AWS_BEARER_TOKEN_BEDROCK"] == "bedrock-key-123"
+    assert all("AWS_BEARER_TOKEN_BEDROCK" not in env for phase, env in agent.calls if phase != "agent")
+    assert all("AWS_BEARER_TOKEN_BEDROCK" not in env for _, env in push.calls)
+    assert "bedrock-key-123" not in result.output_tail
+
+
+async def test_codex_on_bedrock_writes_its_provider_config_and_exports_no_openai_key() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+    with (
+        _settings(
+            **_BEDROCK,
+            SANDBOX_AGENT_PROVIDER="codex",
+            SANDBOX_AGENT_MODEL_PROVIDER="bedrock",
+            SANDBOX_AGENT_MODEL="amazon-bedrock-runtime/us.openai.gpt-6-sol",
+            SANDBOX_AGENT_API_KEY="",
+            OPENAI_API_KEY="sk-openai-global",
+        ),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "completed", result.error
+    assert dict(agent.calls)["agent"] == {"AWS_REGION": "us-west-2", "SEIZU_AGENT_MODEL": "us.openai.gpt-6-sol"}
+    assert 'model_provider = "amazon-bedrock-runtime"' in agent.files[sandbox_agent._CODEX_CONFIG_PATH]
+    assert sandbox_agent._CODEX_CONFIG_PATH not in push.files
+
+
+async def test_bedrock_refuses_the_credential_proxy_before_any_sandbox() -> None:
+    opens: list[dict[str, Any]] = []
+    with _settings(**_BEDROCK, SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True), _patched_open([], opens):
+        result = await run_remediation(**_TARGET)
+    assert result.status == "failed"
+    assert "runs on E2B only" in (result.error or "")
+    assert opens == []
+
+
+def test_gh_install_fetches_the_sandbox_architecture() -> None:
+    script = sandbox_remediation._GH_INSTALL
+    assert "uname -m" in script
+    assert "linux_${GH_ARCH}.tar.gz" in script
+    assert "linux_amd64" not in script
 
 
 async def test_credential_proxy_keeps_real_key_out_of_the_agent_sandbox() -> None:
@@ -233,11 +374,16 @@ async def test_credential_proxy_keeps_real_key_out_of_the_agent_sandbox() -> Non
         result = await run_remediation(**_TARGET)
 
     # Three sandboxes: proxy, agent, push. claude can send a custom header, so
-    # the proxy stays PRIVATE (not publicly reachable) and uses no agent template.
+    # the proxy stays PRIVATE (not publicly reachable). It runs from the proxy
+    # template as built -- never the agent's -- and nothing is installed into it.
     assert len(opens) == 3
     assert opens[0]["allow_public_traffic"] is False
-    assert opens[0].get("template") is None
-    assert [p for p, _ in proxy.calls] == ["proxy_install", "proxy_start"]
+    assert opens[0]["template"] == "seizu-litellm-proxy:build-1"
+    assert opens[1]["template"] == "seizu-agent:build-1"
+    assert [p for p, _ in proxy.calls] == ["proxy_start"]
+    # Only the LiteLLM config, which is per-run (namespace, budget) and cannot
+    # come from an image.
+    assert list(proxy.files) == [sandbox_agent.LITELLM_CONFIG_PATH]
 
     # The REAL key only ever seeds the proxy sandbox; the config caps spend.
     proxy_start_env = dict(proxy.calls)["proxy_start"]
@@ -317,110 +463,122 @@ async def test_credential_proxy_conflicts_with_base_url() -> None:
         assert "mutually exclusive" in (config_error() or "")
 
 
-async def test_credential_proxy_installs_the_hash_locked_set_without_a_template() -> None:
-    # With no template the run provisions the base image itself, and installs
-    # the checked-in hash lock — every transitive package pinned, not just the
-    # top-level one, in the sandbox holding the real provider key.
-    proxy = _FakeBackend()
-    agent = _FakeBackend()
-    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
-    with (
-        _settings(SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True, SANDBOX_AGENT_API_KEY="real-anthropic-key"),
-        _patched_open([proxy, agent, push], []),
-    ):
-        result = await run_remediation(**_TARGET)
-
-    lock = proxy.files[sandbox_agent._PROXY_LOCK_SANDBOX_PATH]
-    assert lock.startswith("# Generated by `make lock_proxy_requirements`")
-    assert "litellm==1.100.4" in lock and "--hash=sha256:" in lock
-    # pip reads the file; the env only carries the runtime the lock was
-    # resolved for, which the script checks the sandbox against.
-    assert set(dict(proxy.calls)["proxy_install"]) == {"SEIZU_LOCK_PYTHON", "SEIZU_LOCK_MACHINE"}
-    assert result.status == "completed"
-
-
-async def test_run_refuses_before_any_sandbox_when_the_lock_is_unusable() -> None:
-    # A proxy run creates sandboxes and hands one the real provider key, so a
-    # missing lock must stop it before any of that — not at install time.
+async def test_run_refuses_before_any_sandbox_without_a_proxy_template() -> None:
+    # A proxy run creates sandboxes and hands one the real provider key, and
+    # nothing installs LiteLLM at run time: with no template it must stop before
+    # any of that.
     opens: list[dict[str, Any]] = []
     with (
         _settings(
             SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
             SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_REQUIREMENTS_FILE="/nonexistent/lock.txt",
+            SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE="",
         ),
         _patched_open([], opens),
     ):
         result = await run_remediation(**_TARGET)
 
     assert result.status == "failed"
-    assert "lock" in (result.error or "")
+    assert "SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE" in (result.error or "")
     assert opens == []
 
 
-async def test_credential_proxy_uses_a_template_as_built() -> None:
-    # A template is the operator's own build from the locked requirements, so
-    # the run uses it as it is: no install phase, nothing written into the
-    # sandbox for one. (Keeping the template current is then their job.)
-    proxy = _FakeBackend()
-    agent = _FakeBackend()
-    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/1\n"})
+async def test_run_refuses_before_any_sandbox_without_an_agent_template() -> None:
     opens: list[dict[str, Any]] = []
-    with (
-        _settings(
-            SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
-            SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE="seizu-litellm-proxy",
-        ),
-        _patched_open([proxy, agent, push], opens),
-    ):
+    with _settings(SANDBOX_AGENT_E2B_TEMPLATE=""), _patched_open([], opens):
         result = await run_remediation(**_TARGET)
 
-    # The proxy sandbox gets the proxy template — never the agent CLI's.
-    assert opens[0]["template"] == "seizu-litellm-proxy"
-    assert opens[1]["template"] == "claude"
-    assert [p for p, _ in proxy.calls] == ["proxy_start"]
-    assert sandbox_agent._PROXY_LOCK_SANDBOX_PATH not in proxy.files
-    # Only the LiteLLM config, which is per-run (namespace, budget) and cannot
-    # come from an image.
-    assert list(proxy.files) == [sandbox_agent.LITELLM_CONFIG_PATH]
-    assert result.status == "completed"
+    assert result.status == "failed"
+    assert "SANDBOX_AGENT_E2B_TEMPLATE" in (result.error or "")
+    assert opens == []
 
 
-def test_proxy_install_script_verifies_the_import() -> None:
-    script = sandbox_agent._PROXY_LOCKED_INSTALL
-    # No literal requirement in the script (it comes from the lock file), and no
-    # "skip if litellm already exists" short-circuit — an unrelated litellm in
-    # the image says nothing about whether its proxy imports.
-    assert "litellm[proxy]" not in script
-    assert "command -v litellm" not in script
-    # The import is what actually broke; check it here rather than letting the
-    # CLI die at boot behind a health-check timeout.
-    assert "import litellm.proxy.proxy_server" in script
-    # --no-deps: the lock is the whole closure, and the sandbox image's pip
-    # rejects the install outright if asked to re-derive dependencies.
-    assert "pip install --no-deps --require-hashes -r" in script
+_GUARD_TWO_PRS = (
+    "SEIZU_PR_EXISTS=https://github.com/org/app/pull/8\nSEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"
+)
 
 
-async def test_guard_skips_agent_and_push_when_open_pr_exists() -> None:
-    # The guard finds an existing open PR → the agent, extract, and the entire
-    # push sandbox never run; the result reports the existing PR as skipped.
-    agent = _FakeBackend(outputs={"guard": "SEIZU_PR_EXISTS=https://github.com/org/app/pull/9\n"})
+async def test_guard_skips_agent_and_push_when_remediations_own_pr_is_open() -> None:
+    # The guard finds remediation's own open PR → the agent, extract, and the
+    # entire push sandbox never run; the result reports that PR as skipped.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
     opens: list[dict[str, Any]] = []
-    with _settings(), _patched_open([agent], opens):
+    owned = AsyncMock(return_value="https://github.com/org/app/pull/9")
+    with (
+        _settings(),
+        _patched_open([agent], opens),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", owned),
+    ):
         result = await run_remediation(**_TARGET)
 
     assert len(opens) == 1  # push sandbox never opened
     assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
     assert result.status == "skipped"
     assert result.pr_url == "https://github.com/org/app/pull/9"
+    assert owned.await_args.args == (
+        "org/app",
+        ["https://github.com/org/app/pull/8", "https://github.com/org/app/pull/9"],
+    )
 
 
-def test_guard_script_checks_for_open_pr() -> None:
+async def test_guard_does_not_skip_for_a_pr_someone_else_opened() -> None:
+    # A same-named branch someone else opened a PR from must not block the run.
+    agent = _FakeBackend(outputs={"guard": _GUARD_TWO_PRS})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/10\n"})
+    with (
+        _settings(),
+        _patched_open([agent, push], []),
+        patch("reporting.services.remediation_tracking.first_owned_pull_request", AsyncMock(return_value=None)),
+    ):
+        result = await run_remediation(**_TARGET)
+
+    assert "agent" in [p for p, _ in agent.calls]
+    assert result.status == "completed"
+    assert result.pr_url == "https://github.com/org/app/pull/10"
+
+
+def test_guard_script_lists_every_open_pr_on_the_branch() -> None:
     guard = sandbox_remediation._GUARD_SCRIPT
     assert "gh pr list --head" in guard
     assert "--state open" in guard
+    assert "'.[].url'" in guard  # every match, not just the first
     assert "SEIZU_PR_EXISTS=" in guard
+    # A failed lookup fails the phase; it is never read as "no PR".
+    assert "|| true" not in guard
+    assert "set -euo pipefail" in guard
+
+
+async def test_a_failed_guard_lookup_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(fail_phase="guard")
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert (result.error or "").startswith("guard phase:")
+    assert [p for p, _ in agent.calls] == ["install", "setup", "guard"]
+    assert len(opens) == 1  # the push sandbox never opened
+
+
+async def test_the_push_refuses_to_overwrite_a_branch_a_pr_uses() -> None:
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "https://github.com/org/app/pull/7\nSEIZU_BRANCH_HAS_PR\n"}, fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" in (result.error or "")
+    assert result.pr_url is None
+
+
+async def test_a_quoted_branch_marker_from_the_agent_is_not_a_refusal() -> None:
+    agent = _FakeBackend(outputs={"agent": "echo SEIZU_BRANCH_HAS_PR\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_remediation(**_TARGET)
+
+    assert result.status == "failed"
+    assert "refusing to overwrite" not in (result.error or "")
 
 
 async def test_no_secrets_written_to_sandbox_files() -> None:
@@ -521,21 +679,20 @@ async def test_agent_base_url_exported_to_agent_phase() -> None:
     assert agent_env["ANTHROPIC_BASE_URL"] == "https://llm-gateway.internal"
 
 
-async def test_template_none_uses_base_image() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_TEMPLATE="none"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    # "none" → base image for the agent sandbox; install installs the CLI itself.
-    assert opens[0]["template"] is None
+async def test_a_self_hosted_backend_installs_the_tools_itself() -> None:
+    # A self-hosted backend ignores templates (open_backend drops them), so no
+    # template is required there, and the install phase provides gh and the CLI.
+    agent = _FakeBackend()
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    with (
+        _settings(SANDBOX_AGENT_E2B_TEMPLATE="", SANDBOX_DOMAIN="sandbox.internal"),
+        _patched_open([agent, push], []),
+    ):
+        result = await run_remediation(**_TARGET)
 
-
-async def test_template_explicit_override() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_TEMPLATE="my-pinned-claude"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    # The agent sandbox uses the operator's template; the push sandbox stays base.
-    assert opens[0]["template"] == "my-pinned-claude"
-    assert opens[1]["template"] is None
+    assert result.status == "completed"
+    assert [p for p, _ in agent.calls][0] == "install"
+    assert [p for p, _ in push.calls][0] == "push_install"
 
 
 async def test_codex_provider_sets_both_api_key_envs() -> None:
@@ -544,7 +701,7 @@ async def test_codex_provider_sets_both_api_key_envs() -> None:
         result = await run_remediation(**_TARGET)
 
     agent_env = next(envs for phase, envs in backend.calls if phase == "agent")
-    # codex reads OPENAI_API_KEY; E2B's template documents CODEX_API_KEY — set both.
+    # codex reads OPENAI_API_KEY and also documents CODEX_API_KEY — set both.
     assert agent_env["OPENAI_API_KEY"] == _AGENT_KEY
     assert agent_env["CODEX_API_KEY"] == _AGENT_KEY
     # Still no GitHub token in the agent phase.
@@ -568,15 +725,20 @@ async def test_codex_falls_back_to_global_openai_key() -> None:
     assert result.status == "completed"
 
 
-async def test_codex_provider_uses_codex_template() -> None:
-    opens: list[dict[str, Any]] = []
-    with _settings(SANDBOX_AGENT_PROVIDER="codex"), _patched_open([], opens):
-        await run_remediation(**_TARGET)
-    assert opens[0]["template"] == "codex"
+async def test_every_provider_runs_on_the_one_agent_template() -> None:
+    # The agent image carries every CLI, so the provider does not pick the image.
+    for provider in ("codex", "opencode"):
+        opens: list[dict[str, Any]] = []
+        with (
+            _settings(SANDBOX_AGENT_PROVIDER=provider, SANDBOX_AGENT_MODEL="deepseek/deepseek-v4-pro"),
+            _patched_open([], opens),
+        ):
+            await run_remediation(**_TARGET)
+        assert opens[0]["template"] == "seizu-agent:build-1"
 
 
 async def test_install_command_is_idempotent() -> None:
-    # Guarded with `command -v` so a prebuilt-template CLI is not reinstalled.
+    # Guarded with `command -v` so the agent image's CLI is not reinstalled.
     for provider in sandbox_agent.PROVIDERS.values():
         assert provider.install_cmd.startswith("command -v ")
 
@@ -604,7 +766,7 @@ async def test_opencode_deepseek_sets_provider_key_env_and_model() -> None:
     # Still no GitHub token in the agent phase, and no unrelated provider keys.
     assert "GH_TOKEN" not in agent_env
     assert "ANTHROPIC_API_KEY" not in agent_env
-    assert opens[0]["template"] == "opencode"
+    assert opens[0]["template"] == "seizu-agent:build-1"
     assert result.status == "completed"
 
 
@@ -673,7 +835,7 @@ async def test_github_enterprise_host() -> None:
 
 
 def _patched_fork(mock: AsyncMock) -> Any:
-    return patch("reporting.services.github_checks.ensure_fork", mock)
+    return patch("reporting.services.remediation_tracking.ensure_fork", mock)
 
 
 async def test_fork_mode_pushes_to_the_fork_and_opens_a_cross_repo_pr() -> None:
@@ -779,15 +941,17 @@ def test_push_script_fork_branch_is_cross_repo() -> None:
     push = sandbox_remediation._PUSH_SCRIPT
     # Fork mode pushes the branch to the fork remote and opens the PR on the
     # target repo with a fork-owner-qualified head.
-    assert 'git push --force -u fork "$SEIZU_BRANCH"' in push
-    assert "${SEIZU_FORK_REPO%%/*}:$SEIZU_BRANCH" in push
+    assert "REMOTE=fork" in push
+    assert 'HEAD_OWNER="${SEIZU_FORK_REPO%%/*}"' in push
+    assert 'PR_HEAD="$HEAD_OWNER:$SEIZU_BRANCH"' in push
     # The fork's base branch is synced first so the shallow push finds its
     # ancestor objects server-side.
     assert "merge-upstream" in push
     # PR creation and the exists-fallback always address the target repo
-    # explicitly (two remotes exist in fork mode).
+    # explicitly (two remotes exist in fork mode), by the same qualified head:
+    # a bare branch name finds no PR whose head is on a fork.
     assert 'gh pr create --repo "$SEIZU_REPO"' in push
-    assert 'gh pr view "$SEIZU_BRANCH" --repo "$SEIZU_REPO"' in push
+    assert 'gh pr view "$PR_HEAD" --repo "$SEIZU_REPO"' in push
     assert "$GH_TOKEN" not in push
 
 
@@ -888,9 +1052,12 @@ async def test_sandbox_creation_failure_names_the_sandbox_not_the_last_command()
     # on whatever ran last in the *previous* sandbox is worse than useless.
     agent = _FakeBackend()
 
+    opened: list[dict[str, Any]] = []
+
     @asynccontextmanager
     async def _ctx(**kwargs: Any):  # type: ignore[misc]
-        if kwargs.get("template") is None:  # the push sandbox
+        opened.append(kwargs)
+        if len(opened) == 2:  # the push sandbox
             raise RuntimeError("template not found")
         yield agent
 
@@ -913,7 +1080,6 @@ async def test_proxy_sandbox_creation_failure_is_attributed_to_the_proxy() -> No
         _settings(
             SANDBOX_AGENT_CREDENTIAL_PROXY_ENABLED=True,
             SANDBOX_AGENT_API_KEY="real-anthropic-key",
-            SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE="seizu-litellm-proxy",
         ),
         _patch_open_backend(_ctx),
     ):
@@ -945,8 +1111,8 @@ async def test_command_timeout_reports_its_own_bound_not_the_run_deadline() -> N
 
     assert result.status == "failed"
     error = result.error or ""
-    assert error.startswith("proxy_install phase: ")
-    assert f"{sandbox_agent._PROXY_INSTALL_TIMEOUT_SECONDS}s" in error
+    assert error.startswith("proxy_start phase: ")
+    assert f"{sandbox_agent._PROXY_START_TIMEOUT_SECONDS}s" in error
     assert "1800s" not in error
 
 
@@ -1034,7 +1200,14 @@ def test_push_script_applies_patch_in_a_fresh_clone_and_reports_pr_url() -> None
     assert "SEIZU_PR_URL=" in push
     assert "gh pr create" in push
     assert "gh auth setup-git" in push
-    assert "git push --force" in push
+    # Never a bare force push: an absent branch is only created (empty lease),
+    # and an existing one is replaced only at the commit observed, and only
+    # when no pull request uses it.
+    assert "git push --force " not in push
+    assert 'git push --force-with-lease="refs/heads/$SEIZU_BRANCH:$EXISTING"' in push
+    assert 'git ls-remote "$REMOTE" "refs/heads/$SEIZU_BRANCH"' in push
+    assert "--state all" in push
+    assert "SEIZU_BRANCH_HAS_PR" in push
     # gh's helper supplies auth; the token is never in the push command.
     assert "$GH_TOKEN" not in push
     # The agent-written title file wins over the fallback env title.
@@ -1212,7 +1385,7 @@ async def test_ci_fix_pushes_new_commits_with_same_token_isolation() -> None:
     push_env = dict(push.calls)["push"]
     assert push_env["GH_TOKEN"] == _GH_TOKEN
     assert push_env["SEIZU_COMMIT_TITLE"] == _FIX_TARGET["commit_title"]
-    assert opens[1]["template"] is None  # fresh base-image push sandbox
+    assert opens[1]["template"] == "seizu-agent:build-1"  # a fresh sandbox of the agent template
 
     assert result.status == "completed"
     assert result.pushed is True
@@ -1317,3 +1490,271 @@ def test_fix_push_script_fast_forwards_without_force_or_pr_create() -> None:
     assert "--force" not in push  # fast-forward only; a race fails loudly
     assert "gh pr view" in push and "SEIZU_PR_URL=" in push
     assert "$GH_TOKEN" not in push
+
+
+# ---------------------------------------------------------------------------
+# Conflict mode: rebuild an existing PR's change on its moved base branch
+# ---------------------------------------------------------------------------
+
+_HEAD_SHA = "a" * 40
+_BASE_SHA = "b" * 40
+_CONFLICT_TARGET: dict[str, Any] = {
+    "repo": "org/app",
+    "base_branch": "main",
+    "branch_name": "seizu/dependency-update/pip-requests-2.32.4",
+    "head_repo": "seizu-bot/app",
+    "expected_head_sha": _HEAD_SHA,
+    "prompt": "Resolve the conflicts.",
+    "commit_title": "Bump requests from 2.31.0 to 2.32.4",
+}
+_CONFLICTED_SETUP = f"SEIZU_BASE_SHA={_BASE_SHA}\nConflicting files:\nuv.lock\n"
+
+
+async def test_conflict_fix_keeps_the_token_out_of_the_agent_and_pushes_from_a_fresh_sandbox() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent, push], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 2
+    assert [p for p, _ in agent.calls] == ["install", "setup", "agent", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    envs = dict(agent.calls)
+    assert envs["setup"]["GH_TOKEN"] == _GH_TOKEN  # before any untrusted code
+    assert envs["setup"]["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert envs["setup"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert envs["agent"] == {"ANTHROPIC_API_KEY": _AGENT_KEY}
+    assert "GH_TOKEN" not in envs["extract"]
+    push_env = dict(push.calls)["push"]
+    assert push_env["GH_TOKEN"] == _GH_TOKEN
+    assert push_env["SEIZU_BASE_SHA"] == _BASE_SHA  # the base the change was rebuilt on
+    assert push_env["SEIZU_EXPECTED_HEAD"] == _HEAD_SHA
+    assert push_env["SEIZU_COMMIT_TITLE"] == "Bump requests from 2.31.0 to 2.32.4"
+    assert push_env["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+    assert push_env["SEIZU_REPO"] == "org/app"
+    assert result.status == "completed"
+    assert result.pushed is True
+    assert result.pr_url == "https://github.com/org/app/pull/42"
+
+
+async def test_conflict_fix_without_conflicts_skips_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert [p for p, _ in agent.calls] == ["install", "setup", "extract"]
+    assert [p for p, _ in push.calls] == ["push_install", "push"]
+    assert result.status == "completed"
+
+
+async def test_conflict_fix_prompt_carries_the_conflict_footer() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent, _FakeBackend()], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+
+    prompt = " ".join(agent.files[sandbox_agent.PROMPT_PATH].split())
+    assert "Security boundary" in prompt
+    assert "git merge --squash" in prompt
+    assert "Leave no conflict markers" in prompt
+    assert "do NOT push" in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in prompt
+    assert sandbox_remediation.PR_BODY_PATH not in agent.files
+
+
+@pytest.mark.parametrize(
+    ("phase", "output", "message"),
+    [
+        ("setup", "SEIZU_HEAD_MOVED\n", "moved after it was observed"),
+        ("setup", "SEIZU_NO_MERGE_BASE\n", "shares no history"),
+        ("setup", f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CHANGES\n", "already on the base branch"),
+        ("extract", "SEIZU_UNRESOLVED_CONFLICTS\n", "left merge conflicts unresolved"),
+    ],
+)
+async def test_conflict_fix_reports_why_it_stopped(phase: str, output: str, message: str) -> None:
+    outputs = {"setup": _CONFLICTED_SETUP, phase: output}
+    agent = _FakeBackend(outputs=outputs, fail_phase=phase)
+    opens: list[dict[str, Any]] = []
+    with _settings(), _patched_open([agent], opens):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert len(opens) == 1  # nothing was pushed
+    assert result.status == "failed"
+    assert message in (result.error or "")
+    assert (result.error or "").startswith(f"{phase} phase:")
+
+
+async def test_conflict_fix_ignores_markers_quoted_by_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP, "agent": "echo SEIZU_HEAD_MOVED\n"})
+    push = _FakeBackend(fail_phase="push")
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+
+    assert result.status == "failed"
+    assert "moved" not in (result.error or "")
+    assert (result.error or "").startswith("push phase:")
+
+
+async def test_conflict_fix_needs_the_base_commit_from_setup() -> None:
+    agent = _FakeBackend(outputs={"setup": "Conflicting files:\nuv.lock\n"})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET)
+    assert result.status == "failed"
+    assert "no base commit" in (result.error or "")
+    assert [p for p, _ in agent.calls] == ["install", "setup"]
+
+
+@pytest.mark.parametrize("head_sha", ["", "abc", "A" * 40, "a" * 39 + ";"])
+async def test_conflict_fix_refuses_an_invalid_head_before_any_sandbox(head_sha: str) -> None:
+    backend = _FakeBackend()
+    with _settings(), _patched_backend(backend):
+        result = await run_conflict_fix(**{**_CONFLICT_TARGET, "expected_head_sha": head_sha})
+    assert result.status == "failed"
+    assert backend.calls == []
+
+
+async def test_conflict_fix_never_ensures_a_fork() -> None:
+    ensure = AsyncMock(return_value="seizu-bot/other")
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend()
+    with _settings(REMEDIATION_USE_FORK=True), _patched_fork(ensure), _patched_open([agent, push], []):
+        await run_conflict_fix(**_CONFLICT_TARGET)
+    ensure.assert_not_called()
+    assert dict(push.calls)["push"]["SEIZU_HEAD_REPO"] == "seizu-bot/app"
+
+
+def test_conflict_setup_rebuilds_the_change_on_the_base_without_pushing() -> None:
+    setup = sandbox_remediation._CONFLICT_SETUP_SCRIPT
+    assert '--branch "$SEIZU_BASE_BRANCH"' in setup
+    assert '"$SEIZU_EXPECTED_HEAD"' in setup  # the observed head is checked first
+    assert "git merge --squash" in setup
+    assert "SEIZU_BASE_SHA=" in setup
+    assert "git push" not in setup
+    assert "github.com" not in setup
+
+
+def test_conflict_extract_has_no_token_and_rejects_conflict_markers() -> None:
+    extract = sandbox_remediation._CONFLICT_EXTRACT_SCRIPT
+    assert "$GH_TOKEN" not in extract
+    assert "--diff-filter=U" in extract
+    assert "<<<<<<<" in extract
+    assert "origin/$SEIZU_BASE_BRANCH..HEAD" in extract
+
+
+def test_conflict_push_replaces_the_branch_only_at_the_observed_head() -> None:
+    push = sandbox_remediation._CONFLICT_PUSH_SCRIPT
+    assert 'LEASE="refs/heads/$SEIZU_BRANCH:$SEIZU_EXPECTED_HEAD"' in push
+    assert push.count('--force-with-lease="$LEASE"') == 2  # the full-history retry is leased too
+    assert 'git checkout -q -b "$SEIZU_BRANCH" "$SEIZU_BASE_SHA"' in push
+    assert "git apply" in push
+    assert "gh pr create" not in push
+    assert "$GH_TOKEN" not in push
+
+
+async def test_a_phase_scripts_exit_does_not_reach_the_login_shell(tmp_path):
+    """A failing ~/.bash_logout must not replace a phase script's exit status.
+
+    Bash runs it when a login shell executes the ``exit`` builtin, as a sandbox
+    command's shell is; the agent image's logout fails without a terminal.
+    """
+    import asyncio
+    import os
+
+    (tmp_path / ".bash_logout").write_text("false\n")
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+
+    async def status(command: str) -> int:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", "-l", "-c", command, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        )
+        return await proc.wait()
+
+    succeeding = "set -euo pipefail\necho Conflicting files:\nexit 0\n"
+    assert await status(succeeding) == 1  # what the bare script did
+    assert await status(sandbox_remediation.in_subshell(succeeding)) == 0
+    assert await status(sandbox_remediation.in_subshell("exit 7")) == 7
+    assert await status(sandbox_remediation.in_subshell("set -e\nfalse\necho unreachable")) == 1
+
+
+async def test_the_agent_start_hook_runs_just_before_the_agent_with_the_rebuilt_on_base() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    seen: list[tuple[str, list[str]]] = []
+
+    async def hook(base_sha: str) -> None:
+        seen.append((base_sha, [phase for phase, _ in agent.calls]))
+
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    assert seen == [(_BASE_SHA, ["install", "setup"])]
+    assert (result.agent_ran, result.base_sha) == (True, _BASE_SHA)
+
+
+async def test_without_conflicts_the_hook_never_runs_and_the_result_says_so() -> None:
+    agent = _FakeBackend(outputs={"setup": f"SEIZU_BASE_SHA={_BASE_SHA}\nSEIZU_NO_CONFLICTS\n"})
+    push = _FakeBackend(outputs={"push": "SEIZU_PR_URL=https://github.com/org/app/pull/42\n"})
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent, push], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran, result.base_sha) == ("completed", False, _BASE_SHA)
+
+
+async def test_a_run_that_fails_before_the_agent_reports_it_never_ran() -> None:
+    agent = _FakeBackend(fail_phase="setup")
+    hook = AsyncMock()
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=hook)
+
+    hook.assert_not_awaited()
+    assert (result.status, result.agent_ran) == ("failed", False)
+
+
+async def test_a_failing_agent_start_hook_stops_the_run_before_the_agent() -> None:
+    agent = _FakeBackend(outputs={"setup": _CONFLICTED_SETUP})
+    with _settings(), _patched_open([agent], []):
+        result = await run_conflict_fix(**_CONFLICT_TARGET, on_agent_start=AsyncMock(side_effect=RuntimeError("db")))
+
+    assert [phase for phase, _ in agent.calls] == ["install", "setup"]
+    assert result.status == "failed"
+    assert (result.error or "").startswith("agent_start phase:")
+    assert result.agent_ran is False
+
+
+@pytest.mark.parametrize(
+    ("head_repo", "expected_head"),
+    [
+        ("bot-forks/app", "bot-forks:seizu/dependency-update/pip-requests-2.32.4"),
+        ("org/app", "seizu/dependency-update/pip-requests-2.32.4"),
+    ],
+)
+async def test_fix_pushes_look_the_pr_up_by_its_head_owner(tmp_path, head_repo: str, expected_head: str) -> None:
+    """A bare branch name finds no PR whose head is on a fork, so a fork push named the PR's owner."""
+    import asyncio
+    import os
+
+    for script in (sandbox_remediation._FIX_PUSH_SCRIPT, sandbox_remediation._CONFLICT_PUSH_SCRIPT):
+        assert sandbox_remediation._PR_LOOKUP in script
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "https://github.com/org/app/pull/for/$3"\n')  # gh pr view <head> ...
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "SEIZU_REPO": "org/app",
+        "SEIZU_HEAD_REPO": head_repo,
+        "SEIZU_BRANCH": "seizu/dependency-update/pip-requests-2.32.4",
+    }
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        "-c",
+        f'set -euo pipefail\n{sandbox_remediation._PR_LOOKUP}echo "$PR_URL"',
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    out, _ = await proc.communicate()
+
+    assert proc.returncode == 0
+    assert out.decode().strip() == f"https://github.com/org/app/pull/for/{expected_head}"

@@ -41,6 +41,15 @@ MARKER_FILENAME = ".seizu-sandbox"
 WORKSPACE_MOUNT = "/mnt/workspace"
 HOME = "/home/user"
 
+#: Capability an image lists in ``hello`` when it implements the ``exec_*``
+#: operations: commands that outlive the request starting them, read back
+#: incrementally, each with an environment of its own. The coding-agent
+#: workflows need it; the chat sandbox does not.
+EXEC_CAPABILITY = "exec"
+
+#: Shape of a command id: chosen by Seizu, unique per sandbox.
+EXEC_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
 
 class _Lenient(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -56,6 +65,10 @@ class Op(StrEnum):
     WRITE_FILE = "write_file"
     LIST_FILES = "list_files"
     WIPE = "wipe"
+    # Only an image listing EXEC_CAPABILITY implements these.
+    EXEC_START = "exec_start"
+    EXEC_READ = "exec_read"
+    EXEC_KILL = "exec_kill"
 
 
 class ErrorCode(StrEnum):
@@ -95,7 +108,10 @@ class HelloArgs(_Lenient):
 
 class HelloResult(_Lenient):
     protocol_versions: list[int] = Field(description="Every protocol version the image speaks.")
-    capabilities: list[str] = Field(default_factory=list, description="Optional features; none are defined in v1.")
+    capabilities: list[str] = Field(
+        default_factory=list,
+        description=f"Optional features the image implements. v1 defines one: {EXEC_CAPABILITY!r} (the exec_* ops).",
+    )
     home: str = Field(description="The resolved $HOME. Must be inside the workspace mount.")
     storage_semantics: Literal["posix", "object"] = Field(
         default="posix",
@@ -179,6 +195,54 @@ class WipeResult(_Lenient):
     removed: int = Field(default=0, description="Top-level entries removed from the workspace.")
 
 
+class ExecStartArgs(_Lenient):
+    id: str = Field(
+        pattern=EXEC_ID_PATTERN,
+        description="Seizu's id for the command. Starting an id that already exists starts nothing.",
+    )
+    command: str = Field(description="Run as `bash -c`, in a process group of its own, stdin from /dev/null.")
+    cwd: str | None = Field(default=None, description="Working directory; $HOME when omitted.")
+    env: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Added to the image's environment for this command only. May hold credentials: never log it, "
+            "and keep none of it once the process has started."
+        ),
+    )
+
+
+class ExecStartResult(_Lenient):
+    started: bool = Field(description="False when a command with this id already existed, which is left as it is.")
+
+
+class ExecReadArgs(_Lenient):
+    id: str = Field(pattern=EXEC_ID_PATTERN)
+    offset: int = Field(default=0, ge=0, description="Byte offset into the command's output to read from.")
+    wait_seconds: int = Field(
+        default=0,
+        ge=0,
+        description="Wait up to this long for output past `offset`, or for the command to end, before answering.",
+    )
+
+
+class ExecReadResult(_Lenient):
+    output_b64: str = Field(
+        default="",
+        description="The command's interleaved stdout and stderr from `offset` on, base64-encoded; may be partial.",
+    )
+    next_offset: int = Field(description="Offset to read from next: `offset` plus the bytes returned.")
+    done: bool = Field(description="True once the command has exited and every byte of its output has been returned.")
+    exit_code: int | None = Field(default=None, description="The command's exit status, once `done`.")
+
+
+class ExecKillArgs(_Lenient):
+    id: str = Field(pattern=EXEC_ID_PATTERN)
+
+
+class ExecKillResult(_Lenient):
+    killed: bool = Field(description="True when the command was still running and has been killed.")
+
+
 #: Argument and result model for each operation.
 OPS: dict[Op, tuple[type[BaseModel], type[BaseModel]]] = {
     Op.HELLO: (HelloArgs, HelloResult),
@@ -188,6 +252,9 @@ OPS: dict[Op, tuple[type[BaseModel], type[BaseModel]]] = {
     Op.WRITE_FILE: (WriteFileArgs, WriteFileResult),
     Op.LIST_FILES: (ListFilesArgs, ListFilesResult),
     Op.WIPE: (WipeArgs, WipeResult),
+    Op.EXEC_START: (ExecStartArgs, ExecStartResult),
+    Op.EXEC_READ: (ExecReadArgs, ExecReadResult),
+    Op.EXEC_KILL: (ExecKillArgs, ExecKillResult),
 }
 
 

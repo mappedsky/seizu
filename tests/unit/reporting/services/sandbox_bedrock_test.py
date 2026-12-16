@@ -244,14 +244,177 @@ async def test_files_round_trip_and_list(agentcore: FakeAgentCore) -> None:
             await backend.read_file("/home/user/missing.txt")
 
 
-async def test_remediation_only_members_say_so(agentcore: FakeAgentCore) -> None:
+async def test_sandbox_ports_are_not_exposed(agentcore: FakeAgentCore) -> None:
     async with _open() as backend:
         with pytest.raises(NotImplementedError):
             await backend.get_host(4000)
-        with pytest.raises(NotImplementedError):
-            await backend.run_bash_streaming("x", timeout_seconds=1, on_output=lambda _: None)
         assert await backend.get_traffic_access_token() == ""
         assert isinstance(backend, sandbox_backend.SandboxBackend)
+
+
+# ---------------------------------------------------------------------------
+# Long-running commands (the exec capability, SBX-022)
+# ---------------------------------------------------------------------------
+
+
+async def test_streaming_delivers_output_as_it_arrives_and_returns_all_of_it(agentcore: FakeAgentCore) -> None:
+    chunks: list[str] = []
+    async with _open() as backend:
+        output = await backend.run_bash_streaming(
+            "echo one; echo two >&2; echo three", timeout_seconds=30, on_output=chunks.append
+        )
+    assert output == "one\ntwo\nthree\n"
+    assert "".join(chunks) == output
+
+
+async def test_streaming_outlasts_a_single_read(agentcore: FakeAgentCore) -> None:
+    with patch.object(sandbox_bedrock, "_EXEC_POLL_SECONDS", 0):
+        async with _open() as backend:
+            output = await backend.run_bash_streaming(
+                "echo start; sleep 0.5; echo end", timeout_seconds=30, on_output=lambda _: None
+            )
+    assert output == "start\nend\n"
+    assert [op for _, op in agentcore.invocations].count("exec_read") > 2
+
+
+async def test_streaming_envs_reach_only_their_own_command(agentcore: FakeAgentCore) -> None:
+    async with _open() as backend:
+        sandbox_id = backend.sandbox_id
+        seen = await backend.run_bash_streaming(
+            'echo "token=$GH_TOKEN"', timeout_seconds=30, on_output=lambda _: None, envs={"GH_TOKEN": "ghp_x"}
+        )
+        later = await backend.run_bash_streaming('echo "token=$GH_TOKEN"', timeout_seconds=30, on_output=lambda _: None)
+        # Nothing a later command could find: no env file, no shell profile.
+        assert "ghp_x" not in await backend.run_bash("grep -rs ghp_x $HOME; true")
+    assert seen == "token=ghp_x\n"
+    assert later == "token=\n"
+    assert agentcore.image(sandbox_id).exec_envs == [{"GH_TOKEN": "ghp_x"}, {}]
+
+
+async def test_streaming_a_failing_command_raises_after_delivering_its_output(agentcore: FakeAgentCore) -> None:
+    chunks: list[str] = []
+    async with _open() as backend:
+        with pytest.raises(sandbox_bedrock.CommandExitError, match="code 3") as raised:
+            await backend.run_bash_streaming(
+                "echo SEIZU_NO_CHANGES; exit 3", timeout_seconds=30, on_output=chunks.append
+            )
+    assert raised.value.exit_code == 3
+    assert "".join(chunks) == "SEIZU_NO_CHANGES\n"
+
+
+async def test_streaming_past_its_timeout_kills_the_command(agentcore: FakeAgentCore) -> None:
+    async with _open() as backend:
+        sandbox_id = backend.sandbox_id
+        with patch.object(sandbox_bedrock, "_EXEC_POLL_SECONDS", 0):
+            with pytest.raises(TimeoutError):
+                await backend.run_bash_streaming("sleep 30", timeout_seconds=1, on_output=lambda _: None)
+        assert agentcore.image(sandbox_id).running_execs() == []
+    assert "exec_kill" in [op for _, op in agentcore.invocations]
+
+
+async def test_streaming_decodes_characters_split_across_reads(agentcore: FakeAgentCore) -> None:
+    from tests.unit.reporting.services import sandbox_protocol_fake
+
+    with patch.object(sandbox_protocol_fake, "EXEC_READ_MAX_BYTES", 1):
+        async with _open() as backend:
+            output = await backend.run_bash_streaming(
+                "printf 'h\\xc3\\xa9llo'", timeout_seconds=30, on_output=lambda _: None
+            )
+    assert output == "héllo"
+
+
+async def test_streaming_start_is_retried_without_starting_twice(agentcore: FakeAgentCore) -> None:
+    async with _open() as backend:
+        invoke = _fail_after_running(agentcore, "exec_start", _server_error())
+        with (
+            patch.object(agentcore, "invoke_agent_runtime", invoke),
+            patch.object(sandbox_bedrock.asyncio, "sleep", AsyncMock()),
+        ):
+            output = await backend.run_bash_streaming(
+                "echo x >> $HOME/runs.txt; echo ran", timeout_seconds=30, on_output=lambda _: None
+            )
+        assert output == "ran\n"
+        assert await backend.read_file("/home/user/runs.txt") == "x\n"
+
+
+async def test_streaming_needs_an_image_with_the_exec_capability(tmp_path: Path) -> None:
+    fake = FakeAgentCore(tmp_path, capabilities=())
+    with (
+        _settings(),
+        patch.object(sandbox_bedrock, "data_client", return_value=fake),
+        patch.object(sandbox_bedrock, "resolve_runtime_arn", AsyncMock(return_value=ARN)),
+    ):
+        async with _open() as backend:
+            with pytest.raises(SandboxOpError, match="'exec' capability"):
+                await backend.run_bash_streaming("echo x", timeout_seconds=30, on_output=lambda _: None)
+    fake.close()
+    assert "exec_start" not in [op for _, op in fake.invocations]
+
+
+# ---------------------------------------------------------------------------
+# The coding agent's runtime
+# ---------------------------------------------------------------------------
+
+AGENT_ARN = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/seizu_agent_prod-abc"
+
+
+def _agent_settings(**overrides: Any) -> Any:
+    values: dict[str, Any] = {
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_NAME": "",
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN": "",
+        "SANDBOX_AGENT_BEDROCK_QUALIFIER": "agent_endpoint",
+        "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME": True,
+        "SANDBOX_AGENT_BEDROCK_IMAGE": "123456789012.dkr.ecr.us-east-1.amazonaws.com/seizu-agent:1",
+        "SANDBOX_AGENT_BEDROCK_ROLE_ARN": "arn:aws:iam::123456789012:role/seizu-agent",
+        "SANDBOX_AGENT_BEDROCK_SUBNETS": [],
+        "SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS": [],
+        "REMEDIATION_TIMEOUT_SECONDS": 1800,
+    }
+    values.update(overrides)
+    return patch.multiple("reporting.settings", **values)
+
+
+async def test_the_agent_runtime_is_a_runtime_of_its_own(agentcore: FakeAgentCore) -> None:
+    resolve = AsyncMock(return_value=AGENT_ARN)
+    with _agent_settings(), patch.object(sandbox_bedrock, "resolve_runtime_arn", resolve):
+        # Internet access is what the agent's runtime is for.
+        async with _open(allow_internet=True, bedrock_runtime="agent", purpose="remediation") as backend:
+            sandbox_id = backend.sandbox_id
+            await backend.run_bash_streaming("echo hi", timeout_seconds=30, on_output=lambda _: None)
+    spec = resolve.call_args.args[0]
+    assert (spec.kind, spec.name, spec.storage, spec.internet) == ("agent", "seizu_agent_prod", "none", True)
+    assert set(agentcore.qualifiers) == {"agent_endpoint"}
+    # Nothing is kept, so there is nothing to wipe: a stop is the whole teardown.
+    assert agentcore.stopped == [sandbox_id]
+    assert "wipe" not in [op for _, op in agentcore.invocations]
+
+
+def test_the_agent_session_lifetime_follows_the_remediation_deadline() -> None:
+    with _settings(), _agent_settings(REMEDIATION_TIMEOUT_SECONDS=1800):
+        assert sandbox_bedrock.agent_runtime().max_lifetime_seconds == 1800 + 120
+    with _settings(), _agent_settings(REMEDIATION_TIMEOUT_SECONDS=10 * 3600):
+        assert sandbox_bedrock.agent_runtime().max_lifetime_seconds == 28_800
+
+
+async def test_the_two_runtimes_resolve_separately() -> None:
+    sandbox_bedrock._reset_runtime_cache()
+    control = MagicMock()
+    control.get_paginator.return_value.paginate.return_value = [
+        {
+            "agentRuntimes": [
+                {"agentRuntimeName": "seizu_sandbox_prod", "status": "READY", "agentRuntimeArn": ARN},
+                {"agentRuntimeName": "seizu_agent_prod", "status": "READY", "agentRuntimeArn": AGENT_ARN},
+            ]
+        }
+    ]
+    with (
+        _settings(SANDBOX_BEDROCK_RUNTIME_NAME=""),
+        _agent_settings(),
+        patch.object(sandbox_bedrock, "control_client", return_value=control),
+    ):
+        assert await sandbox_bedrock.resolve_runtime_arn() == ARN
+        assert await sandbox_bedrock.resolve_runtime_arn(sandbox_bedrock.agent_runtime()) == AGENT_ARN
+    sandbox_bedrock._reset_runtime_cache()
 
 
 # ---------------------------------------------------------------------------

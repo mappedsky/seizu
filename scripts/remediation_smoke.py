@@ -1,14 +1,15 @@
 """Manual smoke test for the CVE remediation two-sandbox flow.
 
-Spins up **real** E2B sandboxes using the configured ``SANDBOX_*`` / ``REMEDIATION_*``
-settings and reproduces the credential-sensitive mechanics of the
+Spins up **real** sandboxes -- E2B, or the coding agent's Bedrock AgentCore
+runtime when the agent runs on bedrock -- using the configured ``SANDBOX_*`` /
+``REMEDIATION_*`` settings and reproduces the credential-sensitive mechanics of the
 ``cve_dependency_remediation`` workflow end to end — **without** running a coding
 agent or opening a pull request:
 
-1. *Agent sandbox*: install gh, ``gh auth setup-git`` + clone, make a trivial
+1. *Agent sandbox* (the agent template): ``gh auth setup-git`` + clone, make a trivial
    commit **with no GitHub token in the environment** (standing in for the
    agent), then extract the change as a base64 git diff (also token-free).
-2. *Push sandbox* (fresh, never ran step 1): install gh, clone fresh, apply the
+2. *Push sandbox* (fresh, never ran step 1): clone fresh, apply the
    patch, and push the branch with the token. Then delete the test branch.
 
 This is the check the mocked unit tests can't provide: that two real sandboxes,
@@ -18,13 +19,20 @@ install scripts and paths so it stays faithful as the code evolves.
 
     make remediation_smoke SMOKE_REPO=org/repo
 
-Requires ``SANDBOX_API_KEY`` and ``REMEDIATION_GITHUB_TOKEN`` configured, plus
-``SMOKE_REPO`` naming a repo the token can push to. Exits 0 on a successful push.
+Requires ``REMEDIATION_GITHUB_TOKEN`` (and ``SANDBOX_API_KEY`` on E2B, or the
+``SANDBOX_AGENT_BEDROCK_*`` runtime on bedrock) configured, plus ``SMOKE_REPO``
+naming a repo the token can push to. Exits 0 on a successful push.
+
+``SMOKE_MODEL=1`` instead runs the configured coding-agent CLI, with exactly the
+env a run gives it, on a one-line prompt: the check that its model credentials
+work from inside the sandbox -- a provider key, a minted key, or, with
+``SANDBOX_AGENT_MODEL_PROVIDER=bedrock`` and no key, the runtime role's
+credentials from the VM's metadata service (SBX-022).
 
 Fork mode (``REMEDIATION_USE_FORK=true``, or ``SMOKE_FORK=1`` to force it for
 one run) exercises the fork path instead: the worker ensures the bot fork via
-the real ``github_checks.ensure_fork`` (creation, readiness poll,
-``REMEDIATION_FORK_ORG``), and the push sandbox syncs the fork's base branch
+the real ``remediation_tracking.ensure_fork`` (reusing the recorded fork,
+adopting or creating one, readiness poll, ``REMEDIATION_FORK_ORG``), and the push sandbox syncs the fork's base branch
 (merge-upstream) and pushes/deletes the branch on the **fork** — ``SMOKE_REPO``
 then only needs read/fork access, not push. PR creation is not exercised in
 either mode (the smoke test never opens PRs on the target repo).
@@ -34,6 +42,7 @@ import asyncio
 import os
 import sys
 import uuid
+from contextlib import AbstractAsyncContextManager
 
 # Work both as a module (python -m scripts.remediation_smoke) and as a plain
 # script (python scripts/remediation_smoke.py): the workspace package is not
@@ -42,7 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from reporting import settings  # noqa: E402
 from reporting.services import (
-    github_checks,  # noqa: E402
+    remediation_tracking,  # noqa: E402
     sandbox_agent,  # noqa: E402
 )
 from reporting.services import sandbox_remediation as sr  # noqa: E402
@@ -129,12 +138,37 @@ def _fail(message: str) -> int:
     return 2
 
 
+def _sandbox_config_error() -> str | None:
+    """Why the agent's sandbox provider cannot open sandboxes, or None."""
+    if sandbox_agent.sandbox_provider() == "bedrock":
+        errors = settings.sandbox_agent_bedrock_configuration_errors()
+        return "; ".join(errors) if errors else None
+    if not settings.SANDBOX_API_KEY:
+        return "SANDBOX_API_KEY is not configured"
+    if not settings.SANDBOX_DOMAIN and sandbox_agent.agent_template() is None:
+        return "SANDBOX_AGENT_E2B_TEMPLATE is not configured (an E2B template built from the agent image)"
+    return None
+
+
+def _open_agent_sandbox(*, timeout_seconds: int, template: str | None) -> AbstractAsyncContextManager[SandboxBackend]:
+    """Open a sandbox where a remediation run would: the agent's provider and runtime."""
+    return open_backend(
+        api_key=settings.SANDBOX_API_KEY,
+        domain=settings.SANDBOX_DOMAIN,
+        sandbox_provider=sandbox_agent.sandbox_provider(),
+        bedrock_runtime="agent",
+        allow_internet=True,
+        timeout_seconds=timeout_seconds,
+        template=template,
+    )
+
+
 async def _run() -> int:
     repo = os.environ.get("SMOKE_REPO", "").strip()
     if not repo:
         return _fail("set SMOKE_REPO=org/repo (a repo the token can push to)")
-    if not settings.SANDBOX_API_KEY:
-        return _fail("SANDBOX_API_KEY is not configured")
+    if (missing := _sandbox_config_error()) is not None:
+        return _fail(missing)
     if not settings.REMEDIATION_GITHUB_TOKEN:
         return _fail("REMEDIATION_GITHUB_TOKEN is not configured")
     if (invalid := sr.validate_target(repo, "placeholder", "placeholder")) is not None:
@@ -143,8 +177,7 @@ async def _run() -> int:
     token = settings.REMEDIATION_GITHUB_TOKEN
     host = settings.REMEDIATION_GITHUB_HOST
     branch = f"seizu/dependency-update/smoke-{uuid.uuid4().hex[:8]}"
-    provider = sandbox_agent.resolve_provider()
-    template = sandbox_agent.resolve_template(provider) if provider is not None else None
+    template = sandbox_agent.agent_template()
 
     def mask(text: str) -> str:
         return text.replace(token, "***") if token else text
@@ -163,7 +196,7 @@ async def _run() -> int:
     if settings.REMEDIATION_USE_FORK or os.environ.get("SMOKE_FORK"):
         print(f"Fork mode: ensuring fork of {repo} (org={settings.REMEDIATION_FORK_ORG or '(token user)'})")
         try:
-            fork_repo = await github_checks.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
+            fork_repo = await remediation_tracking.ensure_fork(repo, org=settings.REMEDIATION_FORK_ORG)
         except Exception as exc:  # noqa: BLE001
             return _fail(f"ensure_fork failed: {mask(str(exc))[:800]}")
         if not sr._REPO_FULLNAME_RE.match(fork_repo):
@@ -177,22 +210,18 @@ async def _run() -> int:
 
     async def run(backend: SandboxBackend, name: str, script: str, envs: dict[str, str]) -> str:
         print(f"\n===== {name} =====")
-        return await backend.run_bash_streaming(script, timeout_seconds=300, on_output=on_output, envs=envs)
+        return await backend.run_bash_streaming(
+            sr.in_subshell(script), timeout_seconds=300, on_output=on_output, envs=envs
+        )
 
     print(
         f"Smoke test: repo={repo} host={host} branch={branch} "
-        f"template={template or '(base image)'} push_target={fork_repo or repo}"
+        f"template={template or '(none: self-hosted or bedrock)'} push_target={fork_repo or repo}"
     )
 
     # --- Agent sandbox: clone, "agent" commit (no token), extract patch --------
     print("\n########## AGENT SANDBOX ##########")
-    async with open_backend(
-        api_key=settings.SANDBOX_API_KEY,
-        domain=settings.SANDBOX_DOMAIN,
-        allow_internet=True,
-        timeout_seconds=420,
-        template=template,
-    ) as agent:
+    async with _open_agent_sandbox(timeout_seconds=420, template=template) as agent:
         try:
             await run(agent, "install", _INSTALL, gh_install_env)
             await run(agent, "setup", _SETUP, token_env)
@@ -210,13 +239,7 @@ async def _run() -> int:
     # --- Push sandbox (fresh): apply patch + push, then delete the branch ------
     print("\n########## PUSH SANDBOX (fresh) ##########")
     pushed = False
-    async with open_backend(
-        api_key=settings.SANDBOX_API_KEY,
-        domain=settings.SANDBOX_DOMAIN,
-        allow_internet=True,
-        timeout_seconds=420,
-        template=None,
-    ) as push:
+    async with _open_agent_sandbox(timeout_seconds=420, template=template) as push:
         try:
             await push.write_file(sr.CHANGES_B64_PATH, patch_b64)
             await run(push, "push_install", sr._PUSH_INSTALL, gh_install_env)
@@ -244,6 +267,8 @@ async def _run_proxy() -> int:
     the E2B traffic-access header — the fragile, otherwise-unverified plumbing.
     Does not run a real coding agent. Needs SANDBOX_AGENT_* configured with a real
     provider key (and SANDBOX_AGENT_MODEL for opencode)."""
+    if sandbox_agent.sandbox_provider() != "e2b":
+        return _fail("the credential proxy runs on E2B only")
     if not settings.SANDBOX_API_KEY:
         return _fail("SANDBOX_API_KEY is not configured")
     provider = sandbox_agent.resolve_provider()
@@ -251,12 +276,7 @@ async def _run_proxy() -> int:
         return _fail("SANDBOX_AGENT_PROVIDER is unknown (expected claude, codex, or opencode)")
     if sandbox_agent.proxy_namespace(provider) is None:
         return _fail("no proxy namespace — set SANDBOX_AGENT_MODEL (required for opencode)")
-    # The lock is the point of this probe when there is no template: it is what
-    # the proxy sandbox installs, and an unusable one should fail here.
-    if (
-        not settings.SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE
-        and (invalid := sandbox_agent.proxy_lock_error()) is not None
-    ):
+    if (invalid := sandbox_agent.proxy_template_error()) is not None:
         return _fail(invalid)
     # Pass ONLY literal strings to _fail(): resolve_*() returns the fallback API
     # key in the same tuple as its error, so surfacing that error to a print/log
@@ -283,35 +303,23 @@ async def _run_proxy() -> int:
     ) -> str:
         print(f"\n===== {name} =====")
         return await backend.run_bash_streaming(
-            script, timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
+            sr.in_subshell(script), timeout_seconds=timeout_seconds or 300, on_output=on_output, envs=envs
         )
 
-    # Say which setup is under test. With a template nothing is installed and
-    # nothing inspects the image, so this line is the only record of what was
-    # actually exercised — a template that never reached the process, or a lock
-    # swapped underneath, would otherwise look exactly like a pass.
-    template = settings.SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE
-    if template:
-        install = f"none — template {template} used as built (contents not inspected)"
-    else:
-        lock = sandbox_agent.read_proxy_lock()
-        install = (
-            f"{lock.path} ({' '.join(lock.requirements)}, python {lock.python}/{lock.machine})"
-            if lock
-            else "(no usable lock)"
-        )
+    # Say which template is under test: nothing inspects it, so this line is
+    # the only record of what was actually exercised.
+    template = sandbox_agent.proxy_template()
     print(f"Proxy smoke: provider={provider.name} namespace={sandbox_agent.proxy_namespace(provider)}")
-    print(f"             install: {install}")
+    print(f"             template: {template} (used as built; contents not inspected)")
     print("\n########## PROXY SANDBOX (private LiteLLM) ##########")
     reachable = False
     async with sandbox_agent.credential_proxy(
         provider=provider,
         real_key=real_key,
         budget="1",
-        # Must outlast the install phase's own bound (installing LiteLLM's proxy
-        # tree from PyPI on a base image is the long pole), or E2B reaps the
-        # sandbox mid-install and the failure looks like a proxy bug.
-        sandbox_timeout_seconds=sandbox_agent._PROXY_INSTALL_TIMEOUT_SECONDS + 300,
+        # Outlasts the proxy's start-up bound, so E2B never reaps the sandbox
+        # while the probe is still using it.
+        sandbox_timeout_seconds=sandbox_agent._PROXY_START_TIMEOUT_SECONDS + 300,
         run_phase=run_phase,
         mask_secrets=mask_secrets,
     ) as (base_url, _agent_key, access_token):
@@ -336,9 +344,77 @@ async def _run_proxy() -> int:
     return _fail("the second sandbox could not reach the private proxy — see output above")
 
 
+_MODEL_MARKER = "SEIZU_MODEL_OK"
+
+
+async def _run_model() -> int:
+    """Run the agent CLI once, with a run's real env, and check the model answered.
+
+    Exercises the model credentials from inside the sandbox -- the one part of a
+    run the git smoke test does not reach. Spends a few tokens.
+    """
+    if (error := sandbox_agent.agent_config_error()) is not None:
+        return _fail(error)
+    if sandbox_agent.use_credential_proxy(sandbox_agent.PROVIDERS[settings.SANDBOX_AGENT_PROVIDER]):
+        return _fail("the credential proxy is probed with SMOKE_PROXY=1")
+    provider = sandbox_agent.PROVIDERS[settings.SANDBOX_AGENT_PROVIDER]
+    key_envs, fallback, _err = sandbox_agent.resolve_key_envs_and_fallback(provider)
+    try:
+        key = await sandbox_agent.mint_agent_api_key(fallback)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(f"agent API key unavailable: {type(exc).__name__}")
+    env = sandbox_agent.build_agent_env(provider, key_envs, key, settings.SANDBOX_AGENT_BASE_URL or None)
+
+    def mask(text: str) -> str:
+        return text.replace(key, "***") if key else text
+
+    def on_output(chunk: str) -> None:
+        sys.stdout.write(mask(chunk))
+        sys.stdout.flush()
+
+    credentials = "a Bedrock API key" if key and sandbox_agent.uses_bedrock_models() else "a provider key"
+    if not key:
+        credentials = "the sandbox's own AWS credentials (the runtime role)"
+    print(
+        f"Model smoke: cli={provider.name} sandbox={sandbox_agent.sandbox_provider()} "
+        f"models={'bedrock' if sandbox_agent.uses_bedrock_models() else 'direct'} credentials={credentials}"
+    )
+    workdir = "/home/user/model-smoke"
+    async with _open_agent_sandbox(timeout_seconds=600, template=sandbox_agent.agent_template()) as sandbox:
+        try:
+            print("\n===== install =====")
+            await sandbox.run_bash_streaming(
+                f"set -euo pipefail\n{provider.install_cmd}\nmkdir -p {workdir} && cd {workdir} && git init -q",
+                timeout_seconds=300,
+                on_output=on_output,
+            )
+            await sandbox.write_file(
+                sandbox_agent.PROMPT_PATH, f"Reply with exactly this word and nothing else: {_MODEL_MARKER}"
+            )
+            for path, content in sandbox_agent.agent_files(provider).items():
+                await sandbox.write_file(path, content)
+            print("\n===== agent =====")
+            out = await sandbox.run_bash_streaming(
+                sandbox_agent.agent_run_script(provider, workdir), timeout_seconds=300, on_output=on_output, envs=env
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"\nagent run failed: {mask(str(exc))[:800]}", file=sys.stderr)
+            return _fail("the agent CLI did not run — see output above")
+    if _MODEL_MARKER in out:
+        print(f"\nSMOKE PASS — the agent reached its model with {credentials}")
+        return 0
+    return _fail("the agent ran but never answered with the marker — see output above")
+
+
 def main() -> None:
-    # SMOKE_PROXY=1 probes the credential proxy; otherwise the two-sandbox git flow.
-    runner = _run_proxy if os.environ.get("SMOKE_PROXY") else _run
+    # SMOKE_PROXY=1 probes the credential proxy, SMOKE_MODEL=1 the agent's model
+    # credentials; otherwise the two-sandbox git flow.
+    if os.environ.get("SMOKE_PROXY"):
+        runner = _run_proxy
+    elif os.environ.get("SMOKE_MODEL"):
+        runner = _run_model
+    else:
+        runner = _run
     raise SystemExit(asyncio.run(runner()))
 
 

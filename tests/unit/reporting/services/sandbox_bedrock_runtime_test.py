@@ -218,9 +218,105 @@ async def test_a_failed_creation_is_reported_not_retried(control: _FakeControl) 
 
 
 async def test_background_reconcile_logs_instead_of_raising(control: _FakeControl, caplog: Any) -> None:
-    with patch.object(sandbox_bedrock_runtime, "reconcile_runtime", side_effect=RuntimeError("boom")):
+    with patch.object(sandbox_bedrock_runtime, "reconcile_runtime", side_effect=RuntimeError("boom")) as reconcile:
         await sandbox_bedrock_runtime.reconcile_in_background()
-    assert "Sandbox runtime reconciliation failed" in caplog.text
+    # Both runtimes are attempted; one failing does not stop the other.
+    assert [call.args[0].kind for call in reconcile.call_args_list] == ["sandbox", "agent"]
+    assert "Sandbox runtime seizu_sandbox_prod reconciliation failed" in caplog.text
+    assert "Sandbox runtime seizu_agent_prod reconciliation failed" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# The coding agent's runtime (SBX-022)
+# ---------------------------------------------------------------------------
+
+
+def _agent_settings(**overrides: Any) -> Any:
+    values: dict[str, Any] = {
+        "SANDBOX_AGENT_SANDBOX_PROVIDER": "bedrock",
+        "SANDBOX_AGENT_BEDROCK_IMAGE": "123456789012.dkr.ecr.us-east-1.amazonaws.com/seizu-agent:1",
+        "SANDBOX_AGENT_BEDROCK_ROLE_ARN": "arn:aws:iam::123456789012:role/seizu-agent",
+        "SANDBOX_AGENT_BEDROCK_SUBNETS": [],
+        "SANDBOX_AGENT_BEDROCK_SECURITY_GROUPS": [],
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_NAME": "",
+        "SANDBOX_AGENT_BEDROCK_RUNTIME_ARN": "",
+        "SANDBOX_AGENT_BEDROCK_QUALIFIER": "DEFAULT",
+        "SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME": True,
+        "REMEDIATION_TIMEOUT_SECONDS": 1800,
+    }
+    values.update(overrides)
+    return patch.multiple("reporting.settings", **values)
+
+
+async def test_the_agent_runtime_is_created_with_internet_and_no_storage(control: _FakeControl) -> None:
+    with _agent_settings():
+        runtime = await reconcile_runtime(sandbox_bedrock.agent_runtime())
+
+    assert runtime is not None
+    (create,) = control.created
+    assert create["agentRuntimeName"] == "seizu_agent_prod"
+    assert create["roleArn"] == "arn:aws:iam::123456789012:role/seizu-agent"
+    assert create["agentRuntimeArtifact"]["containerConfiguration"]["containerUri"].endswith("seizu-agent:1")
+    assert create["networkConfiguration"] == {"networkMode": "PUBLIC"}
+    assert "filesystemConfigurations" not in create
+    assert create["lifecycleConfiguration"] == {"idleRuntimeSessionTimeout": 900, "maxLifetime": 1920}
+    assert "coding agent" in create["description"]
+
+
+async def test_an_unchanged_agent_runtime_is_left_alone(control: _FakeControl) -> None:
+    with _agent_settings():
+        await reconcile_runtime(sandbox_bedrock.agent_runtime())
+        control.created.clear()
+        control.updated.clear()
+        await reconcile_runtime(sandbox_bedrock.agent_runtime())
+    assert control.created == [] and control.updated == []
+
+
+def test_a_mount_on_the_agent_runtime_is_a_difference() -> None:
+    with _settings(), _agent_settings():
+        desired = desired_configuration(sandbox_bedrock.agent_runtime())
+    current = {
+        **copy.deepcopy(desired),
+        "filesystemConfigurations": [{"sessionStorage": {"mountPath": "/mnt/workspace"}}],
+        "metadataConfiguration": {"requireMMDSV2": True},
+    }
+    assert differences(desired, current) == ["filesystemConfigurations"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "wanted"),
+    [
+        ({}, True),
+        # Chat on bedrock, nothing configured for the agent: not this runtime's business.
+        ({"SANDBOX_AGENT_SANDBOX_PROVIDER": "", "SANDBOX_AGENT_BEDROCK_IMAGE": ""}, False),
+        ({"SANDBOX_AGENT_SANDBOX_PROVIDER": "e2b"}, False),
+        # Configured, but not validly: reported, never sent to AWS.
+        ({"SANDBOX_AGENT_BEDROCK_ROLE_ARN": ""}, False),
+    ],
+)
+async def test_the_agent_runtime_is_reconciled_only_when_wanted(
+    control: _FakeControl, overrides: dict[str, Any], wanted: bool
+) -> None:
+    with _agent_settings(**overrides):
+        await reconcile_runtime(sandbox_bedrock.agent_runtime())
+    assert bool(control.created) is wanted
+
+
+async def test_background_reconcile_reports_an_agent_runtime_it_cannot_use(control: _FakeControl, caplog: Any) -> None:
+    with _agent_settings(SANDBOX_AGENT_BEDROCK_ROLE_ARN=""):
+        await sandbox_bedrock_runtime.reconcile_in_background()
+    assert "SANDBOX_AGENT_BEDROCK_ROLE_ARN" in caplog.text
+    assert [c["agentRuntimeName"] for c in control.created] == ["seizu_sandbox_prod"]
+
+
+def test_operator_agent_runtime_findings() -> None:
+    with _settings(SANDBOX_ALLOW_INTERNET=False), _agent_settings(SANDBOX_AGENT_BEDROCK_MANAGE_RUNTIME=False):
+        spec = sandbox_bedrock.agent_runtime()
+        # Reaching the internet is the agent runtime's job; mounting nothing is what Seizu expects.
+        fits = _version("2", networkConfiguration={"networkMode": "PUBLIC"}, filesystemConfigurations=[])
+        assert operator_runtime_findings(fits, spec) == ([], [])
+        problems, _ = operator_runtime_findings(_version("2"), spec)
+    assert any("discarded after every run" in p for p in problems), problems
 
 
 # ---------------------------------------------------------------------------

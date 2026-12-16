@@ -33,6 +33,9 @@ async def test_migrations_run_on_a_fresh_database(tmp_path):
             "chat_elicitations",
             "delegated_tokens",
             "oauth_clients",
+            "remediation_forks",
+            "remediation_pull_requests",
+            "remediation_events",
         } <= tables
 
         report_columns = await _inspect(engine, lambda i: {c["name"] for c in i.get_columns("reports")})
@@ -356,3 +359,54 @@ async def test_oauth_client_migration_upgrades_previous_head(tmp_path):
         await run_schema_migrations(engine)
     finally:
         await engine.dispose()
+
+
+async def test_remediation_tracking_migration_upgrades_previous_head(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'remediation-upgrade.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+            await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0018_oauth_clients')"))
+        await run_schema_migrations(engine)
+        await run_schema_migrations(engine)
+
+        fork_pk = await _inspect(engine, lambda i: i.get_pk_constraint("remediation_forks")["constrained_columns"])
+        assert set(fork_pk) == {"github_host", "repo", "fork_owner"}
+        pr_columns = await _inspect(engine, lambda i: {c["name"] for c in i.get_columns("remediation_pull_requests")})
+        assert {"remediation_id", "pr_number", "cve_ids", "state", "ci_fix_attempts", "superseded_by"} <= pr_columns
+        pr_indexes = await _inspect(engine, lambda i: {x["name"] for x in i.get_indexes("remediation_pull_requests")})
+        assert {"ix_remediation_pull_requests_dependency", "ix_remediation_pull_requests_state"} <= pr_indexes
+        uniques = await _inspect(
+            engine, lambda i: [u["column_names"] for u in i.get_unique_constraints("remediation_pull_requests")]
+        )
+        assert ["github_host", "repo", "pr_number"] in uniques
+        event_indexes = await _inspect(engine, lambda i: {x["name"] for x in i.get_indexes("remediation_events")})
+        assert "ix_remediation_events_remediation_id" in event_indexes
+    finally:
+        await engine.dispose()
+
+
+async def test_fresh_and_upgraded_remediation_schemas_match(tmp_path):
+    """The SQLModel tables and the 0019 revision describe the same schema (STO-004)."""
+
+    def describe(inspector):
+        return {
+            table: (
+                sorted((c["name"], c["nullable"]) for c in inspector.get_columns(table)),
+                sorted(x["name"] for x in inspector.get_indexes(table)),
+            )
+            for table in ("remediation_forks", "remediation_pull_requests", "remediation_events")
+        }
+
+    fresh = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fresh-remediation.db'}")
+    upgraded = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'upgraded-remediation.db'}")
+    try:
+        await run_schema_migrations(fresh)
+        async with upgraded.begin() as conn:
+            await conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+            await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0018_oauth_clients')"))
+        await run_schema_migrations(upgraded)
+        assert await _inspect(fresh, describe) == await _inspect(upgraded, describe)
+    finally:
+        await fresh.dispose()
+        await upgraded.dispose()

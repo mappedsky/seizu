@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -495,15 +495,20 @@ async def open_backend(
     thread: str = "",
     create_if_missing: bool = True,
     detach_on_exit: bool = False,
+    sandbox_provider: str | None = None,
+    bedrock_runtime: Literal["sandbox", "agent"] = "sandbox",
 ) -> AsyncIterator[SandboxBackend]:
     """Open a sandbox on the configured provider and yield a :class:`SandboxBackend`.
 
     The single swap point (SBX-001): every caller opens sandboxes here, and
     tests patch this function to inject any backend without touching a provider
-    SDK. ``SANDBOX_PROVIDER`` picks the implementation; every argument means the
-    same thing to each, except that ``api_key`` and ``domain`` are E2B's
-    connection settings and a provider with no per-sandbox equivalent of an
-    argument says so in its own docstring (:func:`_open_e2b_backend`,
+    SDK. ``sandbox_provider`` picks the implementation, ``SANDBOX_PROVIDER``
+    when omitted; every argument means the same thing to each, except that
+    ``api_key`` and ``domain`` are E2B's connection settings,
+    ``bedrock_runtime`` (``"sandbox"`` or ``"agent"``) is which AgentCore
+    runtime a bedrock sandbox runs on (SBX-022), and a provider with no
+    per-sandbox equivalent of an argument says so in its own docstring
+    (:func:`_open_e2b_backend`,
     :func:`reporting.services.sandbox_bedrock.open_bedrock_backend`).
     """
     lifecycle: dict[str, Any] = {
@@ -519,10 +524,10 @@ async def open_backend(
         "create_if_missing": create_if_missing,
         "detach_on_exit": detach_on_exit,
     }
-    if provider() == "bedrock":
+    if (sandbox_provider or provider()) == "bedrock":
         from reporting.services.sandbox_bedrock import open_bedrock_backend
 
-        async with open_bedrock_backend(**lifecycle) as bedrock_backend:
+        async with open_bedrock_backend(**lifecycle, runtime=bedrock_runtime) as bedrock_backend:
             yield bedrock_backend
         return
     async with _open_e2b_backend(api_key=api_key, domain=domain, **lifecycle) as e2b_backend:
@@ -567,11 +572,12 @@ async def _open_e2b_backend(
     per-command ``envs`` on :meth:`SandboxBackend.run_bash_streaming`, scoped to
     a single phase.
 
-    ``template`` selects a prebuilt E2B template (e.g. the official ``claude``
-    image with the CLI preinstalled).  Templates are an E2B-cloud feature, so it
-    is ignored when ``domain`` is set (self-hosted backends such as OpenKruise
-    Agents); callers keep an idempotent install step so the base image still
-    works.  The template only provides tools — no credentials — so credential
+    ``template`` selects an E2B template (e.g. the coding agent's, built from
+    mappedsky/seizu-e2b-sandbox-image), as ``name``, ``name:tag`` or
+    ``name:<build id>``.  Templates are an E2B-cloud feature, so it is ignored
+    when ``domain`` is set (self-hosted backends such as OpenKruise Agents);
+    callers that need tools keep an idempotent install step for those.  A
+    template provides tools only — no credentials — so credential
     phase-isolation is unaffected.
 
     ``allow_public_traffic`` opens the sandbox's exposed ports to the internet

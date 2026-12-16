@@ -435,6 +435,14 @@ async def validate_definition(body: CreateWorkflowRequest) -> str | None:
             validator = validators.get(activity.type)
             if validator is not None and (error := validator(activity.parameters)):
                 return f"{label}: {error}"
+            spec = get_enabled_workflow_spec(activity.type)
+            for field_name in spec.cypher_config_fields if spec is not None else ():
+                value = activity.parameters.get(field_name)
+                if isinstance(value, str) and value.strip():
+                    validation = await validate_query(value)
+                    if validation.has_errors:
+                        errors = "; ".join(str(error) for error in validation.errors)
+                        return f"{label}: {field_name} is invalid: {errors}"
             if activity.type == "agent_chat" and (profile_id := activity.parameters.get("model_profile_id")):
                 try:
                     await model_profiles.resolve(str(profile_id))

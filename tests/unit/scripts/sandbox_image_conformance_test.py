@@ -54,5 +54,37 @@ def test_an_image_that_forgets_interpreter_state_fails(tmp_path: Path) -> None:
     assert "FAIL  python output and persistent state" in report
 
 
+def test_exec_is_checked_when_the_image_lists_it(tmp_path: Path) -> None:
+    passed, report = _run(FakeSandboxImage(tmp_path), timeouts=False, require_exec=True)
+    assert passed, report
+    assert "ok    exec env reaches only its own command" in report
+
+
+def test_an_image_without_exec_conforms_unless_exec_is_required(tmp_path: Path) -> None:
+    passed, report = _run(FakeSandboxImage(tmp_path / "a", capabilities=()), timeouts=False)
+    assert passed, report
+    assert "exec" not in report
+    passed, report = _run(FakeSandboxImage(tmp_path / "b", capabilities=()), timeouts=False, require_exec=True)
+    assert not passed
+    assert "FAIL  lists the 'exec' capability" in report
+
+
+def test_an_image_whose_exec_env_leaks_into_later_commands_fails(tmp_path: Path) -> None:
+    class Leaky(FakeSandboxImage):
+        leaked: dict[str, str] = {}
+
+        def _base_env(self) -> dict[str, str]:
+            return {**super()._base_env(), **self.leaked}
+
+        def _op_exec_start(self, args: dict[str, Any], timeout: int) -> dict[str, Any]:
+            result = super()._op_exec_start(args, timeout)
+            self.leaked.update(args.get("env") or {})
+            return result
+
+    passed, report = _run(Leaky(tmp_path), timeouts=False)
+    assert not passed
+    assert "FAIL  exec env reaches only its own command" in report
+
+
 def test_main_returns_nonzero_when_unreachable() -> None:
     assert conformance.main(["--url", "http://127.0.0.1:9", "--skip-timeouts"]) == 1
