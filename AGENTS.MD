@@ -291,6 +291,10 @@ is its own top-level activity type (WF-002), may declare `config_fields`, a
 `TEMPORAL_ENABLED_WORKFLOWS`. Docs: `docs/root/install/workflows.md`,
 `docs/root/install/built-in-workflows.md`.
 
+Housekeeping jobs (session reap, remediation reconcile, graph sync) run on
+fixed-id Schedules built and reconciled by `services/fixed_schedules.py`; each
+job's module only says whether it is on and how often.
+
 **Activity modules** (`reporting/scheduled_query_modules/`) implement
 `ModuleInterface` and are enabled by `WORKFLOW_ACTIVITY_MODULES`; their
 `action_config_schema()` is served in `GET /api/v1/config`. A required boolean
@@ -353,6 +357,7 @@ before changing what is synced or how.**
 - Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
 - Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; `graph_test.py` reads the Cypher to hold this (WF-017).
+- All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019).
 
 Docs: `docs/root/install/graph-sync.md`.
 
@@ -361,7 +366,7 @@ is PostgreSQL full text over `report_search_chunks`, filtered by the caller's
 access in SQL ([STO-018](docs/root/dev/decisions/sto/sto-018.md)). Every write
 that changes a report's name or config calls `_index_report_text` in its
 transaction, under the report's row lock; bump `report_text.INDEX_VERSION` when
-what is extracted changes.
+what is extracted changes. REST and MCP share `ReportSearchRequest`.
 
 ### Authentication and RBAC
 

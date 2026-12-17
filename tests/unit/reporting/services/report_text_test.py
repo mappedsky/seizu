@@ -1,5 +1,7 @@
 """What report search indexes from a report's config."""
 
+import pytest
+
 from reporting.services.report_text import chunk_markdown, report_chunks
 
 _CONFIG = {
@@ -35,6 +37,23 @@ def test_a_report_yields_its_name_labels_prose_and_queries():
 def test_a_malformed_config_still_yields_what_it_can():
     chunks = report_chunks("R", {"rows": ["junk", {"panels": [None, {"caption": "Kept"}]}], "queries": "junk"})
     assert [c.text for c in chunks] == ["R", "Kept"]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"inputs": 3, "rows": 7, "queries": ["x"]},
+        {"rows": [{"name": 4, "panels": 5}]},
+        {"rows": [{"panels": [{"caption": 1, "markdown": ["x"], "cypher": {"a": 1}}]}]},
+        {"inputs": [{"cypher": 2, "label": None}]},
+        ["not", "a", "dict"],
+        None,
+        "text",
+    ],
+)
+def test_legacy_configs_of_any_shape_never_raise(config):
+    """Stored configs were never validated; indexing one must not fail a startup."""
+    assert [c.text for c in report_chunks("Legacy", config)] == ["Legacy"]
 
 
 def test_markdown_is_chunked_by_heading_then_paragraph_within_the_limit():

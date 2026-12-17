@@ -19,7 +19,7 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
-from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent
+from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent, ReportGraphMetadata
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -241,8 +241,12 @@ async def record_graph_sync_reconcile(
     await get_store().record_graph_sync_reconcile(dataset, reconciled_at, node_count, error)
 
 
-async def list_public_report_versions() -> list[ReportVersion]:
-    return await get_store().list_public_report_versions()
+async def get_public_report_graph_metadata(report_id: str) -> ReportGraphMetadata | None:
+    return await get_store().get_public_report_graph_metadata(report_id)
+
+
+async def list_public_report_graph_metadata(after_report_id: str | None, limit: int) -> list[ReportGraphMetadata]:
+    return await get_store().list_public_report_graph_metadata(after_report_id, limit)
 
 
 async def list_all_subspaces() -> list[SubspaceItem]:

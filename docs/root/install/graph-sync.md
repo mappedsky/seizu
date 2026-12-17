@@ -47,8 +47,31 @@ Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
 3. Choose **Enable** on a dataset, review who can read the graph, and confirm. The next sync pass
    copies the dataset's records into the graph.
 
-Seizu's Neo4j user needs write access to create the `Seizu*` nodes and their constraints and
-indexes.
+### Neo4j identity
+
+Give graph sync its own Neo4j user, so the user in `NEO4J_USER` can stay read-only. `NEO4J_USER` runs
+the Cypher that users, report panels, tools and the chat assistant send. If that user can also write,
+the database no longer backs up Seizu's query validation.
+
+On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_PASSWORD`, and
+`GRAPH_SYNC_NEO4J_URI` if it differs from `NEO4J_URI`. The user needs:
+
+- read and write access to nodes labelled `SeizuReport`, `SeizuSpace` and `SeizuSubspace`, and to
+  `SEIZU_*` relationships;
+- the right to create constraints and indexes, unless an administrator creates them (see below).
+
+If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to
+write, and the worker logs a warning when it starts syncing. Neo4j Community Edition has no role-based
+access control, so there every user can write and this separation is not available.
+
+To keep schema privileges away from graph sync too, set `GRAPH_SYNC_MANAGE_SCHEMA=false` and create
+the constraints and indexes as an administrator, after installing and after each upgrade:
+
+```bash
+python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <password>
+```
+
+Every statement is `IF NOT EXISTS`, so running it again is safe.
 
 ## How changes reach the graph
 
@@ -59,7 +82,7 @@ edit usually reaches the graph within one interval.
 
 Every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` (default an hour), each dataset is also checked in
 full against the store, and anything that differs is repaired. The check rewrites only the records
-that changed. **Resync** on the Graph Sync page queues a full check for the next pass.
+that changed, and restores any membership relationship that is missing or points at the wrong space. **Resync** on the Graph Sync page queues a full check for the next pass.
 
 If Neo4j is unreachable, the pass stops and the changes wait for the next one. A change that keeps
 failing for another reason is retried `GRAPH_SYNC_MAX_ATTEMPTS` times, then dropped and logged at
@@ -89,3 +112,7 @@ touch cartography's data.
 | `GRAPH_SYNC_BATCH_SIZE` | `200` | Most changes one pass applies |
 | `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` | `3600` | Seconds between full checks of each dataset |
 | `GRAPH_SYNC_MAX_ATTEMPTS` | `5` | Failed passes before a change is dropped and left to the full check |
+| `GRAPH_SYNC_NEO4J_URI` | `NEO4J_URI` | Neo4j that graph sync connects to (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_USER` | `NEO4J_USER` | Neo4j user graph sync writes as (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_PASSWORD` | `NEO4J_PASSWORD` | Its password (Temporal worker only) |
+| `GRAPH_SYNC_MANAGE_SCHEMA` | `true` | Whether graph sync creates its own constraints and indexes |

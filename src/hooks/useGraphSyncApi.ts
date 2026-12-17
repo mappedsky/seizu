@@ -1,31 +1,10 @@
 import { useCallback, useState } from 'react';
+import type { components } from 'src/api/openapi.generated';
 import { useAuthHeaders } from 'src/hooks/useAuthHeaders';
 import { resourceKey, useAsyncResource } from 'src/hooks/useAsyncResource';
 
-export interface GraphSyncDataset {
-  dataset: string;
-  title: string;
-  description: string;
-  enabled: boolean;
-  read_permission: string;
-  labels: string[];
-  synced: string[];
-  never_synced: string[];
-  acknowledged_by?: string | null;
-  acknowledged_at?: string | null;
-  updated_at?: string | null;
-  updated_by?: string | null;
-  last_reconciled_at?: string | null;
-  last_error?: string | null;
-  node_count?: number | null;
-}
-
-export interface GraphSyncStatus {
-  pending_events: number;
-  reconcile_interval_seconds: number;
-  graph_readers: string[];
-  datasets: GraphSyncDataset[];
-}
+export type GraphSyncDataset = components['schemas']['GraphSyncDatasetInfo'];
+export type GraphSyncStatus = components['schemas']['GraphSyncStatus'];
 
 async function responseError(response: Response): Promise<Error> {
   const data = (await response.json().catch(() => null)) as {

@@ -16,6 +16,7 @@ from reporting.services.report_store import sql as sql_module
 from reporting.services.report_store.sql import (
     ReportRecord,
     ReportSearchChunkRecord,
+    ReportVersionRecord,
     SQLModelReportStore,
     _report_visible_clause,
     _report_visible_to_user,
@@ -132,3 +133,42 @@ async def test_startup_indexes_reports_with_missing_or_outdated_rows(store, engi
     assert await _ids(store, "outdated", "bob") == [outdated.report_id]
     assert await _ids(store, "stale", "bob") == []
     assert await _ids(store, "current", "bob") == [current.report_id]
+
+
+async def test_a_malformed_legacy_report_does_not_stop_the_startup_index(store, engine):
+    """Saves once accepted any dict; a scalar where a list belongs must be skipped, not fatal."""
+    legacy = await store.create_report(name="Legacy report", created_by="alice", access=_PUBLIC)
+    valid = await store.create_report(name="Valid report", created_by="alice", access=_PUBLIC)
+    await store.save_report_version(valid.report_id, _config("Patch the bastion hosts."), created_by="alice")
+    async with engine.begin() as conn:
+        await conn.execute(delete(ReportSearchChunkRecord))
+        await conn.execute(
+            update(ReportVersionRecord)
+            .where(col(ReportVersionRecord.report_id) == legacy.report_id)
+            .values(config={"inputs": 3, "rows": "junk", "queries": ["x"]})
+        )
+
+    await store._reindex_report_search()
+
+    assert await _ids(store, "legacy", "bob") == [legacy.report_id]
+    assert await _ids(store, "bastion", "bob") == [valid.report_id]
+
+
+async def test_one_report_failing_to_index_does_not_stop_the_others(store, engine, mocker):
+    first = await store.create_report(name="First report", created_by="alice", access=_PUBLIC)
+    second = await store.create_report(name="Second report", created_by="alice", access=_PUBLIC)
+    original = sql_module._index_report_text
+
+    async def fail_first(session, report_id, name, config):
+        if report_id == first.report_id:
+            raise RuntimeError("boom")
+        await original(session, report_id, name, config)
+
+    async with engine.begin() as conn:
+        await conn.execute(delete(ReportSearchChunkRecord))
+    mocker.patch.object(sql_module, "_index_report_text", side_effect=fail_first)
+
+    await store._reindex_report_search()
+
+    assert await _ids(store, "second", "bob") == [second.report_id]
+    assert await _ids(store, "first", "bob") == []

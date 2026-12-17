@@ -2,46 +2,25 @@
 
 import json
 
-from reporting.schema.report_config import ReportAccess, ReportVersion
+from reporting.schema.graph_sync import ReportGraphMetadata
 from reporting.schema.space_config import SpaceListItem, SubspaceItem
 from reporting.services.graph_sync.projection import project_report, project_space, project_subspace
 
 _NOW = "2026-01-01T00:00:00+00:00"
 
 
-def _report(scope: str = "public", config: dict | None = None, **overrides) -> ReportVersion:
+def _report(scope: str = "public", **overrides) -> ReportGraphMetadata:
     values = {
         "report_id": "r1",
         "name": "CVE overview",
         "version": 3,
-        "config": config
-        if config is not None
-        else {
-            "name": "CVE overview",
-            "queries": {"cves-total": "MATCH (c:CVE) RETURN count(c) AS total"},
-            "inputs": [{"input_id": "sev", "label": "Severity", "cypher": "MATCH (c:CVE) RETURN c.severity AS value"}],
-            "rows": [
-                {
-                    "name": "Summary",
-                    "panels": [
-                        {"type": "count", "cypher": "cves-total", "caption": "Total CVEs"},
-                        {"type": "markdown", "markdown": "# Triage\n\nPatch criticals first.\n\nThen highs."},
-                        {"type": "table", "cypher": "MATCH (r:GitHubRepository) RETURN r.name", "caption": "Repos"},
-                    ],
-                }
-            ],
-        },
-        "created_at": _NOW,
-        "created_by": "editor-user-id",
-        "comment": "a private note about this version",
-        "report_created_by": "author-user-id",
-        "report_updated_by": "editor-user-id",
-        "access": ReportAccess(scope=scope),
+        "version_saved_at": _NOW,
         "space_id": "s1",
         "subspace_id": None,
+        "scope": scope,
     }
     values.update(overrides)
-    return ReportVersion(**values)
+    return ReportGraphMetadata(**values)
 
 
 def test_a_private_report_never_projects():
@@ -65,12 +44,10 @@ def test_a_public_report_projects_metadata_only():
     }
 
 
-def test_contents_identities_and_version_comments_stay_out_of_the_graph():
-    projection = project_report(_report())
-    assert projection is not None
-    serialized = json.dumps(projection.props)
-    for secret in ("author-user-id", "editor-user-id", "a private note", "MATCH", "Patch criticals", "Total CVEs"):
-        assert secret not in serialized
+def test_graph_sync_cannot_read_contents_identities_or_comments():
+    """It reads reports through a model that has no field for any of them."""
+    fields = set(ReportGraphMetadata.model_fields)
+    assert fields == {"report_id", "name", "version", "version_saved_at", "space_id", "subspace_id", "scope"}
 
 
 def test_the_content_hash_follows_metadata_and_membership():

@@ -231,6 +231,11 @@ NEO4J_CONNECTION_TIMEOUT = int_env("NEO4J_CONNECTION_TIMEOUT", 10)
 # Timeout in seconds for Neo4j query execution (server-side transaction timeout).
 NEO4J_QUERY_TIMEOUT = int_env("NEO4J_QUERY_TIMEOUT", 30)
 
+# Longest a report search may run in PostgreSQL, in seconds, before it is
+# stopped and the caller told to narrow it. Bounds the work one broad query can
+# cost the database. 0 disables the limit.
+REPORT_SEARCH_TIMEOUT_SECONDS = float_env("REPORT_SEARCH_TIMEOUT_SECONDS", 5.0)
+
 # Graph sync: copy metadata of selected Seizu records (public reports, spaces)
 # into Neo4j as Seizu*-labelled nodes, for joins with the rest of the graph. This
 # switch only makes the feature available; each dataset stays off until an
@@ -252,6 +257,17 @@ GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS = int_env("GRAPH_SYNC_RECONCILE_INTERVAL_S
 # How many passes may fail on one change before it is dropped from the outbox
 # and left to the next reconcile. Failures reaching Neo4j at all never count.
 GRAPH_SYNC_MAX_ATTEMPTS = int_env("GRAPH_SYNC_MAX_ATTEMPTS", 5)
+# The Neo4j identity graph sync writes as, needed only on the Temporal worker.
+# Give it its own user with write access, so NEO4J_USER -- which runs the
+# Cypher users and agents send -- can stay read-only. When the user is empty,
+# graph sync falls back to NEO4J_USER/NEO4J_PASSWORD and logs a warning.
+GRAPH_SYNC_NEO4J_URI = str_env("GRAPH_SYNC_NEO4J_URI")  # empty: NEO4J_URI
+GRAPH_SYNC_NEO4J_USER = str_env("GRAPH_SYNC_NEO4J_USER")
+GRAPH_SYNC_NEO4J_PASSWORD = str_env("GRAPH_SYNC_NEO4J_PASSWORD")
+# Whether graph sync creates its own constraints and indexes. Turn off when
+# GRAPH_SYNC_NEO4J_USER has no schema privilege, and create them with another
+# identity: `python -m reporting.commands.graph_sync_schema` prints them.
+GRAPH_SYNC_MANAGE_SCHEMA = bool_env("GRAPH_SYNC_MANAGE_SCHEMA", True)
 
 # Refuse graph__query calls when Neo4j reports a performance warning, or when a
 # non-index scan participates in a plan whose estimated row count crosses the

@@ -2,9 +2,29 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from reporting.schema.report_config import ReportListItem
+
+SEARCH_QUERY_MAX_CHARS = 500
+SEARCH_LIMIT_MAX = 50
+
+
+class SearchTimeoutError(Exception):
+    """The search did not finish within ``REPORT_SEARCH_TIMEOUT_SECONDS``."""
+
+
+class ReportSearchRequest(BaseModel):
+    """One search, validated the same way for the REST API and the MCP tool."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    query: str = Field(
+        min_length=1,
+        max_length=SEARCH_QUERY_MAX_CHARS,
+        description="Words to find. Quoted phrases, OR, and -word to exclude a word are supported.",
+    )
+    limit: int = Field(default=10, ge=1, le=SEARCH_LIMIT_MAX, description="Most reports to return.")
 
 
 class ReportSearchMatch(BaseModel):

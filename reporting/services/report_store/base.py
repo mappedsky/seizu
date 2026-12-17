@@ -21,7 +21,7 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
-from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent
+from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent, ReportGraphMetadata
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -364,8 +364,14 @@ class ReportStore(ABC):
         """Record a reconcile's outcome on a dataset's row; a dataset with no row is left alone."""
 
     @abstractmethod
-    async def list_public_report_versions(self) -> list[ReportVersion]:
-        """Return the current version of every public report, regardless of caller."""
+    async def get_public_report_graph_metadata(self, report_id: str) -> ReportGraphMetadata | None:
+        """Graph sync's columns for one report, or None unless it exists and is public."""
+
+    @abstractmethod
+    async def list_public_report_graph_metadata(
+        self, after_report_id: str | None, limit: int
+    ) -> list[ReportGraphMetadata]:
+        """One page of public reports' graph sync columns, ordered by id, after ``after_report_id``."""
 
     @abstractmethod
     async def list_all_subspaces(self) -> list[SubspaceItem]:

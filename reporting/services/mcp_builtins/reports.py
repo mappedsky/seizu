@@ -12,6 +12,7 @@ from reporting.schema.report_config import (
     PinReportRequest,
     UpdateReportVisibilityRequest,
 )
+from reporting.schema.search import ReportSearchRequest, SearchTimeoutError
 from reporting.services import report_store
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool, model_input_schema
 from reporting.services.spaces import (
@@ -50,16 +51,13 @@ async def _get(args: dict[str, Any], current_user: CurrentUser | None) -> dict[s
     return report.model_dump()
 
 
-_SEARCH_LIMIT_MAX = 25
-
-
 async def _search(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
     user = _require_user(current_user)
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return {"error": "query is required"}
-    limit = max(1, min(int(args.get("limit") or 10), _SEARCH_LIMIT_MAX))
-    results = await report_store.search_reports(query, user.user.user_id, limit=limit)
+    request = ReportSearchRequest.model_validate(args)
+    try:
+        results = await report_store.search_reports(request.query, user.user.user_id, limit=request.limit)
+    except SearchTimeoutError as exc:
+        return {"error": str(exc)}
     return {"results": [r.model_dump() for r in results]}
 
 
@@ -346,20 +344,7 @@ GROUP_DEF = BuiltinGroup(
                 "and the Cypher they run. Returns the best-matching reports with the matching text. "
                 "Supports quoted phrases, OR, and -word to exclude."
             ),
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Words to find.", "minLength": 1},
-                    "limit": {
-                        "type": "integer",
-                        "description": "Most reports to return.",
-                        "minimum": 1,
-                        "maximum": _SEARCH_LIMIT_MAX,
-                        "default": 10,
-                    },
-                },
-                "required": ["query"],
-            },
+            input_schema=model_input_schema(ReportSearchRequest),
             required_permissions=[Permission.REPORTS_READ.value],
             handler=_search,
             requires_user=True,

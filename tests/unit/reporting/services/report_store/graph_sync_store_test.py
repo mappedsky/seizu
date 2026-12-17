@@ -137,13 +137,27 @@ async def test_recording_a_reconcile_never_creates_a_dataset_row(store):
     assert (state.node_count, state.last_error, state.last_reconciled_at) == (3, "boom", "2026-01-02T00:00:00+00:00")
 
 
-async def test_public_report_versions_are_current_and_public_only(store):
+async def test_public_report_graph_metadata_is_current_and_public_only(store):
     public = await store.create_report(name="Public", created_by="u", access=_PUBLIC)
-    await store.save_report_version(public.report_id, {"name": "Public", "rows": [], "v": 2}, created_by="u")
-    await store.create_report(name="Draft", created_by="u")
+    saved = await store.save_report_version(public.report_id, {"name": "Public", "rows": []}, created_by="u")
+    draft = await store.create_report(name="Draft", created_by="u")
 
-    (version,) = await store.list_public_report_versions()
-    assert (version.report_id, version.version, version.config["v"]) == (public.report_id, 2, 2)
+    (meta,) = await store.list_public_report_graph_metadata(None, 10)
+    assert (meta.report_id, meta.version, meta.scope) == (public.report_id, 2, "public")
+    assert meta.version_saved_at == saved.created_at
+    assert await store.get_public_report_graph_metadata(public.report_id) == meta
+    assert await store.get_public_report_graph_metadata(draft.report_id) is None
+    assert await store.get_public_report_graph_metadata("missing") is None
+
+
+async def test_public_report_graph_metadata_pages_by_id(store):
+    ids = sorted(
+        [(await store.create_report(name=f"R{n}", created_by="u", access=_PUBLIC)).report_id for n in range(5)]
+    )
+    first = await store.list_public_report_graph_metadata(None, 2)
+    second = await store.list_public_report_graph_metadata(first[-1].report_id, 2)
+    rest = await store.list_public_report_graph_metadata(second[-1].report_id, 2)
+    assert [m.report_id for m in first + second + rest] == ids
 
 
 async def test_all_subspaces_spans_spaces(store):

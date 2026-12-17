@@ -303,26 +303,6 @@ async def run_query_streamed(
             attempt += 1
 
 
-async def run_write(statements: list[tuple[str, dict[str, Any]]]) -> list[list[Record]]:
-    """Run ``statements`` in one write transaction: all of them commit, or none.
-
-    The only write path in this module, used by graph sync for the Seizu*-labelled
-    nodes it owns. The driver retries the whole transaction on transient errors.
-    """
-
-    @neo4j.unit_of_work(timeout=settings.NEO4J_QUERY_TIMEOUT)
-    async def work(tx: neo4j.AsyncManagedTransaction) -> list[list[Record]]:
-        results: list[list[Record]] = []
-        for cypher, parameters in statements:
-            result = await tx.run(cypher, parameters=parameters)
-            results.append([record async for record in result])
-        return results
-
-    driver = _get_async_neo4j_client()
-    async with driver.session() as session:
-        return await session.execute_write(work)
-
-
 async def run_tx(tx: AsyncTransaction, cypher: str, parameters: dict = None) -> list[Record]:
     results = []
     # tx.run() takes no transaction timeout — for an explicit transaction the

@@ -84,3 +84,15 @@ class GraphSyncPassResult(BaseModel):
     events_dropped: int = 0
     datasets_reconciled: list[str] = Field(default_factory=list)
     aborted: str | None = None
+
+
+class ReportGraphMetadata(BaseModel):
+    """The columns graph sync reads for one report, from one statement."""
+
+    report_id: str
+    name: str
+    version: int
+    version_saved_at: str
+    space_id: str | None = None
+    subspace_id: str | None = None
+    scope: str

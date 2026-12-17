@@ -29,7 +29,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import select as sa_select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlmodel import Field, SQLModel, col, select
 from uuid_utils import uuid7
@@ -52,7 +52,12 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
-from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEntityType, GraphSyncEvent
+from reporting.schema.graph_sync import (
+    GraphSyncDatasetState,
+    GraphSyncEntityType,
+    GraphSyncEvent,
+    ReportGraphMetadata,
+)
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -82,7 +87,7 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchMatch, ReportSearchResult
+from reporting.schema.search import ReportSearchMatch, ReportSearchResult, SearchTimeoutError
 from reporting.schema.space_config import (
     FILING_PRIVATE_REPORT_DETAIL,
     PRIVATISING_SPACE_MEMBER_DETAIL,
@@ -970,52 +975,91 @@ _SearchHit = tuple[str, float, str, str | None, str]
 async def _search_report_chunks_postgres(
     session: AsyncSession, query: str, user_id: str | None, limit: int, matches_per_report: int
 ) -> list[_SearchHit]:
-    """Full-text search over visible reports' chunks, ranked per report."""
+    """Full-text search over visible reports' chunks, ranked per report.
+
+    One chain of steps, each read once: match and rank chunks, rank reports by
+    their best chunk, keep the top ``limit`` reports and their best
+    ``matches_per_report`` chunks, then build snippets for those rows only.
+    """
     config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
     tsquery = func.websearch_to_tsquery(config, query)
+    # A query with no indexable positive term ("-foo", only stop words) cannot
+    # use the GIN index, and its matches would be a scan; it finds nothing.
+    tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
+    if tree in ("", "T"):
+        return []
+    timeout_ms = max(0, int(settings.REPORT_SEARCH_TIMEOUT_SECONDS * 1000))
+    if timeout_ms:
+        # SET takes no bind parameters; the value is an int from settings.
+        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+
     vector: ColumnElement[Any] = literal_column("report_search_chunks.search_vector")
-    rank = func.ts_rank_cd(vector, tsquery)
     chunk = ReportSearchChunkRecord
+    # Ranked on narrow rows; text is joined back only for the rows returned.
     hits = (
         sa_select(
+            col(chunk.id).label("chunk_id"),
             col(chunk.report_id).label("report_id"),
-            col(chunk.kind).label("kind"),
-            col(chunk.heading).label("heading"),
-            col(chunk.text).label("text"),
-            func.row_number()
-            .over(partition_by=col(chunk.report_id), order_by=(rank.desc(), col(chunk.ordinal)))
-            .label("rn"),
-            func.max(rank).over(partition_by=col(chunk.report_id)).label("report_rank"),
+            col(chunk.ordinal).label("ordinal"),
+            # ts_rank, not ts_rank_cd: both honour the weights, and cover
+            # density costs about a hundred times more on a broad term.
+            func.ts_rank(vector, tsquery).label("rank"),
         )
         .join(ReportRecord, col(ReportRecord.report_id) == col(chunk.report_id))
         .where(vector.op("@@")(tsquery), _report_visible_clause(user_id))
-        .subquery()
+        .subquery("hits")
     )
-    top = (
-        sa_select(hits.c.report_id, hits.c.report_rank)
-        .where(hits.c.rn == 1)
-        .order_by(hits.c.report_rank.desc(), hits.c.report_id)
-        .limit(limit)
-        .subquery()
-    )
-    stmt = (
+    per_report = sa_select(
+        hits,
+        func.row_number()
+        .over(partition_by=hits.c.report_id, order_by=(hits.c.rank.desc(), hits.c.ordinal))
+        .label("rn"),
+        func.max(hits.c.rank).over(partition_by=hits.c.report_id).label("report_rank"),
+    ).subquery("per_report")
+    positioned = (
         sa_select(
-            hits.c.report_id,
-            top.c.report_rank.cast(Float),
-            hits.c.kind,
-            hits.c.heading,
+            per_report,
+            func.dense_rank()
+            .over(order_by=(per_report.c.report_rank.desc(), per_report.c.report_id))
+            .label("position"),
+        )
+        .where(per_report.c.rn <= matches_per_report)
+        .subquery("positioned")
+    )
+    ranked_stmt = (
+        sa_select(positioned.c.chunk_id, positioned.c.report_id, positioned.c.report_rank.cast(Float))
+        .where(positioned.c.position <= limit)
+        .order_by(positioned.c.position, positioned.c.rn)
+    )
+    try:
+        ranked = (await session.execute(ranked_stmt)).all()
+        if not ranked:
+            return []
+        # A second statement by primary key: joined into the first, the planner
+        # cannot know only ``limit * matches_per_report`` rows survive and scans.
+        snippets_stmt = sa_select(
+            col(chunk.id),
+            col(chunk.kind),
+            col(chunk.heading),
             # Short text is shown whole; ts_headline would trim it to fragments.
             case(
-                (func.length(hits.c.text) <= _SNIPPET_WHOLE_CHARS, hits.c.text),
-                else_=func.ts_headline(config, hits.c.text, tsquery, _SEARCH_HEADLINE_OPTIONS),
+                (func.length(col(chunk.text)) <= _SNIPPET_WHOLE_CHARS, col(chunk.text)),
+                else_=func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_HEADLINE_OPTIONS),
             ),
-        )
-        .join(top, top.c.report_id == hits.c.report_id)
-        .where(hits.c.rn <= matches_per_report)
-        .order_by(top.c.report_rank.desc(), hits.c.report_id, hits.c.rn)
-    )
-    return [(r[0], float(r[1]), r[2], r[3], r[4]) for r in (await session.execute(stmt)).all()]
+        ).where(col(chunk.id).in_([row[0] for row in ranked]))
+        snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
+            raise SearchTimeoutError(
+                "The search took too long and was stopped; try more specific words or a phrase."
+            ) from exc
+        raise
+    return [
+        (report_id, float(score), *snippets[chunk_id]) for chunk_id, report_id, score in ranked if chunk_id in snippets
+    ]
 
+
+_QUERY_CANCELED = "57014"
 
 _FALLBACK_KIND_WEIGHT = {"name": 1.0, "heading": 0.4, "caption": 0.4, "markdown": 0.2, "cypher": 0.1}
 
@@ -1075,6 +1119,46 @@ def _report_visible_to_user(report: ReportRecord, user_id: str | None) -> bool:
     return report.access["scope"] == "public" or report.created_by == user_id
 
 
+def _report_public_clause() -> Any:
+    return col(ReportRecord.access)["scope"].as_string() == "public"
+
+
+def _public_report_graph_metadata() -> Any:
+    """Public reports' graph metadata: one statement, so access and version agree."""
+    return (
+        sa_select(
+            col(ReportRecord.report_id),
+            col(ReportRecord.name),
+            col(ReportRecord.current_version),
+            col(ReportVersionRecord.created_at),
+            col(ReportRecord.space_id),
+            col(ReportRecord.subspace_id),
+            col(ReportRecord.access)["scope"].as_string(),
+        )
+        .join(
+            ReportVersionRecord,
+            and_(
+                col(ReportVersionRecord.report_id) == col(ReportRecord.report_id),
+                col(ReportVersionRecord.version) == col(ReportRecord.current_version),
+            ),
+        )
+        .where(_report_public_clause())
+    )
+
+
+def _report_graph_metadata(row: Any) -> ReportGraphMetadata:
+    report_id, name, version, saved_at, space_id, subspace_id, scope = row
+    return ReportGraphMetadata(
+        report_id=report_id,
+        name=name,
+        version=version,
+        version_saved_at=saved_at,
+        space_id=space_id,
+        subspace_id=subspace_id,
+        scope=scope,
+    )
+
+
 def _report_visible_clause(user_id: str | None) -> Any:
     """``_report_visible_to_user`` as a SQL condition on ``reports``.
 
@@ -1083,10 +1167,7 @@ def _report_visible_clause(user_id: str | None) -> Any:
     """
     if user_id is None:
         return true()
-    return or_(
-        col(ReportRecord.access)["scope"].as_string() == "public",
-        col(ReportRecord.created_by) == user_id,
-    )
+    return or_(_report_public_clause(), col(ReportRecord.created_by) == user_id)
 
 
 async def _report_search_is_current(session: AsyncSession, report_id: str) -> bool:
@@ -1101,7 +1182,7 @@ async def _report_search_is_current(session: AsyncSession, report_id: str) -> bo
     return (await session.execute(stmt)).first() is not None
 
 
-async def _index_report_text(session: AsyncSession, report_id: str, name: str, config: dict[str, Any]) -> None:
+async def _index_report_text(session: AsyncSession, report_id: str, name: str, config: Any) -> None:
     """Replace a report's search rows with those of ``config``.
 
     The caller holds the report's row lock (or is creating the report), so two
@@ -1861,23 +1942,21 @@ class SQLModelReportStore(ReportStore):
             session.add(record)
             await session.commit()
 
-    async def list_public_report_versions(self) -> list[ReportVersion]:
+    async def get_public_report_graph_metadata(self, report_id: str) -> ReportGraphMetadata | None:
         async with AsyncSession(_get_engine()) as session:
-            rows = await session.execute(
-                select(ReportRecord, ReportVersionRecord).join(
-                    ReportVersionRecord,
-                    and_(
-                        col(ReportVersionRecord.report_id) == col(ReportRecord.report_id),
-                        col(ReportVersionRecord.version) == col(ReportRecord.current_version),
-                    ),
-                )
-            )
-            # Access is JSON, so the scope test is here rather than in SQL.
-            return [
-                _report_version_from_records(report, version)
-                for report, version in rows.all()
-                if (report.access or {}).get("scope") == "public"
-            ]
+            stmt = _public_report_graph_metadata().where(col(ReportRecord.report_id) == report_id)
+            row = (await session.execute(stmt)).first()
+            return _report_graph_metadata(row) if row else None
+
+    async def list_public_report_graph_metadata(
+        self, after_report_id: str | None, limit: int
+    ) -> list[ReportGraphMetadata]:
+        async with AsyncSession(_get_engine()) as session:
+            stmt = _public_report_graph_metadata()
+            if after_report_id is not None:
+                stmt = stmt.where(col(ReportRecord.report_id) > after_report_id)
+            stmt = stmt.order_by(col(ReportRecord.report_id)).limit(limit)
+            return [_report_graph_metadata(row) for row in (await session.execute(stmt)).all()]
 
     async def list_all_subspaces(self) -> list[SubspaceItem]:
         async with AsyncSession(_get_engine()) as session:
@@ -1899,7 +1978,9 @@ class SQLModelReportStore(ReportStore):
     async def _reindex_report_search(self) -> None:
         """Index every report whose search rows are missing or from an older extractor.
 
-        Runs at every startup; once every report is current it is one query.
+        Runs at every startup; once every report is current it is one query. A
+        report that fails is logged and skipped, not allowed to stop startup;
+        its rows stay stale, so the next startup tries it again.
         """
         stale_stmt = sa_select(col(ReportRecord.report_id)).where(
             col(ReportRecord.report_id).not_in(
@@ -1912,27 +1993,35 @@ class SQLModelReportStore(ReportStore):
             stale = list((await session.execute(stale_stmt)).scalars().all())
         if not stale:
             return
+        failed = 0
         for report_id in stale:
-            async with AsyncSession(_get_engine()) as session:
-                report = await _locked_report(session, report_id)
-                # Every worker runs startup; another may have indexed it meanwhile.
-                if report is None or await _report_search_is_current(session, report_id):
-                    continue
-                version = (
-                    (
-                        await session.execute(
-                            select(ReportVersionRecord).where(
-                                ReportVersionRecord.report_id == report_id,
-                                ReportVersionRecord.version == report.current_version,
-                            )
+            try:
+                await self._reindex_one_report(report_id)
+            except Exception:
+                failed += 1
+                logger.exception("Could not index report %s for search; it is retried at the next startup", report_id)
+        logger.info("Indexed %d reports for search", len(stale) - failed, extra={"failed": failed})
+
+    async def _reindex_one_report(self, report_id: str) -> None:
+        async with AsyncSession(_get_engine()) as session:
+            report = await _locked_report(session, report_id)
+            # Every worker runs startup; another may have indexed it meanwhile.
+            if report is None or await _report_search_is_current(session, report_id):
+                return
+            version = (
+                (
+                    await session.execute(
+                        select(ReportVersionRecord).where(
+                            ReportVersionRecord.report_id == report_id,
+                            ReportVersionRecord.version == report.current_version,
                         )
                     )
-                    .scalars()
-                    .first()
                 )
-                await _index_report_text(session, report_id, report.name, version.config if version else {})
-                await session.commit()
-        logger.info("Indexed %d reports for search", len(stale))
+                .scalars()
+                .first()
+            )
+            await _index_report_text(session, report_id, report.name, version.config if version else {})
+            await session.commit()
 
     async def _migrate_legacy_skillsets(self) -> None:
         """Serialize and reconcile canonical packages for skillsets predating plugins."""

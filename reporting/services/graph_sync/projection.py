@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from reporting.schema.report_config import ReportVersion
+from reporting.schema.graph_sync import ReportGraphMetadata
 from reporting.schema.space_config import SpaceListItem, SubspaceItem
 from reporting.services.graph_sync.datasets import REPORTS, SPACES
 
@@ -35,14 +35,14 @@ def _hashed(node_id: str, props: dict[str, Any]) -> NodeProjection:
     return NodeProjection(node_id=node_id, props={**props, "seizu_content_hash": digest})
 
 
-def project_report(report: ReportVersion | None) -> NodeProjection | None:
+def project_report(report: ReportGraphMetadata | None) -> NodeProjection | None:
     """The node a report becomes, or None if it must not be in the graph.
 
     Only public reports qualify. This re-checks the scope itself rather than
     trusting the caller's query: a private report in the graph would be readable
     by everyone with graph access.
     """
-    if report is None or report.access.scope != "public":
+    if report is None or report.scope != "public":
         return None
     return _hashed(
         report.report_id,
@@ -50,7 +50,7 @@ def project_report(report: ReportVersion | None) -> NodeProjection | None:
             "id": report.report_id,
             "name": report.name,
             "version": report.version,
-            "version_saved_at": report.created_at,
+            "version_saved_at": report.version_saved_at,
             "space_id": report.space_id,
             "subspace_id": report.subspace_id,
             "seizu_dataset": REPORTS.name,

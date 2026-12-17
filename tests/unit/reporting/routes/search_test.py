@@ -43,7 +43,7 @@ def _hit() -> ReportSearchResult:
 async def test_search_passes_the_caller_so_their_access_applies(mocker):
     search = mocker.patch("reporting.services.report_store.search_reports", AsyncMock(return_value=[_hit()]))
     async with _client(frozenset({Permission.REPORTS_READ.value})) as client:
-        response = await client.get("/api/v1/search/reports", params={"q": "load balancers", "limit": 5})
+        response = await client.get("/api/v1/search/reports", params={"query": "load balancers", "limit": 5})
     assert response.status_code == 200
     search.assert_awaited_once_with("load balancers", "alice", limit=5)
     body = response.json()
@@ -56,7 +56,7 @@ async def test_search_requires_reports_read(mocker):
     mocker.patch("reporting.settings.DEVELOPMENT_ONLY_REQUIRE_AUTH", True)
     search = mocker.patch("reporting.services.report_store.search_reports", AsyncMock(return_value=[]))
     async with _client(frozenset()) as client:
-        response = await client.get("/api/v1/search/reports", params={"q": "x"})
+        response = await client.get("/api/v1/search/reports", params={"query": "x"})
     assert response.status_code == 403
     search.assert_not_awaited()
 
@@ -64,5 +64,18 @@ async def test_search_requires_reports_read(mocker):
 async def test_search_rejects_an_empty_query_and_an_oversized_limit(mocker):
     mocker.patch("reporting.services.report_store.search_reports", AsyncMock(return_value=[]))
     async with _client(frozenset({Permission.REPORTS_READ.value})) as client:
-        assert (await client.get("/api/v1/search/reports", params={"q": ""})).status_code == 422
-        assert (await client.get("/api/v1/search/reports", params={"q": "x", "limit": 51})).status_code == 422
+        for params in ({"query": ""}, {"query": "   "}, {"query": "x" * 501}, {"query": "x", "limit": 51}, {}):
+            assert (await client.get("/api/v1/search/reports", params=params)).status_code == 422, params
+
+
+async def test_a_search_that_times_out_is_a_503_with_advice(mocker):
+    from reporting.schema.search import SearchTimeoutError
+
+    mocker.patch(
+        "reporting.services.report_store.search_reports",
+        AsyncMock(side_effect=SearchTimeoutError("try more specific words")),
+    )
+    async with _client(frozenset({Permission.REPORTS_READ.value})) as client:
+        response = await client.get("/api/v1/search/reports", params={"query": "match"})
+    assert response.status_code == 503
+    assert "more specific" in response.json()["error"]

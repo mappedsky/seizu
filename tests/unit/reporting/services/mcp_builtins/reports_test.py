@@ -745,8 +745,9 @@ async def test_reports_search_searches_as_the_caller():
         result = await _call(server, "reports__search", {"query": "load balancers", "limit": 5})
         data = json.loads(result[0].text)
         await _call(server, "reports__search", {"query": "x", "limit": 500})
+        await _call(server, "reports__search", {"query": "x" * 501})
 
-    # The oversized limit is refused by the input schema, before the store.
+    # Out-of-bounds arguments are refused by the shared request model, before the store.
     mock_search.assert_awaited_once_with("load balancers", "u1", limit=5)
     assert data["results"][0]["report"]["name"] == "Exposure"
     assert data["results"][0]["matches"][0]["heading"] == "Ingress"

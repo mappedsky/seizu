@@ -91,41 +91,42 @@ def chunk_markdown(markdown: str, max_chars: int = MAX_CHUNK_CHARS) -> list[tupl
     ]
 
 
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    """The dict items of ``value`` if it is a list; nothing otherwise."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
 def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def report_chunks(name: str, config: dict[str, Any], max_chars: int = MAX_CHUNK_CHARS) -> list[TextChunk]:
+def report_chunks(name: str, config: Any, max_chars: int = MAX_CHUNK_CHARS) -> list[TextChunk]:
     """Everything searchable in a report, starting with its name.
 
-    Reads the stored dict defensively rather than validating it: an old config
-    that no longer validates must still be found by what it does contain.
+    Total over any JSON: stored configs were never validated, so a field of the
+    wrong type is skipped and the rest is still indexed. It never raises.
     """
     chunks: list[TextChunk] = []
     if title := _text(name):
         chunks.append(TextChunk("name", None, title))
+    if not isinstance(config, dict):
+        return chunks
     raw_queries = config.get("queries")
     queries: dict[str, Any] = raw_queries if isinstance(raw_queries, dict) else {}
     for query_name, cypher in queries.items():
         if cypher_text := _text(cypher):
             chunks.append(TextChunk("cypher", str(query_name), cypher_text))
 
-    for item in config.get("inputs") or []:
-        if not isinstance(item, dict):
-            continue
+    for item in _dicts(config.get("inputs")):
         cypher_text = _text(item.get("cypher"))
         if cypher_text and cypher_text not in queries:
             chunks.append(TextChunk("cypher", _text(item.get("label")), cypher_text))
 
-    for row in config.get("rows") or []:
-        if not isinstance(row, dict):
-            continue
+    for row in _dicts(config.get("rows")):
         row_name = _text(row.get("name"))
         if row_name:
             chunks.append(TextChunk("heading", None, row_name))
-        for panel in row.get("panels") or []:
-            if not isinstance(panel, dict):
-                continue
+        for panel in _dicts(row.get("panels")):
             caption = _text(panel.get("caption"))
             heading = caption or row_name
             if caption:

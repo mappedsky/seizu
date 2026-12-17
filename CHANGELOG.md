@@ -8,15 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Report search.** `GET /api/v1/search/reports` and the `reports__search`
+- **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
   MCP tool search the current version of every report the caller can see:
   names, row headings, captions, markdown and Cypher. Drafts are found only by
   their owner. Runs on PostgreSQL full text; the index is kept in the same
   transaction as each report write (migration `0021`) and built for existing
-  reports at startup. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
+  reports at startup. `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5) bounds one
+  search. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
 - **Graph sync.** Copies metadata of selected Seizu records into Neo4j as
   `Seizu*` nodes, so they can be joined to cartography data; report contents
-  are never copied. Available with `GRAPH_SYNC_ENABLED=true` on the web service and the
+  are never copied. Graph sync writes as its own Neo4j user
+  (`GRAPH_SYNC_NEO4J_USER`, worker only) so the query user can stay read-only,
+  and can leave schema creation to an administrator
+  (`GRAPH_SYNC_MANAGE_SCHEMA=false`). Available with `GRAPH_SYNC_ENABLED=true` on the web service and the
   Temporal worker. Each dataset (Reports, Spaces) stays off until an admin
   enables it on the new **Graph Sync** page (`graph_sync:read`,
   `graph_sync:write`, admin-only). Enabling a dataset requires confirming that

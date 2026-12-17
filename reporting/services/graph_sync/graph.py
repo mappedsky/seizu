@@ -11,7 +11,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from reporting.services import reporting_neo4j
+from reporting import settings
+from reporting.services.graph_sync import neo4j_client
 from reporting.services.graph_sync.datasets import ALL_LABELS
 from reporting.services.graph_sync.projection import NodeProjection
 
@@ -92,7 +93,7 @@ MATCH (n:{label})
 WHERE n.seizu_dataset = $dataset
 WITH n LIMIT $limit
 DETACH DELETE n
-RETURN count(*) AS deleted
+RETURN count(*) AS changed
 """
 
 LIST_SYNCED_TEMPLATE = """
@@ -100,6 +101,61 @@ MATCH (n:{label})
 WHERE n.seizu_dataset = $dataset
 RETURN n.id AS id, n.seizu_content_hash AS content_hash
 """
+
+#: Repairs of the membership edges, each derived from a node property: delete
+#: what the property no longer names, create what it names but is missing. Each
+#: returns how many edges it changed, at most ``$limit``, and touches nothing
+#: when the graph is consistent.
+REPAIR_LINK_STATEMENTS: tuple[str, ...] = (
+    """
+MATCH (r:SeizuReport)-[e:SEIZU_IN_SPACE]->(s:SeizuSpace)
+WHERE r.space_id IS NULL OR r.space_id <> s.id
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+""",
+    """
+MATCH (r:SeizuReport)-[e:SEIZU_IN_SUBSPACE]->(ss:SeizuSubspace)
+WHERE r.subspace_id IS NULL OR r.subspace_id <> ss.id
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+""",
+    """
+MATCH (ss:SeizuSubspace)-[e:SEIZU_PART_OF]->(s:SeizuSpace)
+WHERE ss.space_id IS NULL OR ss.space_id <> s.id
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+""",
+    """
+MATCH (r:SeizuReport)
+WHERE r.space_id IS NOT NULL
+MATCH (s:SeizuSpace {id: r.space_id})
+WHERE NOT EXISTS { (r)-[:SEIZU_IN_SPACE]->(s) }
+WITH r, s LIMIT $limit
+MERGE (r)-[:SEIZU_IN_SPACE]->(s)
+RETURN count(*) AS changed
+""",
+    """
+MATCH (r:SeizuReport)
+WHERE r.subspace_id IS NOT NULL
+MATCH (ss:SeizuSubspace {id: r.subspace_id})
+WHERE NOT EXISTS { (r)-[:SEIZU_IN_SUBSPACE]->(ss) }
+WITH r, ss LIMIT $limit
+MERGE (r)-[:SEIZU_IN_SUBSPACE]->(ss)
+RETURN count(*) AS changed
+""",
+    """
+MATCH (ss:SeizuSubspace)
+WHERE ss.space_id IS NOT NULL
+MATCH (s:SeizuSpace {id: ss.space_id})
+WHERE NOT EXISTS { (ss)-[:SEIZU_PART_OF]->(s) }
+WITH ss, s LIMIT $limit
+MERGE (ss)-[:SEIZU_PART_OF]->(s)
+RETURN count(*) AS changed
+""",
+)
 
 _PURGE_BATCH_SIZE = 1000
 _LABEL = re.compile(r"^Seizu[A-Za-z]+$")
@@ -118,15 +174,21 @@ def _now() -> str:
 
 
 async def ensure_schema() -> None:
-    """Create graph sync's constraints and indexes; idempotent."""
+    """Create graph sync's constraints and indexes; idempotent.
+
+    Skipped when ``GRAPH_SYNC_MANAGE_SCHEMA`` is off, for deployments that give
+    graph sync no schema privilege and create these with another identity.
+    """
+    if not settings.GRAPH_SYNC_MANAGE_SCHEMA:
+        return
     for statement in SCHEMA_STATEMENTS:
         # One transaction each: Neo4j refuses schema changes mixed with others.
-        await reporting_neo4j.run_write([(statement, {})])
+        await neo4j_client.run_write([(statement, {})])
 
 
 async def upsert_report(projection: NodeProjection) -> None:
     params: dict[str, Any] = {"id": projection.node_id, "synced_at": _now()}
-    await reporting_neo4j.run_write(
+    await neo4j_client.run_write(
         [
             (UPSERT_REPORT, {**params, "props": projection.props}),
             (LINK_REPORT_TO_SPACES, params),
@@ -135,12 +197,12 @@ async def upsert_report(projection: NodeProjection) -> None:
 
 
 async def delete_report(report_id: str) -> None:
-    await reporting_neo4j.run_write([(DELETE_REPORT, {"id": report_id})])
+    await neo4j_client.run_write([(DELETE_REPORT, {"id": report_id})])
 
 
 async def upsert_space(projection: NodeProjection) -> None:
     params: dict[str, Any] = {"id": projection.node_id, "synced_at": _now()}
-    await reporting_neo4j.run_write(
+    await neo4j_client.run_write(
         [
             (UPSERT_SPACE, {**params, "props": projection.props}),
             (LINK_SPACE_MEMBERS, params),
@@ -150,12 +212,12 @@ async def upsert_space(projection: NodeProjection) -> None:
 
 
 async def delete_space(space_id: str) -> None:
-    await reporting_neo4j.run_write([(DELETE_SPACE, {"id": space_id})])
+    await neo4j_client.run_write([(DELETE_SPACE, {"id": space_id})])
 
 
 async def upsert_subspace(projection: NodeProjection) -> None:
     params: dict[str, Any] = {"id": projection.node_id, "synced_at": _now()}
-    await reporting_neo4j.run_write(
+    await neo4j_client.run_write(
         [
             (UPSERT_SUBSPACE, {**params, "props": projection.props}),
             (LINK_SUBSPACE_MEMBERS, params),
@@ -164,22 +226,31 @@ async def upsert_subspace(projection: NodeProjection) -> None:
 
 
 async def delete_subspace(subspace_id: str) -> None:
-    await reporting_neo4j.run_write([(DELETE_SUBSPACE, {"id": subspace_id})])
+    await neo4j_client.run_write([(DELETE_SUBSPACE, {"id": subspace_id})])
 
 
 async def list_synced(label: str, dataset: str) -> dict[str, str | None]:
     """``{id: content_hash}`` for every node of ``label`` this dataset wrote."""
-    records = await reporting_neo4j.run_query(_labelled(LIST_SYNCED_TEMPLATE, label), {"dataset": dataset})
+    records = await neo4j_client.run_read(_labelled(LIST_SYNCED_TEMPLATE, label), {"dataset": dataset})
     return {record["id"]: record["content_hash"] for record in records if record["id"] is not None}
 
 
 async def purge(label: str, dataset: str) -> int:
     """Delete every node of ``label`` this dataset wrote, in bounded batches."""
-    statement = _labelled(PURGE_BATCH_TEMPLATE, label)
+    return await _changed_in_batches(_labelled(PURGE_BATCH_TEMPLATE, label), {"dataset": dataset}, _PURGE_BATCH_SIZE)
+
+
+async def _changed_in_batches(statement: str, parameters: dict[str, Any], batch_size: int) -> int:
     total = 0
     while True:
-        results = await reporting_neo4j.run_write([(statement, {"dataset": dataset, "limit": _PURGE_BATCH_SIZE})])
-        deleted = int(results[0][0]["deleted"]) if results and results[0] else 0
-        total += deleted
-        if deleted < _PURGE_BATCH_SIZE:
+        results = await neo4j_client.run_write([(statement, {**parameters, "limit": batch_size})])
+        record = results[0][0] if results and results[0] else None
+        changed = int(record["changed"]) if record is not None else 0
+        total += changed
+        if changed < batch_size:
             return total
+
+
+async def repair_links() -> int:
+    """Make every membership edge match the node properties it derives from."""
+    return sum([await _changed_in_batches(statement, {}, _PURGE_BATCH_SIZE) for statement in REPAIR_LINK_STATEMENTS])

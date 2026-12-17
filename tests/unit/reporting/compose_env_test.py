@@ -130,4 +130,10 @@ def test_both_services_agree_on_graph_sync() -> None:
         "GRAPH_SYNC_BATCH_SIZE",
         "GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS",
         "GRAPH_SYNC_MAX_ATTEMPTS",
+        "GRAPH_SYNC_NEO4J_URI",
+        "GRAPH_SYNC_NEO4J_USER",
+        "GRAPH_SYNC_NEO4J_PASSWORD",
+        "GRAPH_SYNC_MANAGE_SCHEMA",
     } <= worker
+    # Graph sync's write credentials stay off the web service, which never writes to the graph.
+    assert not {"GRAPH_SYNC_NEO4J_USER", "GRAPH_SYNC_NEO4J_PASSWORD"} & _service_environment("seizu")

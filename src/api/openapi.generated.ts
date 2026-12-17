@@ -7732,8 +7732,8 @@ export interface operations {
     search_reports_api_v1_search_reports_get: {
         parameters: {
             query: {
-                /** @description Words to find; quotes, OR and -word are supported. */
-                q: string;
+                /** @description Words to find. Quoted phrases, OR, and -word to exclude a word are supported. */
+                query: string;
                 /** @description Most reports to return. */
                 limit?: number;
             };

@@ -5,9 +5,11 @@ entity's current state and either writes what the projection allows or deletes
 what is in the graph, so rows can be applied in any order, any number of times,
 and a report made private is removed rather than refreshed.
 
-The decision is made against the dataset switches as they stand when the pass
-starts: a change to a disabled dataset is discarded, because disabling queued a
-purge of the whole dataset already.
+Each batch is decided against the dataset switches read *after* the batch. A
+switch and its outbox row commit together, so every row in the batch has its
+switch visible to that read; a switch flipped later queues a row this pass has
+not taken, and the next pass applies it. A change to a disabled dataset is
+discarded, because disabling queued a purge of the whole dataset already.
 """
 
 import logging
@@ -65,7 +67,7 @@ async def _ensure_schema() -> None:
 
 
 async def _sync_report(report_id: str) -> None:
-    projection = project_report(await report_store.get_report_latest(report_id))
+    projection = project_report(await report_store.get_public_report_graph_metadata(report_id))
     if projection is None:
         await graph.delete_report(report_id)
     else:
@@ -117,9 +119,19 @@ async def _reconcile_label(
     return len(wanted)
 
 
+#: Reports read from the store per query during a reconcile.
+_RECONCILE_PAGE_SIZE = 500
+
+
 async def _reconcile_reports() -> int:
-    reports = await report_store.list_public_report_versions()
-    desired = [p for p in (project_report(r) for r in reports) if p is not None]
+    desired: list[NodeProjection] = []
+    after: str | None = None
+    while True:
+        page = await report_store.list_public_report_graph_metadata(after, _RECONCILE_PAGE_SIZE)
+        desired.extend(p for p in (project_report(r) for r in page) if p is not None)
+        if len(page) < _RECONCILE_PAGE_SIZE:
+            break
+        after = page[-1].report_id
     return await _reconcile_label("SeizuReport", REPORTS.name, desired, graph.upsert_report, graph.delete_report)
 
 
@@ -143,12 +155,17 @@ _DATASET_RECONCILE: dict[str, Callable[[], Awaitable[int]]] = {
 async def reconcile_dataset(dataset: str, enabled: bool) -> int:
     """Make the graph match the store for one dataset; purge it when disabled.
 
-    Returns how many primary nodes the dataset now has in the graph.
+    Nodes are compared by content hash, which says nothing about edges, so an
+    enabled reconcile also repairs every membership edge from the node
+    properties it derives from. Returns how many nodes the dataset now has.
     """
     definition = DATASETS[dataset]
     try:
         if enabled:
             count = await _DATASET_RECONCILE[dataset]()
+            repaired = await graph.repair_links()
+            if repaired:
+                logger.warning("graph sync: repaired %d membership edge(s) while reconciling %s", repaired, dataset)
         else:
             count = 0
             for label in definition.labels:
@@ -201,8 +218,9 @@ async def run_pass() -> GraphSyncPassResult:
         result.aborted = "graph sync is disabled"
         return result
 
-    states = {s.dataset: s for s in await report_store.list_graph_sync_datasets()}
+    # The batch before the switches: see the module docstring.
     events = await report_store.list_graph_sync_events(max(1, settings.GRAPH_SYNC_BATCH_SIZE))
+    states = {s.dataset: s for s in await report_store.list_graph_sync_datasets()}
     result.events_seen = len(events)
     if not events and not any(s.dataset in DATASETS and _reconcile_due(s, _now()) for s in states.values()):
         return result
