@@ -29,6 +29,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import select as sa_select
+from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlmodel import Field, SQLModel, col, select
@@ -986,13 +987,11 @@ async def _search_report_chunks_postgres(
     config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
     # Every term matches as a prefix: the English stemmer leaves acronym plurals
     # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
-    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and read
-    # back with the simple configuration, which does not stem it again.
+    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and cast
+    # straight back to tsquery. Not to_tsquery(): parsing the lexemes again
+    # splits hyphenated words and breaks phrase positions ("read-only access").
     parsed = func.websearch_to_tsquery(config, query).cast(Text)
-    tsquery = func.to_tsquery(
-        literal_column("'simple'::regconfig"),
-        func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g"),
-    )
+    tsquery = func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g").cast(TSQUERY)
     # A query with no indexable positive term ("-foo", only stop words) cannot
     # use the GIN index, and its matches would be a scan; it finds nothing.
     tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
