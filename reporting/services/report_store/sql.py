@@ -982,7 +982,15 @@ async def _search_report_chunks_postgres(
     ``matches_per_report`` chunks, then build snippets for those rows only.
     """
     config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
-    tsquery = func.websearch_to_tsquery(config, query)
+    # Every term matches as a prefix: the English stemmer leaves acronym plurals
+    # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
+    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and read
+    # back with the simple configuration, which does not stem it again.
+    parsed = func.websearch_to_tsquery(config, query).cast(Text)
+    tsquery = func.to_tsquery(
+        literal_column("'simple'::regconfig"),
+        func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g"),
+    )
     # A query with no indexable positive term ("-foo", only stop words) cannot
     # use the GIN index, and its matches would be a scan; it finds nothing.
     tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
@@ -1002,8 +1010,10 @@ async def _search_report_chunks_postgres(
             col(chunk.report_id).label("report_id"),
             col(chunk.ordinal).label("ordinal"),
             # ts_rank, not ts_rank_cd: both honour the weights, and cover
-            # density costs about a hundred times more on a broad term.
-            func.ts_rank(vector, tsquery).label("rank"),
+            # density costs about a hundred times more on a broad term. Scaled
+            # by 1 + log(length) so a long query repeating a term does not
+            # outrank a short name or heading that is the term.
+            func.ts_rank(vector, tsquery, _RANK_LENGTH_NORMALIZATION).label("rank"),
         )
         .join(ReportRecord, col(ReportRecord.report_id) == col(chunk.report_id))
         .where(vector.op("@@")(tsquery), _report_visible_clause(user_id))
@@ -1060,6 +1070,9 @@ async def _search_report_chunks_postgres(
 
 
 _QUERY_CANCELED = "57014"
+_RANK_LENGTH_NORMALIZATION = 1
+#: A quoted lexeme in tsquery text; a quote inside one is doubled.
+_TSQUERY_LEXEME = "'((?:[^']|'')*)'"
 
 _FALLBACK_KIND_WEIGHT = {"name": 1.0, "heading": 0.4, "caption": 0.4, "markdown": 0.2, "cypher": 0.1}
 

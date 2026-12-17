@@ -167,9 +167,11 @@ assistant can use) searches the current version of every report you can see: its
 captions, markdown and the Cypher it runs. Private reports are found only by their owner. It needs
 `reports:read`.
 
-Quoted phrases, `OR` and `-word` (to exclude a word) are supported. English words match their other
-forms (`balancer` finds `balancers`), and identifiers such as `CVE-2024-3094` or `LoadBalancerV2` match
-as written. Each result includes the report and up to three matching pieces of text, best first;
+Quoted phrases, `OR` and `-word` (to exclude a word) are supported. Each word also matches longer
+words it begins (`cve` finds `CVEs` and `cve_id`), English words match their other forms (`balancer`
+finds `balancers`), and identifiers such as `CVE-2024-3094` or `LoadBalancerV2` match as written. A
+match in a report's name ranks above one in its headings and captions, which rank above prose, then
+Cypher. Each result includes the report and up to three matching pieces of text, best first;
 `limit` (1–50, default 10) caps the number of reports. A query can be up to 500 characters.
 
 A search that runs longer than `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5, set on the web service and
