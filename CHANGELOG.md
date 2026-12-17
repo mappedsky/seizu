@@ -8,6 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Report search.** `GET /api/v1/search/reports` and the `reports__search`
+  MCP tool search the current version of every report the caller can see:
+  names, row headings, captions, markdown and Cypher. Drafts are found only by
+  their owner. Runs on PostgreSQL full text; the index is kept in the same
+  transaction as each report write (migration `0021`) and built for existing
+  reports at startup. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
+- **Graph sync.** Copies metadata of selected Seizu records into Neo4j as
+  `Seizu*` nodes, so they can be joined to cartography data; report contents
+  are never copied. Available with `GRAPH_SYNC_ENABLED=true` on the web service and the
+  Temporal worker. Each dataset (Reports, Spaces) stays off until an admin
+  enables it on the new **Graph Sync** page (`graph_sync:read`,
+  `graph_sync:write`, admin-only). Enabling a dataset requires confirming that
+  every role able to read the graph may read its data. Only public reports'
+  current versions are synced; drafts never are. Changes are recorded in the
+  same transaction as each report and space write (migration `0020`) and
+  applied by a Temporal Schedule. See `docs/root/install/graph-sync.md` and
+  [WF-015 to WF-018](docs/root/dev/decisions/workflows.md).
 - **Per-user OAuth for external MCP gateways (`auth_mode: "user_oauth"`).** Each
   user connects a gateway once from Chat Connections (**Connect**,
   **Reconnect**, **Disconnect**), and every request Seizu then makes for that

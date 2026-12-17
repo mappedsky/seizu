@@ -27,7 +27,7 @@ changing that area**, and cite IDs rather than restating the reasoning.
 | [`sandbox.md`](docs/root/dev/decisions/sandbox.md) (`SBX`) | `sandbox__delegate`, sandbox lifecycle, tool binding, session memory, providers |
 | [`spaces.md`](docs/root/dev/decisions/spaces.md) (`SPC`) | Space membership, visibility invariants, the overview pointer |
 | [`report-store.md`](docs/root/dev/decisions/report-store.md) (`STO`) | Record shapes, SQL migrations, plugin storage, encryption and the token vault |
-| [`workflows.md`](docs/root/dev/decisions/workflows.md) (`WF`) | Temporal pipelines, cartography sync, remediation isolation and PR lifecycle |
+| [`workflows.md`](docs/root/dev/decisions/workflows.md) (`WF`) | Temporal pipelines, cartography sync, remediation isolation and PR lifecycle, graph sync |
 | [`query-validation.md`](docs/root/dev/decisions/query-validation.md) (`QV`) | The Cypher validator and its fuzzing corpus |
 | [`authentication.md`](docs/root/dev/decisions/authentication.md) (`AUTH`) | Identity resolution, issuer handling, OIDC guards, the dev IDP and gateway |
 | [`frontend-state.md`](docs/root/dev/decisions/frontend-state.md) (`UI`) | React state shape, StrictMode, effects and the `set-state-in-effect` rule |
@@ -341,6 +341,27 @@ with no version history or access scope. Load-bearing invariants
 - In YAML, an omitted `space` never unfiles a report (SPC-007).
 
 Docs: `docs/root/install/spaces.md`.
+
+### Graph sync (`services/graph_sync/`, `routes/graph_sync.py`)
+
+Copies metadata of admin-enabled datasets (public reports, spaces) into Neo4j
+as `Seizu*` nodes, never report contents (WF-018), gated by `GRAPH_SYNC_ENABLED`
+and `graph_sync:*`. **Read [`WF-015` – `WF-018`](docs/root/dev/decisions/workflows.md)
+before changing what is synced or how.**
+
+- **Every report/space write calls `_enqueue_graph_sync` inside its transaction**; a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015).
+- Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
+- Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
+- Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; `graph_test.py` reads the Cypher to hold this (WF-017).
+
+Docs: `docs/root/install/graph-sync.md`.
+
+**Report search** (`services/report_text.py`, `routes/search.py`, `reports__search`)
+is PostgreSQL full text over `report_search_chunks`, filtered by the caller's
+access in SQL ([STO-018](docs/root/dev/decisions/sto/sto-018.md)). Every write
+that changes a report's name or config calls `_index_report_text` in its
+transaction, under the report's row lock; bump `report_text.INDEX_VERSION` when
+what is extracted changes.
 
 ### Authentication and RBAC
 

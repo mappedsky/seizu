@@ -1,0 +1,141 @@
+"""The searchable text of a report: what full-text search indexes. Pure: no I/O.
+
+A report is mostly Cypher and short labels, so its text is read field by field
+rather than rendered: the name, row names, panel captions, markdown (split at
+headings, then paragraphs), and every query it runs.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+#: Bump when what this module extracts changes; stored rows from an older
+#: version are rebuilt at startup.
+INDEX_VERSION = "1"
+
+#: Upper bound, in characters, on one indexed piece of text.
+MAX_CHUNK_CHARS = 2000
+
+_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+@dataclass(frozen=True)
+class TextChunk:
+    #: name | heading | caption | markdown | cypher
+    kind: str
+    heading: str | None
+    text: str
+
+
+def _hard_wrap(text: str, max_chars: int) -> list[str]:
+    pieces: list[str] = []
+    while len(text) > max_chars:
+        cut = text.rfind(" ", 0, max_chars)
+        if cut <= 0:
+            cut = max_chars
+        pieces.append(text[:cut].strip())
+        text = text[cut:].strip()
+    if text:
+        pieces.append(text)
+    return pieces
+
+
+def _pack(paragraphs: list[str], max_chars: int) -> list[str]:
+    """Join paragraphs into pieces of at most ``max_chars``, splitting only oversized ones."""
+    pieces: list[str] = []
+    current = ""
+    for paragraph in paragraphs:
+        for part in _hard_wrap(paragraph, max_chars):
+            if current and len(current) + 2 + len(part) > max_chars:
+                pieces.append(current)
+                current = part
+            else:
+                current = f"{current}\n\n{part}" if current else part
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def chunk_markdown(markdown: str, max_chars: int = MAX_CHUNK_CHARS) -> list[tuple[str | None, str]]:
+    """Split markdown into ``(heading, text)`` pieces of at most ``max_chars``.
+
+    Headings start a new section and travel with each piece of it, so a hit on a
+    paragraph can say which part of the document it came from.
+    """
+    sections: list[tuple[str | None, list[str]]] = [(None, [])]
+    paragraph: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        if paragraph:
+            sections[-1][1].append("\n".join(paragraph).strip())
+            paragraph.clear()
+
+    for line in markdown.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            paragraph.append(line)
+            continue
+        heading = None if in_fence else _HEADING.match(line)
+        if heading:
+            flush()
+            sections.append((heading.group(2).strip() or None, []))
+        elif not in_fence and not line.strip():
+            flush()
+        else:
+            paragraph.append(line)
+    flush()
+
+    return [
+        (heading, piece) for heading, paragraphs in sections for piece in _pack([p for p in paragraphs if p], max_chars)
+    ]
+
+
+def _text(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def report_chunks(name: str, config: dict[str, Any], max_chars: int = MAX_CHUNK_CHARS) -> list[TextChunk]:
+    """Everything searchable in a report, starting with its name.
+
+    Reads the stored dict defensively rather than validating it: an old config
+    that no longer validates must still be found by what it does contain.
+    """
+    chunks: list[TextChunk] = []
+    if title := _text(name):
+        chunks.append(TextChunk("name", None, title))
+    raw_queries = config.get("queries")
+    queries: dict[str, Any] = raw_queries if isinstance(raw_queries, dict) else {}
+    for query_name, cypher in queries.items():
+        if cypher_text := _text(cypher):
+            chunks.append(TextChunk("cypher", str(query_name), cypher_text))
+
+    for item in config.get("inputs") or []:
+        if not isinstance(item, dict):
+            continue
+        cypher_text = _text(item.get("cypher"))
+        if cypher_text and cypher_text not in queries:
+            chunks.append(TextChunk("cypher", _text(item.get("label")), cypher_text))
+
+    for row in config.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        row_name = _text(row.get("name"))
+        if row_name:
+            chunks.append(TextChunk("heading", None, row_name))
+        for panel in row.get("panels") or []:
+            if not isinstance(panel, dict):
+                continue
+            caption = _text(panel.get("caption"))
+            heading = caption or row_name
+            if caption:
+                chunks.append(TextChunk("caption", row_name, caption))
+            if markdown := _text(panel.get("markdown")):
+                for section, piece in chunk_markdown(markdown, max_chars):
+                    chunks.append(TextChunk("markdown", section or heading, piece))
+            for key in ("cypher", "details_cypher"):
+                cypher_text = _text(panel.get(key))
+                # A reference to a named query is already indexed under its name.
+                if cypher_text and cypher_text not in queries:
+                    chunks.append(TextChunk("cypher", heading, cypher_text))
+    return chunks

@@ -18,7 +18,7 @@ works that way*.
 | `SBX` | [Sandbox](sandbox.md) | Delegation, sandbox lifecycle, tool binding, session memory |
 | `SPC` | [Spaces](spaces.md) | Membership invariants, visibility, the overview pointer |
 | `STO` | [Report store](report-store.md) | PostgreSQL persistence and SQL migrations |
-| `WF` | [Workflows](workflows.md) | Temporal pipelines, cartography sync, remediation isolation |
+| `WF` | [Workflows](workflows.md) | Temporal pipelines, cartography sync, remediation isolation, graph sync |
 | `QV` | [Query validation](query-validation.md) | The three validator layers and the fuzzing corpus |
 | `AUTH` | [Authentication](authentication.md) | Identity resolution and the OIDC configuration guards |
 | `UI` | [Frontend state](frontend-state.md) | StrictMode, derived state, the effect lint rule |

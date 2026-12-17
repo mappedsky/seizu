@@ -231,6 +231,28 @@ NEO4J_CONNECTION_TIMEOUT = int_env("NEO4J_CONNECTION_TIMEOUT", 10)
 # Timeout in seconds for Neo4j query execution (server-side transaction timeout).
 NEO4J_QUERY_TIMEOUT = int_env("NEO4J_QUERY_TIMEOUT", 30)
 
+# Graph sync: copy metadata of selected Seizu records (public reports, spaces)
+# into Neo4j as Seizu*-labelled nodes, for joins with the rest of the graph. This
+# switch only makes the feature available; each dataset stays off until an
+# admin enables it on the Graph Sync page (graph_sync:write), and anything a
+# dataset syncs becomes readable by everyone who can run Cypher against the
+# graph. Needs a Temporal worker: syncing runs on a Temporal Schedule. Turning
+# this off stops syncing but does not remove synced nodes -- disable each
+# dataset first to purge them.
+GRAPH_SYNC_ENABLED = bool_env("GRAPH_SYNC_ENABLED", False)
+# Seconds between sync passes. Each pass drains the change outbox, so this is
+# roughly how long an edit takes to reach the graph.
+GRAPH_SYNC_INTERVAL_SECONDS = int_env("GRAPH_SYNC_INTERVAL_SECONDS", 30)
+# Most outbox entries one pass handles; the rest wait for the next pass.
+GRAPH_SYNC_BATCH_SIZE = int_env("GRAPH_SYNC_BATCH_SIZE", 200)
+# Seconds between full reconciles of each enabled dataset, which repair any
+# drift between the store and the graph (a wiped graph, a dropped change). A
+# reconcile rewrites only records whose content changed, so it is cheap.
+GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS = int_env("GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS", 3600)
+# How many passes may fail on one change before it is dropped from the outbox
+# and left to the next reconcile. Failures reaching Neo4j at all never count.
+GRAPH_SYNC_MAX_ATTEMPTS = int_env("GRAPH_SYNC_MAX_ATTEMPTS", 5)
+
 # Refuse graph__query calls when Neo4j reports a performance warning, or when a
 # non-index scan participates in a plan whose estimated row count crosses the
 # threshold below. The rejection returns the plan so an MCP caller can rewrite

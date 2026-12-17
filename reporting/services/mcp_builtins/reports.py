@@ -50,6 +50,19 @@ async def _get(args: dict[str, Any], current_user: CurrentUser | None) -> dict[s
     return report.model_dump()
 
 
+_SEARCH_LIMIT_MAX = 25
+
+
+async def _search(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
+    user = _require_user(current_user)
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return {"error": "query is required"}
+    limit = max(1, min(int(args.get("limit") or 10), _SEARCH_LIMIT_MAX))
+    results = await report_store.search_reports(query, user.user.user_id, limit=limit)
+    return {"results": [r.model_dump() for r in results]}
+
+
 async def _get_dashboard(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
     report = await report_store.get_dashboard_report()
     if not report:
@@ -324,6 +337,33 @@ GROUP_DEF = BuiltinGroup(
             },
             required_permissions=[Permission.REPORTS_READ.value],
             handler=_get,
+        ),
+        BuiltinTool(
+            name="reports__search",
+            group=GROUP,
+            description=(
+                "Full-text search over the reports you can see: names, row headings, captions, markdown "
+                "and the Cypher they run. Returns the best-matching reports with the matching text. "
+                "Supports quoted phrases, OR, and -word to exclude."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Words to find.", "minLength": 1},
+                    "limit": {
+                        "type": "integer",
+                        "description": "Most reports to return.",
+                        "minimum": 1,
+                        "maximum": _SEARCH_LIMIT_MAX,
+                        "default": 10,
+                    },
+                },
+                "required": ["query"],
+            },
+            required_permissions=[Permission.REPORTS_READ.value],
+            handler=_search,
+            requires_user=True,
+            collection_key="results",
         ),
         BuiltinTool(
             name="reports__get_dashboard",

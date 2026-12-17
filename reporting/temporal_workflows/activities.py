@@ -43,6 +43,7 @@ from reporting.services import (
     workflows as workflow_service,
 )
 from reporting.services.chat_step_worker import StepInvocationRejected
+from reporting.services.graph_sync.sync import run_pass as run_graph_sync
 from reporting.services.payload_bounds import bounded_json_rows, json_size_bytes
 from reporting.services.reporting_neo4j import (
     check_watch_scan_triggered,
@@ -72,6 +73,7 @@ from reporting.temporal_workflows.shared import (
     ConflictFixResult,
     DependencyRemediationInput,
     DependencyRemediationResult,
+    GraphSyncPassSummary,
     PrCiStatusInput,
     PrCiStatusResult,
     RemediationReconcileInput,
@@ -465,6 +467,13 @@ async def reap_idle_sessions() -> SessionReapResult:
         orphans_reaped=summary.orphans_reaped,
         failed=summary.failed,
     )
+
+
+@activity.defn
+async def run_graph_sync_pass() -> GraphSyncPassSummary:
+    """Drain the graph sync outbox and reconcile due datasets (WF-015)."""
+    result = await run_graph_sync()
+    return GraphSyncPassSummary(**result.model_dump())
 
 
 @activity.defn

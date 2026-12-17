@@ -626,6 +626,13 @@ services:
       - CHAT_SESSION_REAP_IDLE_SECONDS
       - CHAT_SESSION_REAP_INTERVAL_SECONDS
       - SANDBOX_REAP_UNTAGGED
+      # Graph sync — the sync passes run here; GRAPH_SYNC_ENABLED also has to
+      # reach the web service, which mounts the admin API.
+      - GRAPH_SYNC_ENABLED
+      - GRAPH_SYNC_INTERVAL_SECONDS
+      - GRAPH_SYNC_BATCH_SIZE
+      - GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS
+      - GRAPH_SYNC_MAX_ATTEMPTS
       # CVE dependency remediation — the cve_dependency_remediation activity
       # drives the sandbox directly from this worker; the coding agent phase
       # never sees REMEDIATION_GITHUB_TOKEN. Configured = enabled.
@@ -803,6 +810,8 @@ services:
       - QUERY_GENERATION_TIMEOUT_SECONDS
       - QUERY_GENERATION_MODEL
       - QUERY_GENERATION_REASONING_EFFORT
+      # Graph sync admin API and the outbox writes; the worker runs the passes.
+      - GRAPH_SYNC_ENABLED
       # Chat turns run beside the request rather than inside it, so the
       # event log they stream through is read by this service.
       - CHAT_TURN_RETENTION_SECONDS

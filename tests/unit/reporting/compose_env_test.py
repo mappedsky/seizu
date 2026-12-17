@@ -116,3 +116,18 @@ def test_the_worker_receives_every_coding_agent_and_remediation_setting() -> Non
     wanted = {name for name in vars(settings) if re.match(r"(SANDBOX_AGENT|REMEDIATION)_[A-Z0-9_]+$", name)}
     missing = wanted - _service_environment("seizu-temporal-worker")
     assert not missing, f"seizu-temporal-worker lacks {sorted(missing)}"
+
+
+def test_both_services_agree_on_graph_sync() -> None:
+    """The web service writes the outbox and mounts the admin API; the worker
+    drains it. One without the other either queues changes nothing applies or
+    runs passes over an outbox nothing fills."""
+    for service in ("seizu", "seizu-temporal-worker"):
+        assert "GRAPH_SYNC_ENABLED" in _service_environment(service), service
+    worker = _service_environment("seizu-temporal-worker")
+    assert {
+        "GRAPH_SYNC_INTERVAL_SECONDS",
+        "GRAPH_SYNC_BATCH_SIZE",
+        "GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS",
+        "GRAPH_SYNC_MAX_ATTEMPTS",
+    } <= worker

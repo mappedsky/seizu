@@ -19,6 +19,7 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
+from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -47,6 +48,7 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
+from reporting.schema.search import ReportSearchResult
 from reporting.schema.space_config import SpaceDeleteResult, SpaceListItem, SubspaceItem
 from reporting.services.report_store.base import ReportStore
 
@@ -200,6 +202,51 @@ async def append_remediation_event(
 
 async def list_remediation_events(remediation_id: str) -> list[RemediationEvent]:
     return await get_store().list_remediation_events(remediation_id)
+
+
+async def list_graph_sync_events(limit: int) -> list[GraphSyncEvent]:
+    return await get_store().list_graph_sync_events(limit)
+
+
+async def count_graph_sync_events() -> int:
+    return await get_store().count_graph_sync_events()
+
+
+async def delete_graph_sync_events(event_ids: list[int]) -> None:
+    await get_store().delete_graph_sync_events(event_ids)
+
+
+async def fail_graph_sync_events(event_ids: list[int], error: str) -> None:
+    await get_store().fail_graph_sync_events(event_ids, error)
+
+
+async def list_graph_sync_datasets() -> list[GraphSyncDatasetState]:
+    return await get_store().list_graph_sync_datasets()
+
+
+async def set_graph_sync_dataset(dataset: str, enabled: bool, updated_by: str) -> GraphSyncDatasetState:
+    return await get_store().set_graph_sync_dataset(dataset, enabled, updated_by)
+
+
+async def request_graph_sync_reconcile(dataset: str) -> None:
+    await get_store().request_graph_sync_reconcile(dataset)
+
+
+async def record_graph_sync_reconcile(
+    dataset: str,
+    reconciled_at: str,
+    node_count: int | None,
+    error: str | None,
+) -> None:
+    await get_store().record_graph_sync_reconcile(dataset, reconciled_at, node_count, error)
+
+
+async def list_public_report_versions() -> list[ReportVersion]:
+    return await get_store().list_public_report_versions()
+
+
+async def list_all_subspaces() -> list[SubspaceItem]:
+    return await get_store().list_all_subspaces()
 
 
 def is_initialized() -> bool:
@@ -407,6 +454,15 @@ async def reorder_subspaces(space_id: str, subspace_ids: list[str]) -> list[Subs
 
 async def delete_subspace(subspace_id: str) -> bool:
     return await get_store().delete_subspace(subspace_id)
+
+
+async def search_reports(
+    query: str,
+    user_id: str | None,
+    limit: int = 10,
+    matches_per_report: int = 3,
+) -> list[ReportSearchResult]:
+    return await get_store().search_reports(query, user_id, limit=limit, matches_per_report=matches_per_report)
 
 
 async def pin_report(

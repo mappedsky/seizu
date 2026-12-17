@@ -21,6 +21,7 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
+from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -49,6 +50,7 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
+from reporting.schema.search import ReportSearchResult
 from reporting.schema.space_config import (
     SPACE_MEMBER_MUST_BE_PUBLIC_DETAIL,
     SpaceConflictError,
@@ -321,6 +323,55 @@ class ReportStore(ABC):
         """Return a tracked pull request's events, oldest first."""
 
     @abstractmethod
+    async def list_graph_sync_events(self, limit: int) -> list[GraphSyncEvent]:
+        """Return up to ``limit`` outbox rows, oldest first, without removing them."""
+
+    @abstractmethod
+    async def count_graph_sync_events(self) -> int:
+        """Return how many outbox rows are waiting."""
+
+    @abstractmethod
+    async def delete_graph_sync_events(self, event_ids: list[int]) -> None:
+        """Remove applied (or abandoned) outbox rows; rows added since are kept."""
+
+    @abstractmethod
+    async def fail_graph_sync_events(self, event_ids: list[int], error: str) -> None:
+        """Count one failed attempt against each row and record why."""
+
+    @abstractmethod
+    async def list_graph_sync_datasets(self) -> list[GraphSyncDatasetState]:
+        """Return the stored state of every dataset an admin has ever switched."""
+
+    @abstractmethod
+    async def set_graph_sync_dataset(self, dataset: str, enabled: bool, updated_by: str) -> GraphSyncDatasetState:
+        """Switch a dataset on or off and queue its reconcile in the same transaction.
+
+        Enabling records ``updated_by`` as the user who acknowledged the exposure.
+        """
+
+    @abstractmethod
+    async def request_graph_sync_reconcile(self, dataset: str) -> None:
+        """Queue a dataset-wide reconcile."""
+
+    @abstractmethod
+    async def record_graph_sync_reconcile(
+        self,
+        dataset: str,
+        reconciled_at: str,
+        node_count: int | None,
+        error: str | None,
+    ) -> None:
+        """Record a reconcile's outcome on a dataset's row; a dataset with no row is left alone."""
+
+    @abstractmethod
+    async def list_public_report_versions(self) -> list[ReportVersion]:
+        """Return the current version of every public report, regardless of caller."""
+
+    @abstractmethod
+    async def list_all_subspaces(self) -> list[SubspaceItem]:
+        """Return every sub-space of every space."""
+
+    @abstractmethod
     def generate_id(self) -> str:
         """Return a new UUIDv7 identifier."""
 
@@ -438,6 +489,20 @@ class ReportStore(ABC):
 
         Also clears the dashboard pointer if it points to this report.
         Returns False if the report does not exist.
+        """
+
+    @abstractmethod
+    async def search_reports(
+        self,
+        query: str,
+        user_id: str | None,
+        limit: int = 10,
+        matches_per_report: int = 3,
+    ) -> list[ReportSearchResult]:
+        """Full-text search over the current version of reports ``user_id`` can see.
+
+        ``user_id=None`` searches every report. Results are best first, each with
+        up to ``matches_per_report`` matching pieces.
         """
 
     @abstractmethod

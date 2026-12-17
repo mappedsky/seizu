@@ -726,3 +726,37 @@ async def test_reports_update_visibility_rejects_privatising_a_space_member():
 
     assert "Remove the report from its space" in data["error"]
     mock_update.assert_not_awaited()
+
+
+async def test_reports_search_searches_as_the_caller():
+    from reporting.schema.search import ReportSearchMatch, ReportSearchResult
+
+    hit = ReportSearchResult(
+        report=_report_list_item(name="Exposure"),
+        score=0.5,
+        matches=[ReportSearchMatch(kind="markdown", heading="Ingress", snippet="load balancers")],
+    )
+    with patch(
+        "reporting.services.mcp_builtins.reports.report_store.search_reports",
+        new_callable=AsyncMock,
+        return_value=[hit],
+    ) as mock_search:
+        server = _build_mcp_server()
+        result = await _call(server, "reports__search", {"query": "load balancers", "limit": 5})
+        data = json.loads(result[0].text)
+        await _call(server, "reports__search", {"query": "x", "limit": 500})
+
+    # The oversized limit is refused by the input schema, before the store.
+    mock_search.assert_awaited_once_with("load balancers", "u1", limit=5)
+    assert data["results"][0]["report"]["name"] == "Exposure"
+    assert data["results"][0]["matches"][0]["heading"] == "Ingress"
+
+
+async def test_reports_search_is_chat_safe():
+    """Search reads only what the caller can see, so chat may call it without confirmation."""
+    from reporting.services import mcp_runtime
+    from reporting.services.mcp_builtins import find_builtin
+
+    tool = find_builtin("reports__search")
+    assert tool is not None
+    assert mcp_runtime._is_chat_safe_builtin(tool)

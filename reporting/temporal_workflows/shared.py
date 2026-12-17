@@ -394,6 +394,18 @@ class SessionReapResult:
 
 
 @dataclass
+class GraphSyncPassSummary:
+    """What one graph sync pass did, kept in workflow history."""
+
+    events_seen: int = 0
+    events_applied: int = 0
+    events_failed: int = 0
+    events_dropped: int = 0
+    datasets_reconciled: list[str] = field(default_factory=list)
+    aborted: str | None = None
+
+
+@dataclass
 class RemediationReconcileInput:
     remediation_id: str
     # The head commit of the PR's base branch as the pass's base poll read it;

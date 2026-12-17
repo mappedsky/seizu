@@ -1,0 +1,91 @@
+# Graph sync
+
+## Purpose
+
+Graph sync copies metadata about selected Seizu records into Neo4j, next to the data cartography
+loads, so they can be joined to the rest of the graph from Cypher, report panels, tools and the chat
+assistant. A synced report becomes a `SeizuReport` node with its id, name, version and space. A synced
+space becomes a `SeizuSpace` node, and its sub-spaces become `SeizuSubspace` nodes, linked to the
+reports filed in them.
+
+Report contents (markdown, captions and Cypher) are never copied to the graph. To find reports by
+their contents, use [report search](dashboard.html#searching-reports), which applies each user's own
+access to every report.
+
+## What it exposes
+
+**Neo4j has no per-record access control.** Everything graph sync writes can be read by anyone who can
+run Cypher against the graph. That includes users who can author Cypher that others run: report
+panels (`reports:write`), toolset tools (`tools:write`) and workflows (`workflows:write`), as well as
+`query:execute`. With the built-in roles, that means editors and admins.
+
+So graph sync only ever copies data that is fine for every one of those readers:
+
+- **Only public reports, and only their current version.** Private reports (drafts) are never synced.
+  If a report is made private or deleted, it is removed from the graph.
+- **Only listed fields.** Each dataset copies a fixed set of fields. Identities (who created or edited
+  a record), version comments and display settings are never copied.
+
+Each dataset is **off until an admin enables it**. The Graph Sync page lists what each dataset copies
+and leaves out, and which roles can read the graph. Enabling a dataset requires confirming that every
+one of those roles may read its data. Seizu records who confirmed it and when.
+
+| Dataset | Graph labels | Copies |
+|---------|--------------|--------|
+| Reports | `SeizuReport` | Public reports' id, name, current version number and when it was saved, linked to their space and sub-space |
+| Spaces | `SeizuSpace`, `SeizuSubspace` | Space and sub-space names and descriptions, linked to synced reports |
+
+## Enabling it
+
+Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
+
+1. Set `GRAPH_SYNC_ENABLED=true` on the web service **and** the Temporal worker, then restart both.
+   This shows the **Graph Sync** page to admins and starts the sync schedule. It does not sync
+   anything yet.
+2. Open **Graph Sync** (requires `graph_sync:read`; `graph_sync:write` to change anything; both are
+   in `seizu-admin` only).
+3. Choose **Enable** on a dataset, review who can read the graph, and confirm. The next sync pass
+   copies the dataset's records into the graph.
+
+Seizu's Neo4j user needs write access to create the `Seizu*` nodes and their constraints and
+indexes.
+
+## How changes reach the graph
+
+Every report and space change is recorded alongside the change itself, in the same database
+transaction. Every `GRAPH_SYNC_INTERVAL_SECONDS` (default 30), a sync pass applies the recorded
+changes: it reads each record's current state and writes or removes the record in the graph. So an
+edit usually reaches the graph within one interval.
+
+Every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` (default an hour), each dataset is also checked in
+full against the store, and anything that differs is repaired. The check rewrites only the records
+that changed. **Resync** on the Graph Sync page queues a full check for the next pass.
+
+If Neo4j is unreachable, the pass stops and the changes wait for the next one. A change that keeps
+failing for another reason is retried `GRAPH_SYNC_MAX_ATTEMPTS` times, then dropped and logged at
+error level. The next full check repairs it. The last failure of a full check is shown on the
+dataset.
+
+## Disabling it
+
+**Disable** on a dataset removes every node that dataset wrote on the next pass. Disabling needs no
+confirmation.
+
+Setting `GRAPH_SYNC_ENABLED=false` stops syncing and removes the schedule, but **leaves synced nodes in
+the graph**. To remove them, disable each dataset first and wait for a pass, then turn the setting off.
+
+## Coexisting with cartography
+
+Graph sync only writes nodes with a `Seizu` label and relationships with a `SEIZU_` type, and only ever
+deletes its own nodes. Cartography's cleanup jobs never match them, and graph sync's deletes never
+touch cartography's data.
+
+## Settings
+
+| Setting | Default | Controls |
+|---------|---------|----------|
+| `GRAPH_SYNC_ENABLED` | `false` | Makes graph sync available and runs its schedule |
+| `GRAPH_SYNC_INTERVAL_SECONDS` | `30` | Seconds between sync passes |
+| `GRAPH_SYNC_BATCH_SIZE` | `200` | Most changes one pass applies |
+| `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` | `3600` | Seconds between full checks of each dataset |
+| `GRAPH_SYNC_MAX_ATTEMPTS` | `5` | Failed passes before a change is dropped and left to the full check |

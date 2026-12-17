@@ -160,6 +160,21 @@ Click **Save version** to commit your changes. Every save creates a new numbered
 
 Choose **Delete** from the ⋮ menu in the Reports list and confirm. This permanently removes the report and all its versions. If the report is pinned, unpin it first. If the report is currently set as the dashboard, set another public report as the dashboard before deleting it.
 
+### Searching reports
+
+`GET /api/v1/search/reports?q=<words>` (and the `reports__search` MCP tool, which the chat assistant
+can use) searches the current version of every report you can see: its name, row headings, panel
+captions, markdown and the Cypher it runs. Private reports are found only by their owner. It needs
+`reports:read`.
+
+Quoted phrases, `OR` and `-word` (to exclude a word) are supported. English words match their other
+forms (`balancer` finds `balancers`), and identifiers such as `CVE-2024-3094` or `LoadBalancerV2` match
+as written. Each result includes the report and up to three matching pieces of text, best first;
+`limit` (1–50, default 10) caps the number of reports.
+
+The search index is kept in Seizu's database and updated as each report is saved. Existing reports
+are indexed when Seizu starts after an upgrade, which can take a few seconds on a large deployment.
+
 ## Panels
 
 Seizu supports various panel types that can be used to visualize graph data.

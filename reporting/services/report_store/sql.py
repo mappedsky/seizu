@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -7,18 +8,24 @@ from typing import Any, Literal, cast
 from sqlalchemy import (
     JSON,
     Column,
+    ColumnElement,
     CursorResult,
+    Float,
     Index,
     LargeBinary,
     Result,
     Text,
     UniqueConstraint,
     and_,
+    case,
     delete,
     func,
+    literal_column,
     null,
     nullslast,
+    or_,
     text,
+    true,
     update,
 )
 from sqlalchemy import select as sa_select
@@ -45,6 +52,7 @@ from reporting.schema.confirmations import (
     ConfirmationDecision,
     ConfirmationSource,
 )
+from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEntityType, GraphSyncEvent
 from reporting.schema.mcp_config import (
     SkillItem,
     SkillsetListItem,
@@ -74,6 +82,7 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
+from reporting.schema.search import ReportSearchMatch, ReportSearchResult
 from reporting.schema.space_config import (
     FILING_PRIVATE_REPORT_DETAIL,
     PRIVATISING_SPACE_MEMBER_DETAIL,
@@ -93,6 +102,8 @@ from reporting.services.report_store.base import (
     validate_chat_turn_batch,
     validate_chat_turn_seq,
 )
+from reporting.services.report_text import INDEX_VERSION as REPORT_TEXT_INDEX_VERSION
+from reporting.services.report_text import report_chunks
 from reporting.utils.sql import build_database_url
 
 logger = logging.getLogger(__name__)
@@ -220,6 +231,56 @@ class RemediationEventRecord(SQLModel, table=True):  # type: ignore[call-arg]
     created_at: str
 
 
+class GraphSyncOutboxRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """A change graph sync has yet to apply: an entity's type and id, nothing else.
+
+    Written inside the transaction that made the change, so a committed change
+    always has its row and a rolled-back one never does.
+    """
+
+    __tablename__ = "graph_sync_outbox"
+
+    event_id: int | None = Field(default=None, primary_key=True)
+    entity_type: str
+    entity_id: str
+    attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    last_error: str | None = None
+    created_at: str
+
+
+class GraphSyncDatasetRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """Whether a dataset is synced, who acknowledged its exposure, and how it last went."""
+
+    __tablename__ = "graph_sync_datasets"
+
+    dataset: str = Field(primary_key=True)
+    enabled: bool = False
+    acknowledged_by: str | None = None
+    acknowledged_at: str | None = None
+    updated_at: str
+    updated_by: str
+    last_reconciled_at: str | None = None
+    last_error: str | None = None
+    node_count: int | None = None
+
+
+def _enqueue_graph_sync(session: AsyncSession, entity_type: GraphSyncEntityType, entity_id: str) -> None:
+    """Record, in the caller's transaction, that an entity graph sync mirrors changed.
+
+    A no-op while graph sync is off, so the outbox does not grow with nothing
+    to drain it; turning sync on reconciles every enabled dataset instead.
+    """
+    if not settings.GRAPH_SYNC_ENABLED:
+        return
+    session.add(
+        GraphSyncOutboxRecord(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            created_at=datetime.now(tz=UTC).isoformat(),
+        )
+    )
+
+
 #: Fields a later observation of the same pull request must not overwrite: its
 #: identity, when it was first recorded, and the lifecycle Seizu accumulated.
 _REMEDIATION_PR_KEPT_FIELDS = frozenset(
@@ -285,6 +346,24 @@ class ReportRecord(SQLModel, table=True):  # type: ignore
     pinned: bool = False
     space_id: str | None = Field(default=None, index=True)
     subspace_id: str | None = Field(default=None, index=True)
+
+
+class ReportSearchChunkRecord(SQLModel, table=True):  # type: ignore
+    """One searchable piece of a report's current version.
+
+    On PostgreSQL the table also has a generated ``search_vector`` column and
+    its GIN index, created by migration ``0021``; they are absent from this
+    model so inserts never name them.
+    """
+
+    __tablename__ = "report_search_chunks"
+    id: int | None = Field(default=None, primary_key=True)
+    report_id: str = Field(index=True)
+    ordinal: int
+    kind: str
+    heading: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    index_version: str
 
 
 class SpaceRecord(SQLModel, table=True):  # type: ignore
@@ -878,6 +957,99 @@ def _rowcount(result: Result[Any]) -> int:
     return cast(CursorResult[Any], result).rowcount
 
 
+#: PostgreSQL text search configuration of ``report_search_chunks.search_vector``;
+#: queries must use the same one, so changing it needs a migration.
+REPORT_SEARCH_CONFIG = "english"
+_SNIPPET_WHOLE_CHARS = 300
+_SEARCH_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=30, MinWords=12, StartSel="", StopSel=""'
+
+#: ``(report_id, report_score, kind, heading, snippet)``, best report first.
+_SearchHit = tuple[str, float, str, str | None, str]
+
+
+async def _search_report_chunks_postgres(
+    session: AsyncSession, query: str, user_id: str | None, limit: int, matches_per_report: int
+) -> list[_SearchHit]:
+    """Full-text search over visible reports' chunks, ranked per report."""
+    config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
+    tsquery = func.websearch_to_tsquery(config, query)
+    vector: ColumnElement[Any] = literal_column("report_search_chunks.search_vector")
+    rank = func.ts_rank_cd(vector, tsquery)
+    chunk = ReportSearchChunkRecord
+    hits = (
+        sa_select(
+            col(chunk.report_id).label("report_id"),
+            col(chunk.kind).label("kind"),
+            col(chunk.heading).label("heading"),
+            col(chunk.text).label("text"),
+            func.row_number()
+            .over(partition_by=col(chunk.report_id), order_by=(rank.desc(), col(chunk.ordinal)))
+            .label("rn"),
+            func.max(rank).over(partition_by=col(chunk.report_id)).label("report_rank"),
+        )
+        .join(ReportRecord, col(ReportRecord.report_id) == col(chunk.report_id))
+        .where(vector.op("@@")(tsquery), _report_visible_clause(user_id))
+        .subquery()
+    )
+    top = (
+        sa_select(hits.c.report_id, hits.c.report_rank)
+        .where(hits.c.rn == 1)
+        .order_by(hits.c.report_rank.desc(), hits.c.report_id)
+        .limit(limit)
+        .subquery()
+    )
+    stmt = (
+        sa_select(
+            hits.c.report_id,
+            top.c.report_rank.cast(Float),
+            hits.c.kind,
+            hits.c.heading,
+            # Short text is shown whole; ts_headline would trim it to fragments.
+            case(
+                (func.length(hits.c.text) <= _SNIPPET_WHOLE_CHARS, hits.c.text),
+                else_=func.ts_headline(config, hits.c.text, tsquery, _SEARCH_HEADLINE_OPTIONS),
+            ),
+        )
+        .join(top, top.c.report_id == hits.c.report_id)
+        .where(hits.c.rn <= matches_per_report)
+        .order_by(top.c.report_rank.desc(), hits.c.report_id, hits.c.rn)
+    )
+    return [(r[0], float(r[1]), r[2], r[3], r[4]) for r in (await session.execute(stmt)).all()]
+
+
+_FALLBACK_KIND_WEIGHT = {"name": 1.0, "heading": 0.4, "caption": 0.4, "markdown": 0.2, "cypher": 0.1}
+
+
+async def _search_report_chunks_fallback(
+    session: AsyncSession, query: str, user_id: str | None, limit: int, matches_per_report: int
+) -> list[_SearchHit]:
+    """Case-insensitive all-terms match, for the SQLite engines unit tests use.
+
+    Not a ranking anyone should rely on: production is PostgreSQL only.
+    """
+    terms = [t for t in re.findall(r"\w+", query.lower()) if t]
+    if not terms:
+        return []
+    stmt = (
+        select(ReportSearchChunkRecord)
+        .join(ReportRecord, col(ReportRecord.report_id) == col(ReportSearchChunkRecord.report_id))
+        .where(_report_visible_clause(user_id))
+        .order_by(col(ReportSearchChunkRecord.report_id), col(ReportSearchChunkRecord.ordinal))
+    )
+    per_report: dict[str, list[tuple[float, ReportSearchChunkRecord]]] = {}
+    for chunk in (await session.execute(stmt)).scalars().all():
+        haystack = f"{chunk.heading or ''} {chunk.text}".lower()
+        if all(term in haystack for term in terms):
+            per_report.setdefault(chunk.report_id, []).append((_FALLBACK_KIND_WEIGHT.get(chunk.kind, 0.1), chunk))
+    ranked = sorted(per_report.items(), key=lambda item: (-max(w for w, _ in item[1]), item[0]))[:limit]
+    hits: list[_SearchHit] = []
+    for report_id, matches in ranked:
+        score = max(w for w, _ in matches)
+        for _, chunk in sorted(matches, key=lambda m: (-m[0], m[1].ordinal))[:matches_per_report]:
+            hits.append((report_id, score, chunk.kind, chunk.heading, chunk.text[:_SNIPPET_WHOLE_CHARS]))
+    return hits
+
+
 def generate_report_id() -> str:
     """Return a time-ordered UUIDv7 identifier in canonical string form."""
     return str(uuid7())
@@ -901,6 +1073,52 @@ def _report_visible_to_user(report: ReportRecord, user_id: str | None) -> bool:
     if user_id is None:
         return True
     return report.access["scope"] == "public" or report.created_by == user_id
+
+
+def _report_visible_clause(user_id: str | None) -> Any:
+    """``_report_visible_to_user`` as a SQL condition on ``reports``.
+
+    For queries that must filter before a ``LIMIT``. The two must agree; a test
+    checks them against each other, and callers re-check rows in Python too.
+    """
+    if user_id is None:
+        return true()
+    return or_(
+        col(ReportRecord.access)["scope"].as_string() == "public",
+        col(ReportRecord.created_by) == user_id,
+    )
+
+
+async def _report_search_is_current(session: AsyncSession, report_id: str) -> bool:
+    stmt = (
+        sa_select(col(ReportSearchChunkRecord.id))
+        .where(
+            col(ReportSearchChunkRecord.report_id) == report_id,
+            col(ReportSearchChunkRecord.index_version) == REPORT_TEXT_INDEX_VERSION,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
+async def _index_report_text(session: AsyncSession, report_id: str, name: str, config: dict[str, Any]) -> None:
+    """Replace a report's search rows with those of ``config``.
+
+    The caller holds the report's row lock (or is creating the report), so two
+    writers cannot interleave their deletes and inserts.
+    """
+    await session.execute(delete(ReportSearchChunkRecord).where(col(ReportSearchChunkRecord.report_id) == report_id))
+    for ordinal, chunk in enumerate(report_chunks(name, config)):
+        session.add(
+            ReportSearchChunkRecord(
+                report_id=report_id,
+                ordinal=ordinal,
+                kind=chunk.kind,
+                heading=chunk.heading,
+                text=chunk.text,
+                index_version=REPORT_TEXT_INDEX_VERSION,
+            )
+        )
 
 
 def _report_list_item_from_record(report: ReportRecord) -> ReportListItem:
@@ -1546,6 +1764,126 @@ class SQLModelReportStore(ReportStore):
             )
             return [RemediationEvent.model_validate(record.model_dump()) for record in records]
 
+    # ------------------------------------------------------------------
+    # Graph sync
+    # ------------------------------------------------------------------
+
+    async def list_graph_sync_events(self, limit: int) -> list[GraphSyncEvent]:
+        async with AsyncSession(_get_engine()) as session:
+            records = await session.scalars(
+                select(GraphSyncOutboxRecord).order_by(col(GraphSyncOutboxRecord.event_id)).limit(limit)
+            )
+            return [
+                GraphSyncEvent(
+                    event_id=cast(int, record.event_id),
+                    entity_type=cast(GraphSyncEntityType, record.entity_type),
+                    entity_id=record.entity_id,
+                    attempts=record.attempts,
+                    created_at=record.created_at,
+                )
+                for record in records
+            ]
+
+    async def count_graph_sync_events(self) -> int:
+        async with AsyncSession(_get_engine()) as session:
+            result = await session.execute(sa_select(func.count()).select_from(GraphSyncOutboxRecord))
+            return int(result.scalar_one())
+
+    async def delete_graph_sync_events(self, event_ids: list[int]) -> None:
+        if not event_ids:
+            return
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(
+                delete(GraphSyncOutboxRecord).where(col(GraphSyncOutboxRecord.event_id).in_(event_ids))
+            )
+            await session.commit()
+
+    async def fail_graph_sync_events(self, event_ids: list[int], error: str) -> None:
+        if not event_ids:
+            return
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(
+                update(GraphSyncOutboxRecord)
+                .where(col(GraphSyncOutboxRecord.event_id).in_(event_ids))
+                .values(attempts=GraphSyncOutboxRecord.attempts + 1, last_error=error[:2000])
+            )
+            await session.commit()
+
+    async def list_graph_sync_datasets(self) -> list[GraphSyncDatasetState]:
+        async with AsyncSession(_get_engine()) as session:
+            records = await session.scalars(select(GraphSyncDatasetRecord))
+            return [GraphSyncDatasetState.model_validate(record.model_dump()) for record in records]
+
+    async def set_graph_sync_dataset(self, dataset: str, enabled: bool, updated_by: str) -> GraphSyncDatasetState:
+        now = datetime.now(tz=UTC).isoformat()
+        async with AsyncSession(_get_engine()) as session:
+            record = await session.get(GraphSyncDatasetRecord, dataset, with_for_update=True)
+            if record is None:
+                record = GraphSyncDatasetRecord(dataset=dataset, updated_at=now, updated_by=updated_by)
+            record.enabled = enabled
+            record.updated_at = now
+            record.updated_by = updated_by
+            if enabled:
+                # Enabling is the acknowledgement: who agreed to expose the
+                # dataset to graph readers, and when.
+                record.acknowledged_by = updated_by
+                record.acknowledged_at = now
+            session.add(record)
+            # Backfill on enable, purge on disable: one dataset-wide reconcile,
+            # committed with the switch so neither can happen without the other.
+            _enqueue_graph_sync(session, "dataset", dataset)
+            await session.commit()
+            await session.refresh(record)
+            return GraphSyncDatasetState.model_validate(record.model_dump())
+
+    async def request_graph_sync_reconcile(self, dataset: str) -> None:
+        async with AsyncSession(_get_engine()) as session:
+            _enqueue_graph_sync(session, "dataset", dataset)
+            await session.commit()
+
+    async def record_graph_sync_reconcile(
+        self,
+        dataset: str,
+        reconciled_at: str,
+        node_count: int | None,
+        error: str | None,
+    ) -> None:
+        async with AsyncSession(_get_engine()) as session:
+            record = await session.get(GraphSyncDatasetRecord, dataset)
+            if record is None:
+                # Never enabled: nothing to record against, and creating a row
+                # here would read as "an admin touched this dataset".
+                return
+            record.last_reconciled_at = reconciled_at
+            record.last_error = error[:2000] if error else None
+            if node_count is not None:
+                record.node_count = node_count
+            session.add(record)
+            await session.commit()
+
+    async def list_public_report_versions(self) -> list[ReportVersion]:
+        async with AsyncSession(_get_engine()) as session:
+            rows = await session.execute(
+                select(ReportRecord, ReportVersionRecord).join(
+                    ReportVersionRecord,
+                    and_(
+                        col(ReportVersionRecord.report_id) == col(ReportRecord.report_id),
+                        col(ReportVersionRecord.version) == col(ReportRecord.current_version),
+                    ),
+                )
+            )
+            # Access is JSON, so the scope test is here rather than in SQL.
+            return [
+                _report_version_from_records(report, version)
+                for report, version in rows.all()
+                if (report.access or {}).get("scope") == "public"
+            ]
+
+    async def list_all_subspaces(self) -> list[SubspaceItem]:
+        async with AsyncSession(_get_engine()) as session:
+            records = await session.scalars(select(SubspaceRecord))
+            return [_subspace_from_record(r) for r in records]
+
     def generate_id(self) -> str:
         return generate_report_id()
 
@@ -1555,7 +1893,46 @@ class SQLModelReportStore(ReportStore):
 
         await run_schema_migrations(_get_engine())
         await self._migrate_legacy_skillsets()
+        await self._reindex_report_search()
         logger.info("SQL report store tables initialised")
+
+    async def _reindex_report_search(self) -> None:
+        """Index every report whose search rows are missing or from an older extractor.
+
+        Runs at every startup; once every report is current it is one query.
+        """
+        stale_stmt = sa_select(col(ReportRecord.report_id)).where(
+            col(ReportRecord.report_id).not_in(
+                sa_select(col(ReportSearchChunkRecord.report_id)).where(
+                    col(ReportSearchChunkRecord.index_version) == REPORT_TEXT_INDEX_VERSION
+                )
+            )
+        )
+        async with AsyncSession(_get_engine()) as session:
+            stale = list((await session.execute(stale_stmt)).scalars().all())
+        if not stale:
+            return
+        for report_id in stale:
+            async with AsyncSession(_get_engine()) as session:
+                report = await _locked_report(session, report_id)
+                # Every worker runs startup; another may have indexed it meanwhile.
+                if report is None or await _report_search_is_current(session, report_id):
+                    continue
+                version = (
+                    (
+                        await session.execute(
+                            select(ReportVersionRecord).where(
+                                ReportVersionRecord.report_id == report_id,
+                                ReportVersionRecord.version == report.current_version,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                await _index_report_text(session, report_id, report.name, version.config if version else {})
+                await session.commit()
+        logger.info("Indexed %d reports for search", len(stale))
 
     async def _migrate_legacy_skillsets(self) -> None:
         """Serialize and reconcile canonical packages for skillsets predating plugins."""
@@ -1684,7 +2061,7 @@ class SQLModelReportStore(ReportStore):
         require_public_space_member(report_access, space_id)
 
         async with AsyncSession(_get_engine()) as session:
-            for record in _new_report_records(
+            report_record, version_record = _new_report_records(
                 report_id=report_id,
                 name=name,
                 created_by=created_by,
@@ -1692,8 +2069,11 @@ class SQLModelReportStore(ReportStore):
                 access=report_access,
                 space_id=space_id,
                 subspace_id=subspace_id,
-            ):
-                session.add(record)
+            )
+            session.add(report_record)
+            session.add(version_record)
+            await _index_report_text(session, report_id, name, version_record.config)
+            _enqueue_graph_sync(session, "report", report_id)
             await session.commit()
 
         return ReportListItem(
@@ -1718,7 +2098,8 @@ class SQLModelReportStore(ReportStore):
         user_id: str | None = None,
     ) -> ReportVersion | None:
         async with AsyncSession(_get_engine()) as session:
-            report = await session.get(ReportRecord, report_id)
+            # Locked so concurrent saves replace the search rows one at a time.
+            report = await _locked_report(session, report_id)
             if not report or not _report_visible_to_user(report, user_id):
                 return None
 
@@ -1752,6 +2133,8 @@ class SQLModelReportStore(ReportStore):
             report.updated_at = now
             report.updated_by = created_by
             session.add(report)
+            await _index_report_text(session, report_id, report_name, stored_config)
+            _enqueue_graph_sync(session, "report", report_id)
 
             await session.commit()
 
@@ -1789,6 +2172,7 @@ class SQLModelReportStore(ReportStore):
             if access is not None:
                 report.access = access.model_dump()
             session.add(report)
+            _enqueue_graph_sync(session, "report", report_id)
             await session.commit()
             await session.refresh(report)
             return _report_list_item_from_record(report)
@@ -1814,6 +2198,7 @@ class SQLModelReportStore(ReportStore):
             report.updated_at = datetime.now(tz=UTC).isoformat()
             report.updated_by = updated_by
             session.add(report)
+            _enqueue_graph_sync(session, "report", report_id)
             await session.commit()
             await session.refresh(report)
             return _report_list_item_from_record(report)
@@ -1833,10 +2218,52 @@ class SQLModelReportStore(ReportStore):
             result = await session.execute(stmt)
             for version_record in result.scalars().all():
                 await session.delete(version_record)
+            await session.execute(
+                delete(ReportSearchChunkRecord).where(col(ReportSearchChunkRecord.report_id) == report_id)
+            )
 
             await session.delete(report)
+            _enqueue_graph_sync(session, "report", report_id)
             await session.commit()
         return True
+
+    async def search_reports(
+        self,
+        query: str,
+        user_id: str | None,
+        limit: int = 10,
+        matches_per_report: int = 3,
+    ) -> list[ReportSearchResult]:
+        engine = _get_engine()
+        async with AsyncSession(engine) as session:
+            if engine.dialect.name == "postgresql":
+                hits = await _search_report_chunks_postgres(session, query, user_id, limit, matches_per_report)
+            else:
+                hits = await _search_report_chunks_fallback(session, query, user_id, limit, matches_per_report)
+            if not hits:
+                return []
+            report_ids = list(dict.fromkeys(hit[0] for hit in hits))
+            records = {
+                r.report_id: r
+                for r in (
+                    await session.execute(select(ReportRecord).where(col(ReportRecord.report_id).in_(report_ids)))
+                )
+                .scalars()
+                .all()
+                # Re-checked here, so the SQL clause can only ever hide a hit.
+                if _report_visible_to_user(r, user_id)
+            }
+        results: dict[str, ReportSearchResult] = {}
+        for report_id, score, kind, heading, snippet in hits:
+            record = records.get(report_id)
+            if record is None:
+                continue
+            if report_id not in results:
+                results[report_id] = ReportSearchResult(
+                    report=_report_list_item_from_record(record), score=score, matches=[]
+                )
+            results[report_id].matches.append(ReportSearchMatch(kind=kind, heading=heading, snippet=snippet))
+        return list(results.values())
 
     async def pin_report(
         self,
@@ -2658,6 +3085,7 @@ class SQLModelReportStore(ReportStore):
                     updated_by=created_by,
                 )
             )
+            _enqueue_graph_sync(session, "space", space_id)
             await session.commit()
 
         return SpaceListItem(
@@ -2687,6 +3115,7 @@ class SQLModelReportStore(ReportStore):
             record.updated_at = datetime.now(tz=UTC).isoformat()
             record.updated_by = updated_by
             session.add(record)
+            _enqueue_graph_sync(session, "space", space_id)
             await session.commit()
             await session.refresh(record)
             return _space_from_record(record)
@@ -2708,8 +3137,10 @@ class SQLModelReportStore(ReportStore):
             subspaces = await session.execute(select(SubspaceRecord).where(SubspaceRecord.space_id == space_id))
             for subspace in subspaces.scalars().all():
                 await session.delete(subspace)
+                _enqueue_graph_sync(session, "subspace", subspace.subspace_id)
 
             await session.delete(record)
+            _enqueue_graph_sync(session, "space", space_id)
             await session.commit()
         return SpaceDeleteResult.DELETED
 
@@ -2791,6 +3222,7 @@ class SQLModelReportStore(ReportStore):
                 updated_by=created_by,
             )
             session.add(record)
+            _enqueue_graph_sync(session, "subspace", record.subspace_id)
             await session.commit()
             await session.refresh(record)
             return _subspace_from_record(record)
@@ -2809,6 +3241,7 @@ class SQLModelReportStore(ReportStore):
             record.updated_at = datetime.now(tz=UTC).isoformat()
             record.updated_by = updated_by
             session.add(record)
+            _enqueue_graph_sync(session, "subspace", subspace_id)
             await session.commit()
             await session.refresh(record)
             return _subspace_from_record(record)
@@ -2850,6 +3283,7 @@ class SQLModelReportStore(ReportStore):
             # subspace_id reads as ungrouped, which beats an unbounded
             # non-transactional fan-out write over every member report.
             await session.delete(record)
+            _enqueue_graph_sync(session, "subspace", subspace_id)
             await session.commit()
         return True
 

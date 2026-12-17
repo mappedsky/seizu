@@ -1,7 +1,7 @@
 # Workflow decisions (`WF`)
 
-Decisions behind the Temporal pipelines, the cartography sync worker, and CVE
-dependency remediation. For configuration, see
+Decisions behind the Temporal pipelines, the cartography sync worker, CVE
+dependency remediation, and graph sync. For configuration, see
 [built-in workflows](../../install/built-in-workflows.md),
 [CVE remediation](../../install/cve-remediation.md) and
 [cartography sync](../../install/cartography-sync.md).
@@ -9,7 +9,7 @@ dependency remediation. For configuration, see
 Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 `reporting/services/sandbox_remediation.py`,
 `reporting/services/sandbox_agent.py`, `reporting/services/github_checks.py`,
-`reporting/services/remediation_tracking.py`.
+`reporting/services/remediation_tracking.py`, `reporting/services/graph_sync/`.
 
 <!-- decision-index:wf -->
 | ID | Decision |
@@ -28,6 +28,10 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-012](wf/wf-012.md) | Remediation records its forks and PRs, and keeps one open PR per dependency |
 | [WF-013](wf/wf-013.md) | A remediation PR is rebased only when merging needs it |
 | [WF-014](wf/wf-014.md) | Moved base branches are found by polling, and a run hands its PR over when its watch ends |
+| [WF-015](wf/wf-015.md) | Graph sync drains an outbox of identities and re-reads current state |
+| [WF-016](wf/wf-016.md) | A dataset is synced only when an admin acknowledges who can read it |
+| [WF-017](wf/wf-017.md) | Graph sync owns only `Seizu*` labels and `SEIZU_` relationships |
+| [WF-018](wf/wf-018.md) | The graph gets metadata; report text stays in PostgreSQL |
 <!-- /decision-index -->
 
 ```{toctree}
