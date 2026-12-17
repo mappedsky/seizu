@@ -147,3 +147,24 @@ def test_the_api_is_not_mounted_while_graph_sync_is_off(mocker):
     mocker.patch("reporting.settings.GRAPH_SYNC_ENABLED", False)
     paths = {getattr(route, "path", None) for route in create_app().routes}
     assert not {p for p in paths if p and p.startswith("/api/v1/graph-sync")}
+
+
+@pytest.mark.parametrize(
+    ("state", "pending"),
+    [
+        # Disabled after being enabled; no purge has confirmed the graph empty yet.
+        ({"enabled": False, "acknowledged_at": "t", "node_count": 12}, True),
+        # A purge failed before ever counting: still pending.
+        ({"enabled": False, "acknowledged_at": "t", "node_count": None}, True),
+        # A purge recorded zero nodes: done.
+        ({"enabled": False, "acknowledged_at": "t", "node_count": 0}, False),
+        # Never enabled: nothing to purge.
+        ({"enabled": False, "acknowledged_at": None, "node_count": None}, False),
+        ({"enabled": True, "acknowledged_at": "t", "node_count": 12}, False),
+    ],
+)
+async def test_a_disabled_dataset_shows_purge_pending_until_a_purge_confirms_it(store, state, pending):
+    store["list_graph_sync_datasets"].return_value = [GraphSyncDatasetState(dataset="reports", **state)]
+    resp = await _call(_app(ADMIN_PERMISSIONS), "GET", "/api/v1/graph-sync")
+    by_name = {d["dataset"]: d for d in resp.json()["datasets"]}
+    assert by_name["reports"]["purge_pending"] is pending

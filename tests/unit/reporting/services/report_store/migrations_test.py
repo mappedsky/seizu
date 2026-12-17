@@ -448,6 +448,10 @@ async def test_fresh_and_upgraded_report_search_schemas_match(tmp_path):
         return (
             sorted((c["name"], c["nullable"]) for c in inspector.get_columns("report_search_chunks")),
             sorted(x["name"] for x in inspector.get_indexes("report_search_chunks")),
+            sorted(
+                (fk["referred_table"], tuple(fk["constrained_columns"]), (fk.get("options") or {}).get("ondelete"))
+                for fk in inspector.get_foreign_keys("report_search_chunks")
+            ),
         )
 
     fresh = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fresh-report-search.db'}")
@@ -459,6 +463,7 @@ async def test_fresh_and_upgraded_report_search_schemas_match(tmp_path):
             await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0020_graph_sync')"))
         await run_schema_migrations(upgraded)
         assert await _inspect(fresh, describe) == await _inspect(upgraded, describe)
+        assert (await _inspect(fresh, describe))[2] == [("reports", ("report_id",), "CASCADE")]
     finally:
         await fresh.dispose()
         await upgraded.dispose()

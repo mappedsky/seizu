@@ -166,3 +166,14 @@ async def test_all_subspaces_spans_spaces(store):
     await store.create_subspace(one.space_id, name="a", created_by="u")
     await store.create_subspace(two.space_id, name="b", created_by="u")
     assert {s.name for s in await store.list_all_subspaces()} == {"a", "b"}
+
+
+async def test_dataset_switches_are_taken_before_a_backlog_of_edits(store):
+    report = await store.create_report(name="R", created_by="u")
+    for _ in range(5):
+        await store.save_report_version(report.report_id, {"name": "R", "rows": []}, created_by="u")
+    await store.set_graph_sync_dataset("reports", enabled=False, updated_by="admin")
+
+    batch = await store.list_graph_sync_events(2)
+    assert batch[0].entity_type == "dataset"
+    assert batch[1].entity_type == "report"

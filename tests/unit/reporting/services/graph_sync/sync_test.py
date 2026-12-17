@@ -268,3 +268,14 @@ async def test_a_reconcile_reads_reports_page_by_page(harness):
     calls = [c.args for c in fx.store["list_public_report_graph_metadata"].await_args_list]
     assert calls == [(None, sync._RECONCILE_PAGE_SIZE), ("r0499", sync._RECONCILE_PAGE_SIZE)]
     assert fx.graph["upsert_report"].await_count == sync._RECONCILE_PAGE_SIZE + 1
+
+
+async def test_a_misconfigured_connection_ends_the_pass_without_spending_attempts(harness):
+    from reporting.services.graph_sync.neo4j_client import GraphSyncConfigurationError
+
+    fx = harness([_event(1, "report", "r1")], [_state("reports")])
+    fx.graph["ensure_schema"].side_effect = GraphSyncConfigurationError("set GRAPH_SYNC_NEO4J_USER")
+    result = await sync.run_pass()
+    assert result.aborted and "GRAPH_SYNC_NEO4J_USER" in result.aborted
+    fx.store["fail_graph_sync_events"].assert_not_awaited()
+    fx.graph["upsert_report"].assert_not_awaited()

@@ -23,6 +23,7 @@ from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent, G
 from reporting.services import report_store
 from reporting.services.graph_sync import graph
 from reporting.services.graph_sync.datasets import DATASETS, REPORTS, SPACES
+from reporting.services.graph_sync.neo4j_client import GraphSyncConfigurationError
 from reporting.services.graph_sync.projection import (
     NodeProjection,
     project_report,
@@ -32,12 +33,14 @@ from reporting.services.graph_sync.projection import (
 
 logger = logging.getLogger(__name__)
 
-#: Failures that mean "the graph is not reachable", not "this change is bad".
-#: They end the pass without counting an attempt against anything.
+#: Failures that mean "the graph is not reachable", not "this change is bad":
+#: down, refusing the credentials, or not to be sent them. They end the pass
+#: without counting an attempt against anything.
 GRAPH_UNAVAILABLE: tuple[type[BaseException], ...] = (
     neo4j.exceptions.ServiceUnavailable,
     neo4j.exceptions.SessionExpired,
     neo4j.exceptions.AuthError,
+    GraphSyncConfigurationError,
 )
 
 #: Which dataset an entity's changes belong to.

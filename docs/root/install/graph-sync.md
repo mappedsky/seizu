@@ -61,7 +61,10 @@ On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_P
 - the right to create constraints and indexes, unless an administrator creates them (see below).
 
 If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to
-write, and the worker logs a warning when it starts syncing. Neo4j Community Edition has no role-based
+write, and the worker logs a warning when it starts syncing. It does this only when connecting to
+`NEO4J_URI` itself: if `GRAPH_SYNC_NEO4J_URI` names another server, set `GRAPH_SYNC_NEO4J_USER`, or
+`GRAPH_SYNC_NEO4J_NO_AUTH=true` if that server needs no credentials. Otherwise graph sync does not
+run, and the worker logs why at startup. Neo4j Community Edition has no role-based
 access control, so there every user can write and this separation is not available.
 
 To keep schema privileges away from graph sync too, set `GRAPH_SYNC_MANAGE_SCHEMA=false` and create
@@ -91,8 +94,9 @@ dataset.
 
 ## Disabling it
 
-**Disable** on a dataset removes every node that dataset wrote on the next pass. Disabling needs no
-confirmation.
+**Disable** on a dataset removes every node that dataset wrote on the next pass, ahead of any other
+waiting changes. Until a pass confirms the removal, the dataset shows **Purge pending** and its nodes
+are still readable in the graph. Disabling needs no confirmation.
 
 Setting `GRAPH_SYNC_ENABLED=false` stops syncing and removes the schedule, but **leaves synced nodes in
 the graph**. To remove them, disable each dataset first and wait for a pass, then turn the setting off.
@@ -115,4 +119,5 @@ touch cartography's data.
 | `GRAPH_SYNC_NEO4J_URI` | `NEO4J_URI` | Neo4j that graph sync connects to (Temporal worker only) |
 | `GRAPH_SYNC_NEO4J_USER` | `NEO4J_USER` | Neo4j user graph sync writes as (Temporal worker only) |
 | `GRAPH_SYNC_NEO4J_PASSWORD` | `NEO4J_PASSWORD` | Its password (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_NO_AUTH` | `false` | Connect without credentials (Temporal worker only) |
 | `GRAPH_SYNC_MANAGE_SCHEMA` | `true` | Whether graph sync creates its own constraints and indexes |

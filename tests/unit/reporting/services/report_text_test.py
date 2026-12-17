@@ -2,7 +2,7 @@
 
 import pytest
 
-from reporting.services.report_text import chunk_markdown, report_chunks
+from reporting.services.report_text import MAX_HEADING_CHARS, chunk_markdown, report_chunks
 
 _CONFIG = {
     "name": "CVE overview",
@@ -67,3 +67,17 @@ def test_markdown_is_chunked_by_heading_then_paragraph_within_the_limit():
 
 def test_headings_inside_code_fences_are_not_headings():
     assert chunk_markdown("```\n# not a heading\n```", 2000) == [(None, "```\n# not a heading\n```")]
+
+
+def test_every_field_is_bounded_and_long_text_stays_searchable():
+    long_cypher = "MATCH (n:Thing) " + " ".join(f"WITH n AS alias{i}" for i in range(2000)) + " RETURN tailmarker"
+    config = {
+        "queries": {"q" * 5000: long_cypher},
+        "rows": [{"name": "row " * 3000, "panels": [{"caption": "cap " * 3000, "cypher": long_cypher + " "}]}],
+    }
+    chunks = report_chunks("name " * 3000, config, max_chars=2000)
+    assert all(len(c.text) <= 2000 for c in chunks)
+    assert all(c.heading is None or len(c.heading) <= MAX_HEADING_CHARS for c in chunks)
+    # Split, not truncated: the end of a long query is still indexed.
+    assert any("tailmarker" in c.text for c in chunks if c.kind == "cypher")
+    assert {c.kind for c in chunks} == {"name", "cypher", "heading", "caption"}

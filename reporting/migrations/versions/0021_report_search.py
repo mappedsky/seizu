@@ -43,7 +43,12 @@ def upgrade() -> None:
         op.create_table(
             _TABLE,
             sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
-            sa.Column("report_id", sa.String(), nullable=False),
+            sa.Column(
+                "report_id",
+                sa.String(),
+                sa.ForeignKey("reports.report_id", ondelete="CASCADE"),
+                nullable=False,
+            ),
             sa.Column("ordinal", sa.Integer(), nullable=False),
             sa.Column("kind", sa.String(), nullable=False),
             sa.Column("heading", sa.Text(), nullable=True),

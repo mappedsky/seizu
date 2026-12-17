@@ -18,25 +18,52 @@ logger = logging.getLogger(__name__)
 _DRIVER: neo4j.AsyncDriver | None = None
 
 
+class GraphSyncConfigurationError(Exception):
+    """Graph sync's Neo4j connection settings are inconsistent; nothing was sent."""
+
+
+def _uri() -> str:
+    return settings.GRAPH_SYNC_NEO4J_URI or settings.NEO4J_URI
+
+
 def uses_query_identity() -> bool:
     """Whether graph sync falls back to the query credentials (no dedicated user set)."""
-    return not settings.GRAPH_SYNC_NEO4J_USER
+    return not settings.GRAPH_SYNC_NEO4J_USER and not settings.GRAPH_SYNC_NEO4J_NO_AUTH
+
+
+def resolve_auth() -> tuple[str, str] | None:
+    """The credentials graph sync sends, chosen together with where it sends them.
+
+    The query credentials are reused only for the query server itself: a
+    different ``GRAPH_SYNC_NEO4J_URI`` must name its own user, or say explicitly
+    that it needs none, so ``NEO4J_PASSWORD`` is never sent to another server.
+    """
+    if settings.GRAPH_SYNC_NEO4J_USER:
+        return (settings.GRAPH_SYNC_NEO4J_USER, settings.GRAPH_SYNC_NEO4J_PASSWORD)
+    if settings.GRAPH_SYNC_NEO4J_NO_AUTH:
+        return None
+    if _uri() != settings.NEO4J_URI:
+        raise GraphSyncConfigurationError(
+            "GRAPH_SYNC_NEO4J_URI points somewhere other than NEO4J_URI, so the query credentials are not "
+            "sent there: set GRAPH_SYNC_NEO4J_USER and GRAPH_SYNC_NEO4J_PASSWORD, or GRAPH_SYNC_NEO4J_NO_AUTH=true"
+        )
+    if settings.NEO4J_USER or settings.NEO4J_PASSWORD:
+        return (settings.NEO4J_USER, settings.NEO4J_PASSWORD)
+    return None
 
 
 def _driver() -> neo4j.AsyncDriver:
     global _DRIVER
     if _DRIVER is None:
+        auth = resolve_auth()
         if uses_query_identity():
             logger.warning(
                 "graph sync: GRAPH_SYNC_NEO4J_USER is not set, so graph sync writes as the query identity "
                 "(NEO4J_USER), which must then be allowed to write; see docs/root/install/graph-sync.md"
             )
-            user, password = settings.NEO4J_USER, settings.NEO4J_PASSWORD
-        else:
-            user, password = settings.GRAPH_SYNC_NEO4J_USER, settings.GRAPH_SYNC_NEO4J_PASSWORD
         _DRIVER = AsyncGraphDatabase.driver(
-            settings.GRAPH_SYNC_NEO4J_URI or settings.NEO4J_URI,
-            auth=(user, password) if user or password else None,
+            _uri(),
+            auth=auth,
             max_connection_lifetime=settings.NEO4J_MAX_CONNECTION_LIFETIME,
             connection_timeout=settings.NEO4J_CONNECTION_TIMEOUT,
             notifications_min_severity=cast(

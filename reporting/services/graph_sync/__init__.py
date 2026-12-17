@@ -7,7 +7,7 @@ the datasets (:mod:`.datasets`) from the Graph Sync page. See WF-015 to WF-017.
 
 from reporting import settings
 from reporting.authnz.permissions import BUILTIN_ROLES, Permission, expand_permission_aliases
-from reporting.schema.graph_sync import GraphSyncDatasetInfo, GraphSyncStatus
+from reporting.schema.graph_sync import GraphSyncDatasetInfo, GraphSyncDatasetState, GraphSyncStatus
 from reporting.services import report_store
 from reporting.services.graph_sync.datasets import DATASETS, DatasetDef
 
@@ -41,6 +41,16 @@ async def graph_readers() -> list[str]:
     return names
 
 
+def _purge_pending(state: GraphSyncDatasetState | None) -> bool:
+    """Disabled after being enabled, and no purge has yet confirmed the graph empty.
+
+    A failed purge leaves the last count in place, so this stays true until one succeeds.
+    """
+    if state is None or state.enabled or state.acknowledged_at is None:
+        return False
+    return state.node_count != 0
+
+
 async def status() -> GraphSyncStatus:
     states = {s.dataset: s for s in await report_store.list_graph_sync_datasets()}
     datasets = []
@@ -55,6 +65,7 @@ async def status() -> GraphSyncStatus:
                 labels=list(definition.labels),
                 synced=list(definition.synced),
                 never_synced=list(definition.never_synced),
+                purge_pending=_purge_pending(state),
             )
         )
     return GraphSyncStatus(

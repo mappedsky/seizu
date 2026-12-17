@@ -42,10 +42,14 @@ class GraphSyncDatasetInfo(GraphSyncDatasetState):
 
     title: str
     description: str
-    read_permission: str = Field(description="The permission search requires to return this dataset's records.")
+    read_permission: str = Field(description="The permission that guards this dataset's records inside Seizu.")
     labels: list[str] = Field(description="Graph labels this dataset writes.")
     synced: list[str] = Field(description="What is copied into the graph.")
     never_synced: list[str] = Field(description="What is deliberately left out.")
+    purge_pending: bool = Field(
+        default=False,
+        description="Disabled, but its nodes are not yet confirmed removed from the graph.",
+    )
 
 
 class GraphSyncStatus(BaseModel):

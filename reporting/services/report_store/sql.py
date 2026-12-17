@@ -363,7 +363,9 @@ class ReportSearchChunkRecord(SQLModel, table=True):  # type: ignore
 
     __tablename__ = "report_search_chunks"
     id: int | None = Field(default=None, primary_key=True)
-    report_id: str = Field(index=True)
+    # The one foreign key in this module: rows derived from a report must never
+    # outlive it, whatever writer races its deletion (STO-018).
+    report_id: str = Field(index=True, foreign_key="reports.report_id", ondelete="CASCADE")
     ordinal: int
     kind: str
     heading: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -1864,8 +1866,14 @@ class SQLModelReportStore(ReportStore):
 
     async def list_graph_sync_events(self, limit: int) -> list[GraphSyncEvent]:
         async with AsyncSession(_get_engine()) as session:
+            # Dataset switches first: a purge must not wait behind a backlog of edits.
             records = await session.scalars(
-                select(GraphSyncOutboxRecord).order_by(col(GraphSyncOutboxRecord.event_id)).limit(limit)
+                select(GraphSyncOutboxRecord)
+                .order_by(
+                    case((col(GraphSyncOutboxRecord.entity_type) == "dataset", 0), else_=1),
+                    col(GraphSyncOutboxRecord.event_id),
+                )
+                .limit(limit)
             )
             return [
                 GraphSyncEvent(
@@ -2308,7 +2316,9 @@ class SQLModelReportStore(ReportStore):
     async def delete_report(self, report_id: str, user_id: str | None = None) -> bool:
         """Delete a report and all its versions."""
         async with AsyncSession(_get_engine()) as session:
-            report = await session.get(ReportRecord, report_id)
+            # Locked like every writer of its search rows, so none can index it
+            # between the rows' removal and the report's.
+            report = await _locked_report(session, report_id)
             if not report or not _report_visible_to_user(report, user_id):
                 return False
 

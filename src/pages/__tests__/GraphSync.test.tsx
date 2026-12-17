@@ -108,6 +108,21 @@ describe('Graph sync', () => {
     expect(screen.getByText('2 changes waiting to sync.')).toBeInTheDocument();
   });
 
+  it('shows a disabled dataset as purge pending until a purge confirms it', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({
+          ...status,
+          datasets: [{ ...reports, purge_pending: true, node_count: 12 }],
+        }),
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText('Purge pending')).toBeInTheDocument();
+    expect(screen.queryByText('Off')).not.toBeInTheDocument();
+  });
+
   it('will not enable a dataset until the exposure is acknowledged', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Enable' }));

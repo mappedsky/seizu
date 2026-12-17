@@ -3292,7 +3292,7 @@ export interface components {
             description: string;
             /**
              * Read Permission
-             * @description The permission search requires to return this dataset's records.
+             * @description The permission that guards this dataset's records inside Seizu.
              */
             read_permission: string;
             /**
@@ -3310,6 +3310,12 @@ export interface components {
              * @description What is deliberately left out.
              */
             never_synced: string[];
+            /**
+             * Purge Pending
+             * @description Disabled, but its nodes are not yet confirmed removed from the graph.
+             * @default false
+             */
+            purge_pending: boolean;
         };
         /**
          * GraphSyncStatus

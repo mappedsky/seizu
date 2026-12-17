@@ -11,10 +11,12 @@ from typing import Any
 
 #: Bump when what this module extracts changes; stored rows from an older
 #: version are rebuilt at startup.
-INDEX_VERSION = "1"
+INDEX_VERSION = "2"
 
 #: Upper bound, in characters, on one indexed piece of text.
 MAX_CHUNK_CHARS = 2000
+#: Upper bound, in characters, on the heading stored with a piece.
+MAX_HEADING_CHARS = 200
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
@@ -105,38 +107,49 @@ def report_chunks(name: str, config: Any, max_chars: int = MAX_CHUNK_CHARS) -> l
 
     Total over any JSON: stored configs were never validated, so a field of the
     wrong type is skipped and the rest is still indexed. It never raises.
+
+    Every piece is bounded, whatever field it came from: text longer than
+    ``max_chars`` is split into several pieces and a heading is cut to
+    ``MAX_HEADING_CHARS``. Indexing shares the report save's transaction, so an
+    unbounded piece could make a valid save fail.
     """
     chunks: list[TextChunk] = []
+
+    def add(kind: str, heading: str | None, text: str) -> None:
+        bounded_heading = heading[:MAX_HEADING_CHARS] if heading else heading
+        for piece in _hard_wrap(text, max_chars):
+            chunks.append(TextChunk(kind, bounded_heading, piece))
+
     if title := _text(name):
-        chunks.append(TextChunk("name", None, title))
+        add("name", None, title)
     if not isinstance(config, dict):
         return chunks
     raw_queries = config.get("queries")
     queries: dict[str, Any] = raw_queries if isinstance(raw_queries, dict) else {}
     for query_name, cypher in queries.items():
         if cypher_text := _text(cypher):
-            chunks.append(TextChunk("cypher", str(query_name), cypher_text))
+            add("cypher", str(query_name), cypher_text)
 
     for item in _dicts(config.get("inputs")):
         cypher_text = _text(item.get("cypher"))
         if cypher_text and cypher_text not in queries:
-            chunks.append(TextChunk("cypher", _text(item.get("label")), cypher_text))
+            add("cypher", _text(item.get("label")), cypher_text)
 
     for row in _dicts(config.get("rows")):
         row_name = _text(row.get("name"))
         if row_name:
-            chunks.append(TextChunk("heading", None, row_name))
+            add("heading", None, row_name)
         for panel in _dicts(row.get("panels")):
             caption = _text(panel.get("caption"))
             heading = caption or row_name
             if caption:
-                chunks.append(TextChunk("caption", row_name, caption))
+                add("caption", row_name, caption)
             if markdown := _text(panel.get("markdown")):
                 for section, piece in chunk_markdown(markdown, max_chars):
-                    chunks.append(TextChunk("markdown", section or heading, piece))
+                    add("markdown", section or heading, piece)
             for key in ("cypher", "details_cypher"):
                 cypher_text = _text(panel.get(key))
                 # A reference to a named query is already indexed under its name.
                 if cypher_text and cypher_text not in queries:
-                    chunks.append(TextChunk("cypher", heading, cypher_text))
+                    add("cypher", heading, cypher_text)
     return chunks

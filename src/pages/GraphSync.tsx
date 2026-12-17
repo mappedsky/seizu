@@ -92,9 +92,23 @@ function DatasetCard({
             </Typography>
             <Chip
               size="small"
-              label={dataset.enabled ? 'Syncing' : 'Off'}
-              color={dataset.enabled ? 'primary' : 'default'}
-              variant={dataset.enabled ? 'filled' : 'outlined'}
+              label={
+                dataset.enabled
+                  ? 'Syncing'
+                  : dataset.purge_pending
+                    ? 'Purge pending'
+                    : 'Off'
+              }
+              color={
+                dataset.enabled
+                  ? 'primary'
+                  : dataset.purge_pending
+                    ? 'warning'
+                    : 'default'
+              }
+              variant={
+                dataset.enabled || dataset.purge_pending ? 'filled' : 'outlined'
+              }
             />
           </Stack>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -229,7 +243,7 @@ export default function GraphSync() {
       setNotice(
         pending.enable
           ? `${pending.dataset.title} will be copied into the graph on the next sync pass.`
-          : `${pending.dataset.title} will be removed from the graph on the next sync pass.`,
+          : `${pending.dataset.title} is queued for removal from the graph. It shows as purge pending until a sync pass confirms the removal.`,
       );
       setPending(null);
       refresh();
@@ -355,8 +369,9 @@ export default function GraphSync() {
             </Stack>
           ) : (
             <Typography>
-              Every node this dataset wrote is removed from the graph on the
-              next sync pass. Search stops returning its records.
+              Every node this dataset wrote is removed from the graph by the
+              next sync pass. Until then the dataset shows as purge pending and
+              its nodes are still readable in the graph.
             </Typography>
           )}
         </DialogContent>

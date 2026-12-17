@@ -264,6 +264,10 @@ GRAPH_SYNC_MAX_ATTEMPTS = int_env("GRAPH_SYNC_MAX_ATTEMPTS", 5)
 GRAPH_SYNC_NEO4J_URI = str_env("GRAPH_SYNC_NEO4J_URI")  # empty: NEO4J_URI
 GRAPH_SYNC_NEO4J_USER = str_env("GRAPH_SYNC_NEO4J_USER")
 GRAPH_SYNC_NEO4J_PASSWORD = str_env("GRAPH_SYNC_NEO4J_PASSWORD")
+# Connect without credentials. Needed to reach a GRAPH_SYNC_NEO4J_URI other
+# than NEO4J_URI without a GRAPH_SYNC_NEO4J_USER: the query credentials are
+# never sent to a different server, and graph sync refuses to run instead.
+GRAPH_SYNC_NEO4J_NO_AUTH = bool_env("GRAPH_SYNC_NEO4J_NO_AUTH", False)
 # Whether graph sync creates its own constraints and indexes. Turn off when
 # GRAPH_SYNC_NEO4J_USER has no schema privilege, and create them with another
 # identity: `python -m reporting.commands.graph_sync_schema` prints them.
