@@ -47,10 +47,13 @@ export function resourceKey(
  * `data` keeps the previously settled value across a key change, so a refresh
  * does not blank the view it is refreshing; `error` is scoped to the current
  * key, so a new request clears the old failure without a second state write.
+ *
+ * `load` receives a signal that aborts when its request is superseded or the
+ * component unmounts; pass it to `fetch` to stop work nobody will read.
  */
 export function useAsyncResource<T>(
   key: string | null,
-  load: (() => Promise<T>) | null,
+  load: ((signal: AbortSignal) => Promise<T>) | null,
   initial: T,
 ): AsyncResource<T> {
   // Frozen on first render: callers pass literals like `[]`, and a fresh
@@ -61,7 +64,8 @@ export function useAsyncResource<T>(
   useEffect(() => {
     if (key === null || load === null) return;
     let cancelled = false;
-    load()
+    const controller = new AbortController();
+    load(controller.signal)
       .then((data) => {
         if (!cancelled) setSettled({ key, data, error: null });
       })
@@ -78,6 +82,7 @@ export function useAsyncResource<T>(
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
     // `load` is deliberately not a dependency: the closure captured here
     // belongs to the render that produced this `key`, which is the one whose

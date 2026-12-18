@@ -205,3 +205,47 @@ async def test_suggest_names_only_what_the_caller_may_read(mocker):
     assert response.json()["suggestions"][0]["name"] == "Exposure"
     suggest.assert_awaited_once_with("exp", "alice", ["report", "space", "subspace"], limit=5)
     assert too_long.status_code == 422
+
+
+async def test_a_parent_name_needs_the_parent_permission(mocker):
+    """A tool's toolset is named only to a caller who may read toolsets; its id still links (STO-020)."""
+    from reporting.schema.search import ResourceSearchResult, SearchSuggestion
+
+    tool = ResourceSearchResult(
+        kind="tool",
+        section="toolsets",
+        id="t1",
+        name="get_cve",
+        parent_id="ts1",
+        parent_name="Secret toolset",
+        updated_at=_NOW,
+        score=1.0,
+    )
+    mocker.patch("reporting.services.report_store.search_resources", AsyncMock(return_value=[tool]))
+    suggestion = SearchSuggestion(kind="tool", id="t1", name="get_cve", parent_id="ts1", parent_name="Secret toolset")
+    mocker.patch("reporting.services.report_store.suggest", AsyncMock(return_value=[suggestion]))
+
+    async with _client(frozenset({Permission.TOOLS_READ.value})) as client:
+        found = (await client.post("/api/v1/search", json={"query": "cve"})).json()["resources"]
+        suggested = (await client.post("/api/v1/search/suggest", json={"query": "cve"})).json()["suggestions"]
+    assert (found[0]["parent_id"], found[0]["parent_name"]) == ("ts1", None)
+    assert (suggested[0]["parent_id"], suggested[0]["parent_name"]) == ("ts1", None)
+
+    for item in (tool, suggestion):
+        item.parent_name = "Secret toolset"
+    readable = frozenset({Permission.TOOLS_READ.value, Permission.TOOLSETS_READ.value})
+    async with _client(readable) as client:
+        found = (await client.post("/api/v1/search", json={"query": "cve"})).json()["resources"]
+    assert found[0]["parent_name"] == "Secret toolset"
+
+
+async def test_a_failed_suggestion_is_a_503_without_the_terms(mocker):
+    from reporting.schema.search import SearchUnavailableError
+
+    mocker.patch(
+        "reporting.services.report_store.suggest", AsyncMock(side_effect=SearchUnavailableError("unavailable"))
+    )
+    async with _client(frozenset({Permission.REPORTS_READ.value})) as client:
+        response = await client.post("/api/v1/search/suggest", json={"query": "private words"})
+    assert response.status_code == 503
+    assert "private" not in response.text

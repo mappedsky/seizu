@@ -168,8 +168,8 @@ the permission its own page needs (`reports:read`, `spaces:read`, `workflows:rea
 `toolsets:read` and `tools:read`, `plugins:read`, `chat:schedule`), so search never shows a name you
 could not open.
 
-While you type, the box suggests records whose names contain every word typed so far; choose one to
-go straight to it. Press Enter to open the **Search** page (`/app/search`), which has a tab for each
+Once you have typed a word of three or more letters or digits, the box suggests records whose names
+contain every word typed so far; choose one to go straight to it. Press Enter to open the **Search** page (`/app/search`), which has a tab for each
 section with its number of matches. The **All** tab shows the best few of each section, and a
 report's result shows where in the report it matched. The page keeps what you searched for out of
 its address, so a search cannot be bookmarked or shared as a link; Back and Forward still return to
@@ -178,9 +178,13 @@ earlier searches.
 `POST /api/v1/search` with `{"query": "<words>", "limit": 25}` searches every section you may read and
 returns up to `limit` results in each, naming the sections searched and those with more matches.
 Records other than reports are matched on their names and descriptions (a scheduled chat's prompt),
-never on the Cypher, instructions or scripts they run. `POST /api/v1/search/suggest` with
-`{"query": "<text>"}` returns the names the box suggests. Suggestions are fastest with PostgreSQL's
-`pg_trgm` extension; see [PostgreSQL configuration](backend.md#postgresql-configuration).
+never on the Cypher, instructions or scripts they run; only the first 1,000 characters of a name and
+20,000 of a description are searched. A tool's toolset is named only to users with `toolsets:read`.
+`POST /api/v1/search/suggest` with `{"query": "<text>"}` returns the names the box suggests, and
+nothing for text without three letters or digits in a row. A suggestion request that runs longer than
+`SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1) is stopped with a 503, as is a search that fails in the
+database. Suggestions are fastest with PostgreSQL's `pg_trgm` extension; see
+[PostgreSQL configuration](backend.md#postgresql-configuration).
 
 #### Searching reports
 

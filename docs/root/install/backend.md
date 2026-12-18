@@ -87,13 +87,21 @@ Report and dashboard configurations are stored in PostgreSQL. Use ``seizu seed``
 * ``SQL_DATABASE_USER``: optional username overlaid on ``SQL_DATABASE_URL``; default: ``""``
 * ``SQL_DATABASE_PASSWORD``: optional password overlaid on ``SQL_DATABASE_URL``; default: ``""``. Store this value in a secret manager independently of the non-secret URL.
 
-Seizu creates and upgrades its own tables at startup. Search autocomplete is
-faster on large deployments with the ``pg_trgm`` extension, which ships with
-PostgreSQL. Seizu installs it at startup when its database user may (the
-database owner, or any user with ``CREATE`` on the database, on PostgreSQL 13
-or later). When it can't, autocomplete still works by scanning names, and the
-log says so at startup. To add it later, run this in Seizu's database and
-restart Seizu, which then creates the indexes:
+Seizu creates and upgrades its own tables at startup. Search indexes are
+built after startup, in the background, with ``CREATE INDEX CONCURRENTLY``,
+which blocks no reads or writes, so an upgrade needs no maintenance window for
+them. One web worker does the work while the others serve; until it finishes,
+searches scan instead, and records saved before the upgrade are not found by
+search until their search text has been filled in, which takes seconds for
+thousands of records. A step that fails, or waits over 30 seconds on a lock,
+is logged and retried every ten minutes until it succeeds.
+
+Search autocomplete is faster on large deployments with the ``pg_trgm``
+extension, which ships with PostgreSQL. Seizu installs it at startup when its
+database user may (the database owner, or any user with ``CREATE`` on the
+database, on PostgreSQL 13 or later). When it can't, autocomplete still works by
+scanning names, and the log says so at startup. To add it later, run this in
+Seizu's database and restart Seizu, which then creates the indexes:
 
 ```sql
 CREATE EXTENSION pg_trgm;

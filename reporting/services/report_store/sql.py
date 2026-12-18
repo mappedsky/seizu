@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import re
@@ -31,8 +32,10 @@ from sqlalchemy import (
 )
 from sqlalchemy import select as sa_select
 from sqlalchemy.dialects.postgresql import TSQUERY
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlmodel import Field, SQLModel, col, select
 from uuid_utils import uuid7
 
@@ -95,9 +98,11 @@ from reporting.schema.search import (
     ReportSearchResult,
     ResourceKind,
     ResourceSearchResult,
+    SearchError,
     SearchSegment,
     SearchSuggestion,
     SearchTimeoutError,
+    SearchUnavailableError,
     SuggestionKind,
 )
 from reporting.schema.space_config import (
@@ -1051,11 +1056,25 @@ def _marked_snippet(config: ColumnElement[Any], value: Any, tsquery: ColumnEleme
     )
 
 
-def _search_timed_out(exc: DBAPIError) -> bool:
-    return getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED
-
-
 _SEARCH_TIMEOUT_MESSAGE = "The search took too long and was stopped; try more specific words or a phrase."
+_SEARCH_UNAVAILABLE_MESSAGE = "Search is unavailable right now; try again shortly."
+
+
+def _search_failure(exc: DBAPIError) -> SearchError:
+    """The error to raise for a database failure of a search, logged without its text.
+
+    A database error can quote what it was given, which here is the search
+    terms. Callers raise the result outside their ``except`` block, so it
+    chains nothing either (STO-019).
+    """
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate == _QUERY_CANCELED:
+        return SearchTimeoutError(_SEARCH_TIMEOUT_MESSAGE)
+    logger.error(
+        "search failed in the database",
+        extra={"sqlstate": sqlstate, "error_class": type(exc.orig or exc).__name__},
+    )
+    return SearchUnavailableError(_SEARCH_UNAVAILABLE_MESSAGE)
 
 
 async def _search_report_chunks_postgres(
@@ -1067,6 +1086,16 @@ async def _search_report_chunks_postgres(
     their best chunk, keep the top ``limit`` reports and their best
     ``matches_per_report`` chunks, then build snippets for those rows only.
     """
+    try:
+        return await _search_report_chunks_in(session, query, user_id, limit, matches_per_report)
+    except DBAPIError as exc:
+        failure = _search_failure(exc)
+    raise failure
+
+
+async def _search_report_chunks_in(
+    session: AsyncSession, query: str, user_id: str | None, limit: int, matches_per_report: int
+) -> list[_SearchHit]:
     config = _search_config()
     tsquery = _prefix_tsquery(config, query)
     if not await _start_search(session, tsquery):
@@ -1112,23 +1141,18 @@ async def _search_report_chunks_postgres(
         .where(positioned.c.position <= limit)
         .order_by(positioned.c.position, positioned.c.rn)
     )
-    try:
-        ranked = (await session.execute(ranked_stmt)).all()
-        if not ranked:
-            return []
-        # A second statement by primary key: joined into the first, the planner
-        # cannot know only ``limit * matches_per_report`` rows survive and scans.
-        snippets_stmt = sa_select(
-            col(chunk.id),
-            col(chunk.kind),
-            col(chunk.heading),
-            _marked_snippet(config, col(chunk.text), tsquery),
-        ).where(col(chunk.id).in_([row[0] for row in ranked]))
-        snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
-    except DBAPIError as exc:
-        if _search_timed_out(exc):
-            raise SearchTimeoutError(_SEARCH_TIMEOUT_MESSAGE) from exc
-        raise
+    ranked = (await session.execute(ranked_stmt)).all()
+    if not ranked:
+        return []
+    # A second statement by primary key: joined into the first, the planner
+    # cannot know only ``limit * matches_per_report`` rows survive and scans.
+    snippets_stmt = sa_select(
+        col(chunk.id),
+        col(chunk.kind),
+        col(chunk.heading),
+        _marked_snippet(config, col(chunk.text), tsquery),
+    ).where(col(chunk.id).in_([row[0] for row in ranked]))
+    snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
     return [
         (report_id, float(score), *snippets[chunk_id]) for chunk_id, report_id, score in ranked if chunk_id in snippets
     ]
@@ -1499,22 +1523,32 @@ def _chat_session_from_sql_record(record: "ChatSessionRecord") -> ChatSessionIte
     )
 
 
+def _database_url() -> URL:
+    if not settings.SQL_DATABASE_URL.strip():
+        raise ValueError("SQL_DATABASE_URL is required and must be a PostgreSQL URL")
+    url = build_database_url(
+        settings.SQL_DATABASE_URL,
+        user=settings.SQL_DATABASE_USER,
+        password=settings.SQL_DATABASE_PASSWORD,
+    )
+    if url.get_backend_name() != "postgresql":
+        raise ValueError("SQL_DATABASE_URL must be a PostgreSQL URL")
+    return url.set(drivername="postgresql+asyncpg")
+
+
 def _get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
-        if not settings.SQL_DATABASE_URL.strip():
-            raise ValueError("SQL_DATABASE_URL is required and must be a PostgreSQL URL")
-        url = build_database_url(
-            settings.SQL_DATABASE_URL,
-            user=settings.SQL_DATABASE_USER,
-            password=settings.SQL_DATABASE_PASSWORD,
-        )
-        if url.get_backend_name() != "postgresql":
-            raise ValueError("SQL_DATABASE_URL must be a PostgreSQL URL")
-        url = url.set(drivername="postgresql+asyncpg")
         connect_args = {"command_timeout": settings.SQL_STATEMENT_TIMEOUT}
-        _engine = create_async_engine(url, connect_args=connect_args)
+        # Errors never quote bound values, which include search terms and
+        # secrets (STO-019).
+        _engine = create_async_engine(_database_url(), connect_args=connect_args, hide_parameters=True)
     return _engine
+
+
+def _maintenance_engine() -> AsyncEngine:
+    """An engine of its own for long maintenance: no command timeout, no pooled connections."""
+    return create_async_engine(_database_url(), poolclass=NullPool, hide_parameters=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2064,6 +2098,24 @@ class SQLModelReportStore(ReportStore):
         await self._migrate_legacy_skillsets()
         await self._reindex_report_search()
         logger.info("SQL report store tables initialised")
+
+    async def maintain_search_indexes(self) -> None:
+        from reporting.services.report_store.search_indexes import maintain_search_indexes
+
+        if _get_engine().dialect.name != "postgresql":
+            return
+        # Its own engine: a concurrent index build can outlast the store's
+        # command timeout, which would abandon it.
+        engine = _maintenance_engine()
+        try:
+            await maintain_search_indexes(engine)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A background task: nothing awaits it to see this.
+            logger.exception("Search index maintenance stopped; it resumes at the next start")
+        finally:
+            await engine.dispose()
 
     async def _reindex_report_search(self) -> None:
         """Index every report whose search rows are missing or from an older extractor.

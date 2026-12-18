@@ -56,27 +56,35 @@ export function searchSectionFromState(state: unknown): SearchSection | null {
   return null;
 }
 
+/**
+ * The server's own message for a failed search, which says whether it timed
+ * out or the database failed and quotes no search terms; a generic one when
+ * there is none.
+ */
 async function searchError(response: Response): Promise<Error> {
-  if (response.status === 503) {
-    return new Error(
-      'The search took too long. Try more specific or fewer common terms.',
-    );
-  }
   const data = (await response.json().catch(() => null)) as {
     error?: unknown;
     detail?: unknown;
   } | null;
   const message = data?.error ?? data?.detail;
-  if (typeof message === 'string') return new Error(message);
+  if (typeof message === 'string' && message) return new Error(message);
+  if (response.status === 503) {
+    return new Error('Search is unavailable right now. Try again shortly.');
+  }
   return new Error(`Search failed (${response.status})`);
 }
 
 function usePostJson() {
   const { authReady, authHeaders } = useAuthHeaders();
   // POST keeps the terms out of every URL, and so out of access logs.
-  const post = async <T>(path: string, body: object): Promise<T> => {
+  const post = async <T>(
+    path: string,
+    body: object,
+    signal?: AbortSignal,
+  ): Promise<T> => {
     const response = await fetch(path, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         'X-Seizu-Csrf': '1',
@@ -98,11 +106,12 @@ export function useSearch(query: string) {
   const { data, loading, error } = useAsyncResource<SearchResponse | null>(
     active ? resourceKey(authReady, trimmed) : null,
     authReady && active
-      ? () =>
-          post<SearchResponse>('/api/v1/search', {
-            query: trimmed,
-            limit: SEARCH_LIMIT,
-          })
+      ? (signal) =>
+          post<SearchResponse>(
+            '/api/v1/search',
+            { query: trimmed, limit: SEARCH_LIMIT },
+            signal,
+          )
       : null,
     null,
   );
@@ -121,28 +130,43 @@ export function useDebouncedValue<T>(value: T, delayMs: number): T {
   return settled;
 }
 
-/** Records whose names contain what has been typed, for autocomplete. */
+/**
+ * Whether `text` has a word with three letters or digits in a row, the least
+ * the server suggests for (`resource_search.suggestible`).
+ */
+export function suggestible(text: string): boolean {
+  return /[\p{L}\p{N}]{3}/u.test(text);
+}
+
+/**
+ * Records whose names contain what has been typed, for autocomplete.
+ *
+ * Only while the text has settled: a keystroke clears the suggestions and
+ * aborts their request at once, so nothing offered is for older text, and the
+ * next request waits for typing to pause.
+ */
 export function useSearchSuggestions(text: string) {
   const { authReady, post } = usePostJson();
   const typed = text.trim().slice(0, SUGGEST_QUERY_MAX_CHARS);
   const settled = useDebouncedValue(typed, SUGGEST_DELAY_MS);
-  const active = settled.length > 0;
+  const active = settled === typed && suggestible(settled);
   const { data, loading } = useAsyncResource<
     components['schemas']['SuggestResponse'] | null
   >(
     active ? resourceKey(authReady, settled) : null,
     authReady && active
-      ? () =>
+      ? (signal) =>
           post<components['schemas']['SuggestResponse']>(
             '/api/v1/search/suggest',
             { query: settled, limit: SUGGEST_LIMIT },
+            signal,
           )
       : null,
     null,
   );
   const current = data && data.query === settled ? data.suggestions : [];
   return {
-    suggestions: typed && active ? current : [],
-    loading: typed.length > 0 && (loading || settled !== typed),
+    suggestions: active ? current : [],
+    loading: suggestible(typed) && (loading || settled !== typed),
   };
 }

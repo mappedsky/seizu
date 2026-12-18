@@ -13,9 +13,9 @@ from reporting.authnz.permissions import Permission
 from reporting.schema.search import (
     ReportSearchRequest,
     ReportSearchResponse,
+    SearchError,
     SearchRequest,
     SearchResponse,
-    SearchTimeoutError,
     SuggestRequest,
     SuggestResponse,
 )
@@ -55,8 +55,8 @@ async def search_reports_post(
 async def _search(request: ReportSearchRequest, current: CurrentUser) -> ReportSearchResponse:
     try:
         results = await report_store.search_reports(request.query, current.user.user_id, limit=request.limit)
-    except SearchTimeoutError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SearchError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     return ReportSearchResponse(query=request.query, results=results)
 
 
@@ -74,8 +74,8 @@ async def search_all(
     """
     try:
         return await search_service.search(request.query, current, request.limit)
-    except SearchTimeoutError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SearchError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 @router.post("/api/v1/search/suggest", response_model=SuggestResponse)
@@ -86,6 +86,10 @@ async def suggest(
     """Records the caller can read whose names contain every word typed so far, for autocomplete.
 
     A name starting with the text comes first, then one with a word starting
-    with it, then any other.
+    with it, then any other. Text with no run of three letters or digits
+    suggests nothing: it would match too much to be worth the query.
     """
-    return await search_service.suggest(request.query, current, request.limit)
+    try:
+        return await search_service.suggest(request.query, current, request.limit)
+    except SearchError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None

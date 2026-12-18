@@ -398,12 +398,32 @@ describe('Search', () => {
     ).toBeInTheDocument();
   });
 
-  it('explains a search that timed out', async () => {
+  it("shows the server's reason a search failed", async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve({
+        ok: false,
+        status: 503,
+        json: async () => ({
+          error: 'The search took too long and was stopped.',
+        }),
+      }),
+    );
+    renderAt('the');
+    expect(
+      await screen.findByText('The search took too long and was stopped.'),
+    ).toBeInTheDocument();
+  });
+
+  it('says search is unavailable when the server gives no reason', async () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve({ ok: false, status: 503, json: async () => ({}) }),
     );
     renderAt('the');
-    expect(await screen.findByText(/took too long/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'Search is unavailable right now. Try again shortly.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('fetches nothing for a user with nothing to search', () => {

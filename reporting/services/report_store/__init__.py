@@ -87,6 +87,10 @@ async def initialize() -> None:
     _initialized = True
 
 
+async def maintain_search_indexes() -> None:
+    await get_store().maintain_search_indexes()
+
+
 async def list_external_mcp_connections(user_id: str) -> list[dict[str, Any]]:
     return await get_store().list_external_mcp_connections(user_id)
 

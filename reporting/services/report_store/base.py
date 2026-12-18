@@ -393,6 +393,10 @@ class ReportStore(ABC):
         """Upgrade the PostgreSQL application schema."""
 
     @abstractmethod
+    async def maintain_search_indexes(self) -> None:
+        """Fill search vectors and build search indexes until done; for a background task (STO-021)."""
+
+    @abstractmethod
     async def list_reports(self, user_id: str | None = None) -> list[ReportListItem]:
         """Return lightweight metadata for reports visible to the user."""
 

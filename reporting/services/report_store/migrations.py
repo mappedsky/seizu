@@ -8,8 +8,6 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from reporting.services.report_store.search_indexes import ensure_name_trigram_indexes
-
 
 def _upgrade(connection: Connection, config: Config) -> None:
     config.attributes["connection"] = connection
@@ -34,5 +32,3 @@ async def run_schema_migrations(engine: AsyncEngine) -> None:
                 text("SELECT pg_advisory_xact_lock(hashtext('seizu-report-store-schema-migrations'))")
             )
         await connection.run_sync(_upgrade, config)
-        # Optional and retried every startup, so not a revision (STO-021).
-        await connection.run_sync(ensure_name_trigram_indexes)

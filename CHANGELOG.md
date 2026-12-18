@@ -32,8 +32,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   search results now carry `segments` marking the matched words. The UI keeps
   search terms out of URLs, posting them in request bodies, and Seizu's access
   log and traces redact the terms of a `GET /api/v1/search/reports`. Search is
-  indexed, and autocomplete uses the `pg_trgm` extension when Seizu's database
-  user can install it, scanning names otherwise. See
+  indexed: migration `0022` adds a stored search vector per table, kept by a
+  trigger, and after startup a background task fills it for existing records
+  and builds the indexes concurrently, without blocking writes. Autocomplete
+  uses the `pg_trgm` extension when Seizu's database user can install it,
+  scanning names otherwise. Suggestions start at three letters or
+  digits and stop after `SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1). The store
+  no longer quotes bound values in database errors. See
   [STO-019](docs/root/dev/decisions/sto/sto-019.md),
   [STO-020](docs/root/dev/decisions/sto/sto-020.md) and
   [STO-021](docs/root/dev/decisions/sto/sto-021.md).

@@ -10,8 +10,16 @@ SEARCH_QUERY_MAX_CHARS = 500
 SEARCH_LIMIT_MAX = 50
 
 
-class SearchTimeoutError(Exception):
-    """The search did not finish within ``REPORT_SEARCH_TIMEOUT_SECONDS``."""
+class SearchError(Exception):
+    """A search could not be answered. Carries no search terms and chains no database error (STO-019)."""
+
+
+class SearchTimeoutError(SearchError):
+    """The search did not finish within its timeout."""
+
+
+class SearchUnavailableError(SearchError):
+    """The database failed the search for another reason."""
 
 
 class ReportSearchRequest(BaseModel):

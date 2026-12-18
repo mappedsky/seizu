@@ -3,7 +3,7 @@ import base64
 import os
 import secrets
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
@@ -309,6 +309,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Before a request needs it: the first turn a worker served paid
         # seconds for this, and that is somebody's new conversation waiting.
         await chat_turns.warm_chat_dispatch()
+    # After startup, not in it: building can take long, and a worker that has
+    # not finished starting is restarted by gunicorn (STO-021).
+    search_indexes = asyncio.create_task(report_store.maintain_search_indexes(), name="search-indexes")
     try:
         mcp_session_manager = getattr(app.state, "mcp_session_manager", None)
         if mcp_session_manager is not None:
@@ -317,6 +320,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             yield
     finally:
+        search_indexes.cancel()
+        with suppress(asyncio.CancelledError):
+            await search_indexes
         if settings.CHAT_ENABLED:
             await close_chat_checkpoints()
 

@@ -12,7 +12,7 @@ from reporting.schema.report_config import (
     PinReportRequest,
     UpdateReportVisibilityRequest,
 )
-from reporting.schema.search import ReportSearchRequest, SearchTimeoutError
+from reporting.schema.search import ReportSearchRequest, SearchError
 from reporting.services import report_store
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool, model_input_schema
 from reporting.services.spaces import (
@@ -56,7 +56,7 @@ async def _search(args: dict[str, Any], current_user: CurrentUser | None) -> dic
     request = ReportSearchRequest.model_validate(args)
     try:
         results = await report_store.search_reports(request.query, user.user.user_id, limit=request.limit)
-    except SearchTimeoutError as exc:
+    except SearchError as exc:
         return {"error": str(exc)}
     # Segments repeat the snippet's text to mark matches for display; an agent
     # reads the snippet.

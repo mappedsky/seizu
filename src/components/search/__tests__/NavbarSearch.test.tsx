@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
@@ -120,6 +126,42 @@ describe('NavbarSearch', () => {
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(screen.getByTestId('location')).toHaveTextContent(
       '/app/search{"query":"cve"}',
+    );
+  });
+
+  it('fetches nothing until a word has three letters or digits', async () => {
+    renderSearch();
+    type('cv');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('aborts a request that later typing supersedes', async () => {
+    const signals: AbortSignal[] = [];
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      signals.push(init?.signal as AbortSignal);
+      // Never answers, as a slow server would not before the next keystroke.
+      return new Promise(() => {});
+    });
+    renderSearch();
+    type('cve');
+    await waitFor(() => expect(signals).toHaveLength(1));
+    type('cves');
+    // At the keystroke, before the next request's pause.
+    expect(signals[0].aborted).toBe(true);
+    expect(signals).toHaveLength(1);
+    await waitFor(() => expect(signals).toHaveLength(2));
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  it('offers nothing for older text while typing continues', async () => {
+    renderSearch();
+    type('cve');
+    await findOption('get_cve');
+    type('cvex');
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
+    expect(document.querySelector('[role="option"]')).toHaveTextContent(
+      'Search for “cvex”',
     );
   });
 

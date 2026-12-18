@@ -7,10 +7,14 @@ rules (owners, report visibility) are the same SQL on PostgreSQL.
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel
 
+from reporting import settings
+from reporting.schema.search import SearchTimeoutError, SearchUnavailableError
+from reporting.services.report_store import resource_search
 from reporting.services.report_store import sql as sql_module
 from reporting.services.report_store.resource_search import SOURCES, mark_terms
 from reporting.services.report_store.sql import (
@@ -52,6 +56,9 @@ async def engine(tmp_path):
                 ScheduledQueryRecord(
                     scheduled_query_id="w1", name="Bucket exposure alert", cypher="RETURN 1", **_STAMP
                 ),
+                # Shorter, but "sec" starts the other's name: it must not crowd it out.
+                ScheduledQueryRecord(scheduled_query_id="w2", name="x sec", cypher="RETURN 1", **_STAMP),
+                ScheduledQueryRecord(scheduled_query_id="w3", name="Security inventory", cypher="RETURN 1", **_STAMP),
                 ToolsetRecord(toolset_id="t1", name="CVE Analysis", description="Vulnerability tools", **_STAMP),
                 ToolRecord(
                     tool_id="tool1",
@@ -171,10 +178,72 @@ async def test_suggestions_apply_the_same_access_as_search(store):
 async def test_suggestions_need_every_word_and_take_wildcards_literally(store):
     assert [s.id for s in await store.suggest("cve tri", "u1", ALL_KINDS)] == ["k1"]
     assert [s.id for s in await store.suggest("100%", "u1", ["report"])] == ["r3"]
-    # As LIKE wildcards these would match other names; as text they match one or none.
-    assert [s.id for s in await store.suggest("_", "u1", ["report"])] == ["r3"]
-    assert await store.suggest("1%c", "u1", ["report"]) == []
+    assert [s.id for s in await store.suggest("coverage_r", "u1", ["report"])] == ["r3"]
+    # As LIKE wildcards these would match "Bucket inventory" and "100% coverage".
+    assert await store.suggest("bucket_inv", "u1", ["report"]) == []
+    assert await store.suggest("100%c", "u1", ["report"]) == []
     assert await store.suggest("   ", "u1", ["report"]) == []
+
+
+@pytest.mark.parametrize("query", ["b", "bu", "c v e", "a-b", "__"])
+async def test_text_without_three_letters_in_a_row_suggests_nothing(store, query):
+    """It would match most names, and no trigram index can look it up (STO-021)."""
+    assert await store.suggest(query, "u1", ["report", *ALL_KINDS]) == []
+
+
+async def test_suggestions_are_ranked_before_any_limit(store):
+    """The best match of a kind is not dropped for a shorter, weaker one."""
+    assert [s.name for s in await store.suggest("sec", "u1", ["workflow"], limit=1)] == ["Security inventory"]
+    assert [s.name for s in await store.suggest("sec", "u1", ALL_KINDS, limit=2)] == ["Security inventory", "x sec"]
+
+
+async def test_a_tool_of_a_disabled_toolset_is_shown_disabled(engine, store):
+    async with AsyncSession(engine) as session:
+        tool = await session.get(ToolRecord, "tool1")
+        toolset = await session.get(ToolsetRecord, "t1")
+        assert tool is not None and toolset is not None
+        tool.enabled, toolset.enabled = True, True
+        await session.commit()
+    assert {r.id: r.enabled for r in await store.search_resources("cve", "u1", ["tool"])} == {"tool1": True}
+    async with AsyncSession(engine) as session:
+        toolset = await session.get(ToolsetRecord, "t1")
+        assert toolset is not None
+        toolset.enabled = False
+        await session.commit()
+    assert {r.id: r.enabled for r in await store.search_resources("cve", "u1", ["tool"])} == {"tool1": False}
+
+
+def _database_error(sqlstate: str | None = None) -> DBAPIError:
+    """An error that quotes the search terms, as PostgreSQL's can."""
+    orig = Exception('invalid input: "private words"')
+    if sqlstate:
+        orig.sqlstate = sqlstate  # type: ignore[attr-defined]
+    return DBAPIError("SELECT 1", {"term": "private words"}, orig)
+
+
+@pytest.mark.parametrize(("sqlstate", "expected"), [(None, SearchUnavailableError), ("57014", SearchTimeoutError)])
+@pytest.mark.parametrize("search", ["resources", "suggest", "reports"])
+async def test_a_database_failure_becomes_an_error_without_the_terms(engine, store, search, sqlstate, expected, caplog):
+    """Nothing the database said, and no bound value, reaches the error, its chain or the log (STO-019)."""
+    with patch.object(AsyncSession, "execute", side_effect=_database_error(sqlstate)):
+        with pytest.raises(expected) as raised:
+            if search == "resources":
+                await resource_search.search_resources(
+                    AsyncSession(engine), "private words", "u1", ["space"], 5, postgres=True
+                )
+            elif search == "suggest":
+                await store.suggest("private words", "u1", ["report"])
+            else:
+                await sql_module._search_report_chunks_postgres(AsyncSession(engine), "private words", "u1", 5, 3)
+    error = raised.value
+    assert "private" not in str(error)
+    assert error.__cause__ is None and error.__context__ is None
+    assert "private" not in caplog.text
+
+
+def test_the_engine_never_quotes_bound_values_in_errors(monkeypatch):
+    monkeypatch.setattr(settings, "SQL_DATABASE_URL", "postgresql://db.invalid/seizu")
+    assert sql_module._get_engine().sync_engine.hide_parameters is True
 
 
 @pytest.mark.parametrize(
@@ -185,6 +254,8 @@ async def test_suggestions_need_every_word_and_take_wildcards_literally(store):
         ("cloud", ["clo", "loud"], "[cloud]"),
         ("nothing", ["x"], "nothing"),
         ("", ["x"], ""),
+        # Lowercasing "İ" adds a character; spans must still fall on the original.
+        ("İstanbul Review", ["review"], "İstanbul [Review]"),
     ],
 )
 def test_mark_terms(value, terms, marked):

@@ -1106,7 +1106,8 @@ export interface paths {
          * @description Records the caller can read whose names contain every word typed so far, for autocomplete.
          *
          *     A name starting with the text comes first, then one with a word starting
-         *     with it, then any other.
+         *     with it, then any other. Text with no run of three letters or digits
+         *     suggests nothing: it would match too much to be worth the query.
          */
         post: operations["suggest_api_v1_search_suggest_post"];
         delete?: never;
