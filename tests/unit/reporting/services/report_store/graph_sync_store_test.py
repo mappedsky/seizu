@@ -177,3 +177,149 @@ async def test_dataset_switches_are_taken_before_a_backlog_of_edits(store):
     batch = await store.list_graph_sync_events(2)
     assert batch[0].entity_type == "dataset"
     assert batch[1].entity_type == "report"
+
+
+async def _workflow(store):
+    return await store.create_scheduled_query(
+        name="W",
+        cypher="RETURN 1",
+        params=[],
+        frequency=None,
+        schedule=None,
+        watch_scans=[],
+        enabled=True,
+        actions=[],
+        created_by="u",
+    )
+
+
+async def test_every_workflow_write_queues_the_workflow(store):
+    workflow = await _workflow(store)
+    wid = workflow.scheduled_query_id
+    await store.update_scheduled_query(
+        wid,
+        name="W2",
+        cypher="RETURN 2",
+        params=[],
+        frequency=None,
+        schedule=None,
+        watch_scans=[],
+        enabled=False,
+        actions=[],
+        updated_by="u",
+    )
+    await store.delete_scheduled_query(wid)
+    assert await _outbox(store) == [("workflow", wid)] * 3
+
+
+async def test_a_workflow_run_queues_nothing(store):
+    """Run state is never synced, so recording a run must not churn the outbox."""
+    workflow = await _workflow(store)
+    before = await _outbox(store)
+    await store.request_scheduled_query_run(workflow.scheduled_query_id)
+    assert await _outbox(store) == before
+
+
+async def test_every_toolset_and_tool_write_queues_what_it_changed(store):
+    await store.create_toolset("ts1", name="TS", description="", enabled=True, created_by="u")
+    await store.update_toolset("ts1", name="TS2", description="d", enabled=True, updated_by="u")
+    await store.create_tool(
+        "ts1", "t1", name="a", description="", cypher="RETURN 1", parameters=[], enabled=True, created_by="u"
+    )
+    await store.create_tool(
+        "ts1", "t2", name="b", description="", cypher="RETURN 1", parameters=[], enabled=True, created_by="u"
+    )
+    await store.update_tool(
+        "t1", name="a2", description="", cypher="RETURN 2", parameters=[], enabled=False, updated_by="u"
+    )
+    await store.delete_tool("t1")
+    await store.delete_toolset("ts1")
+
+    assert await _outbox(store) == [
+        ("toolset", "ts1"),
+        ("toolset", "ts1"),
+        ("tool", "t1"),
+        ("tool", "t2"),
+        ("tool", "t1"),
+        ("tool", "t1"),
+        # Deleting a toolset takes its tools with it.
+        ("tool", "t2"),
+        ("toolset", "ts1"),
+    ]
+
+
+async def test_every_plugin_write_queues_the_plugin(store):
+    from reporting.schema.mcp_config import SkillItem, SkillsetListItem
+    from reporting.services.plugin_packages import legacy_skillset_package
+
+    skillset = SkillsetListItem(
+        skillset_id="ir", name="IR", current_version=1, created_at="t", updated_at="t", created_by="u"
+    )
+    skill = SkillItem(
+        skill_id="review",
+        skillset_id="ir",
+        name="Review",
+        description="",
+        template="Review it.",
+        current_version=1,
+        created_at="t",
+        updated_at="t",
+        created_by="u",
+    )
+    parsed = legacy_skillset_package(skillset, [skill])
+    await store.publish_plugin(
+        parsed.plugin_id, parsed.manifest, parsed.files, list(parsed.skills), [], parsed.package_digest, "u"
+    )
+    await store.set_plugin_enabled(parsed.plugin_id, False, "u")
+    await store.set_plugin_skill_enabled(parsed.plugin_id, parsed.skills[0].skill_id, False)
+    await store.delete_plugin(parsed.plugin_id)
+    assert await _outbox(store) == [("plugin", parsed.plugin_id)] * 4
+
+
+async def test_a_remediation_update_queues_only_when_a_synced_field_changes(store):
+    from reporting.schema.remediation import RemediationPullRequest
+
+    recorded = await store.record_remediation_pull_request(
+        RemediationPullRequest(
+            remediation_id="m1",
+            github_host="github.com",
+            repo="acme/api",
+            pr_number=1,
+            pr_url="https://github.com/acme/api/pull/1",
+            package="werkzeug",
+            cve_ids=["CVE-2024-1"],
+            created_at="t",
+            updated_at="t",
+        )
+    )
+    queued = [("remediation", recorded.remediation_id)]
+    # CI polling and run bookkeeping change nothing the graph shows.
+    await store.update_remediation_pull_request(recorded.remediation_id, {"reconciled_at": "2026-01-01"})
+    await store.update_remediation_pull_request(
+        recorded.remediation_id, {"ci_state": "failing", "base_sha_seen": "abc"}
+    )
+    # Writing a synced field's current value back is no change either.
+    await store.update_remediation_pull_request(recorded.remediation_id, {"state": "open", "reconciled_at": "x"})
+    assert await _outbox(store) == queued
+    await store.update_remediation_pull_request(recorded.remediation_id, {"superseded_by": "m2", "reconciled_at": "y"})
+    assert await _outbox(store) == queued * 2
+
+
+async def test_every_remediation_write_queues_the_remediation(store):
+    from reporting.schema.remediation import RemediationPullRequest
+
+    recorded = await store.record_remediation_pull_request(
+        RemediationPullRequest(
+            remediation_id="m1",
+            github_host="github.com",
+            repo="acme/api",
+            pr_number=1,
+            pr_url="https://github.com/acme/api/pull/1",
+            package="werkzeug",
+            cve_ids=["CVE-2024-1"],
+            created_at="t",
+            updated_at="t",
+        )
+    )
+    await store.update_remediation_pull_request(recorded.remediation_id, {"state": "merged"})
+    assert await _outbox(store) == [("remediation", recorded.remediation_id)] * 2

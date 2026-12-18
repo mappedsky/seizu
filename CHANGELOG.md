@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Graph sync of workflows, toolsets, skills and remediations.** Four more
+  datasets: workflow definitions (never their queries or settings), toolsets
+  and tools (never their Cypher), agent plugins and skills (never their
+  instructions or scripts), and CVE remediation pull requests. A remediation
+  links through cartography's ontology to the `CodeRepository` it changes and
+  the `CVE` findings it addresses in that repository, from any source, and to
+  the workflow that opened it. See [WF-021](docs/root/dev/decisions/wf/wf-021.md).
+  The install guide now gives graph sync's Neo4j role as `GRANT` statements,
+  verified on Neo4j Enterprise; it adds `NAME MANAGEMENT` and traversal of
+  every relationship type, which the Remediations dataset needs, and the schema
+  step now creates graph sync's relationship types
+  ([WF-022](docs/root/dev/decisions/wf/wf-022.md)).
 - **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
   MCP tool search the current version of every report the caller can see:
   names, row headings, captions, markdown and Cypher. Drafts are found only by
@@ -23,7 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`GRAPH_SYNC_NEO4J_USER`, worker only) so the query user can stay read-only,
   and can leave schema creation to an administrator
   (`GRAPH_SYNC_MANAGE_SCHEMA=false`). Available with `GRAPH_SYNC_ENABLED=true` on the web service and the
-  Temporal worker. Each dataset (Reports, Spaces) stays off until an admin
+  Temporal worker. Each dataset (Reports, Spaces, Workflows, Toolsets, Skills,
+  Remediations) stays off until an admin
   enables it on the new **Graph Sync** page (`graph_sync:read`,
   `graph_sync:write`, admin-only). Enabling a dataset requires confirming that
   every role able to read the graph may read its data. Only public reports'

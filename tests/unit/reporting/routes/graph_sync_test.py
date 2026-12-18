@@ -82,7 +82,7 @@ async def test_status_lists_every_dataset_and_who_can_read_the_graph(store):
     body = resp.json()
     assert body["pending_events"] == 4
     by_name = {d["dataset"]: d for d in body["datasets"]}
-    assert set(by_name) == {"reports", "spaces"}
+    assert set(by_name) == {"reports", "spaces", "workflows", "toolsets", "skills", "remediations"}
     assert by_name["reports"]["enabled"] is True
     assert by_name["spaces"]["enabled"] is False
     assert any("Private reports" in item for item in by_name["reports"]["never_synced"])
