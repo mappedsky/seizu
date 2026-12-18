@@ -170,10 +170,8 @@ def test_a_workflow_carries_its_shape_not_its_queries_or_settings():
         schedule={"type": "daily", "days_of_week": [0], "hour": 1, "minute": 0},
         watch_scans=[{"grouptype": "CVE"}],
         stages=[
-            {"activities": [{"type": "query", "parameters": {"cypher": _SECRET}}]},
-            {"activities": [{"type": "cve_dependency_remediation", "parameters": {"token": _SECRET}}]},
-            {"activities": [{"type": "Not A Registry Name; MATCH (n) DELETE n"}, "junk"]},
-            {"activities": "junk"},
+            {"activities": [{"type": "query", "output": "rows", "parameters": {"cypher": _SECRET}}]},
+            {"activities": [{"type": "cve_dependency_remediation", "output": "prs", "parameters": {"token": _SECRET}}]},
         ],
         last_errors=[{"error": _SECRET}],
         current_version=3,
@@ -184,9 +182,28 @@ def test_a_workflow_carries_its_shape_not_its_queries_or_settings():
     props = _check(project_workflow(workflow))
     assert props["activity_types"] == ["cve_dependency_remediation", "query"]
     assert (props["schedule_type"], props["runs_after_syncs"], props["version"]) == ("daily", True, 3)
-    legacy = workflow.model_copy(update={"schedule": None, "frequency": 60, "watch_scans": [], "stages": None})
+    # A legacy record is a query plus actions; execution normalizes it to stages,
+    # and so does the projection.
+    legacy = workflow.model_copy(
+        update={
+            "schedule": None,
+            "frequency": 60,
+            "watch_scans": [],
+            "stages": None,
+            "actions": [{"action_type": "log", "action_config": {"log_attrs": [_SECRET]}}],
+        }
+    )
     props = _check(project_workflow(legacy))
-    assert (props["schedule_type"], props["runs_after_syncs"], props["activity_types"]) == ("interval", False, [])
+    assert (props["schedule_type"], props["runs_after_syncs"], props["activity_types"]) == (
+        "interval",
+        False,
+        ["log", "query"],
+    )
+    # Stages execution would refuse project to no activity types, never to raw text.
+    broken = workflow.model_copy(
+        update={"stages": [{"activities": [{"type": "Not A Registry Name; MATCH (n) DELETE n"}, "junk"]}]}
+    )
+    assert _check(project_workflow(broken))["activity_types"] == []
     assert project_workflow(None) is None
 
 
@@ -274,3 +291,38 @@ def test_every_dataset_label_has_a_projection_contract():
     from reporting.services.graph_sync.datasets import ALL_LABELS
 
     assert set(_ALLOWED) | {"SeizuReport", "SeizuSpace", "SeizuSubspace"} == ALL_LABELS
+
+
+def test_the_store_knows_every_remediation_field_the_projection_reads():
+    """An update to any other field queues no sync event, so it must not change the node."""
+    from reporting.schema.graph_sync import REMEDIATION_SYNCED_FIELDS
+
+    base = RemediationPullRequest(
+        remediation_id="m1",
+        github_host="github.com",
+        repo="acme/api",
+        pr_number=7,
+        pr_url="https://github.com/acme/api/pull/7",
+        package="werkzeug",
+        cve_ids=["CVE-2024-1"],
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    baseline = project_remediation(base)
+    assert baseline is not None
+    for field, info in RemediationPullRequest.model_fields.items():
+        annotation = str(info.annotation)
+        if "list" in annotation:
+            value: object = ["CVE-2099-1"]
+        elif "int" in annotation:
+            value = 99
+        elif "bool" in annotation:
+            value = not bool(getattr(base, field))
+        elif "state" in field.lower() and field == "state":
+            value = "merged"
+        else:
+            value = f"changed-{field}"
+        changed = project_remediation(base.model_copy(update={field: value}))
+        assert changed is not None
+        moved = changed.content_hash != baseline.content_hash
+        assert moved == (field in REMEDIATION_SYNCED_FIELDS), field

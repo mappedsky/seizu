@@ -10,6 +10,28 @@ GraphSyncEntityType = Literal[
     "report", "space", "subspace", "workflow", "toolset", "tool", "plugin", "remediation", "dataset"
 ]
 
+#: The RemediationPullRequest fields the graph projection reads. An update that
+#: changes none of them queues no sync event; ``projection_test.py`` holds this
+#: set equal to what ``project_remediation`` actually depends on.
+REMEDIATION_SYNCED_FIELDS: frozenset[str] = frozenset(
+    {
+        "remediation_id",
+        "github_host",
+        "repo",
+        "pr_number",
+        "pr_url",
+        "state",
+        "ecosystem",
+        "package",
+        "from_version",
+        "to_version",
+        "cve_ids",
+        "created_at",
+        "scheduled_query_id",
+        "superseded_by",
+    }
+)
+
 
 class GraphSyncEvent(BaseModel):
     """One outbox row: *something* changed, never *what* it changed to.

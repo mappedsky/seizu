@@ -276,6 +276,35 @@ async def test_every_plugin_write_queues_the_plugin(store):
     assert await _outbox(store) == [("plugin", parsed.plugin_id)] * 4
 
 
+async def test_a_remediation_update_queues_only_when_a_synced_field_changes(store):
+    from reporting.schema.remediation import RemediationPullRequest
+
+    recorded = await store.record_remediation_pull_request(
+        RemediationPullRequest(
+            remediation_id="m1",
+            github_host="github.com",
+            repo="acme/api",
+            pr_number=1,
+            pr_url="https://github.com/acme/api/pull/1",
+            package="werkzeug",
+            cve_ids=["CVE-2024-1"],
+            created_at="t",
+            updated_at="t",
+        )
+    )
+    queued = [("remediation", recorded.remediation_id)]
+    # CI polling and run bookkeeping change nothing the graph shows.
+    await store.update_remediation_pull_request(recorded.remediation_id, {"reconciled_at": "2026-01-01"})
+    await store.update_remediation_pull_request(
+        recorded.remediation_id, {"ci_state": "failing", "base_sha_seen": "abc"}
+    )
+    # Writing a synced field's current value back is no change either.
+    await store.update_remediation_pull_request(recorded.remediation_id, {"state": "open", "reconciled_at": "x"})
+    assert await _outbox(store) == queued
+    await store.update_remediation_pull_request(recorded.remediation_id, {"superseded_by": "m2", "reconciled_at": "y"})
+    assert await _outbox(store) == queued * 2
+
+
 async def test_every_remediation_write_queues_the_remediation(store):
     from reporting.schema.remediation import RemediationPullRequest
 

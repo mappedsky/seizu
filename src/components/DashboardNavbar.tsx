@@ -28,7 +28,10 @@ import {
 } from 'src/components/dashboardLayoutConstants';
 import { getUserAvatarSeed, getUserDisplayName } from 'src/utils/userDisplay';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
-import { SEARCH_QUERY_MAX_CHARS } from 'src/hooks/useReportSearch';
+import {
+  SEARCH_QUERY_MAX_CHARS,
+  searchLocationState,
+} from 'src/hooks/useReportSearch';
 import Hidden from './Hidden';
 import Logo from './Logo';
 import UserAvatar from './UserAvatar';
@@ -40,10 +43,9 @@ function NavbarSearch() {
     event.preventDefault();
     const form = event.currentTarget;
     const value = new FormData(form).get('q');
-    const query = typeof value === 'string' ? value.trim() : '';
-    navigate(
-      query ? `/app/search?q=${encodeURIComponent(query)}` : '/app/search',
-    );
+    navigate('/app/search', {
+      state: searchLocationState(typeof value === 'string' ? value : ''),
+    });
     form.reset();
   };
   return (

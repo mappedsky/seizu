@@ -35,6 +35,7 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-019](wf/wf-019.md) | Graph sync writes with its own Neo4j identity |
 | [WF-020](wf/wf-020.md) | Graph sync nodes belong to an installation |
 | [WF-021](wf/wf-021.md) | A remediation addresses the findings in its own repository |
+| [WF-022](wf/wf-022.md) | Graph sync's Neo4j role is verified, and creates its relationship types up front |
 <!-- /decision-index -->
 
 ```{toctree}

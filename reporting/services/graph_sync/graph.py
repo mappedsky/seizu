@@ -120,8 +120,18 @@ def _match(var: str, label: str, key: str | None = None, value: str = "$id") -> 
     return f"({var}:{label} {{{props}}})"
 
 
+#: Every relationship type graph sync writes.
+RELATIONSHIP_TYPES: frozenset[str] = frozenset(
+    {"SEIZU_RESOURCE", "SEIZU_CHANGES", "SEIZU_ADDRESSES"}
+    | {link.rel for spec in NODE_SPECS.values() for link in spec.links}
+)
+
 # --- Schema -----------------------------------------------------------------
 
+#: Constraints and indexes, then the relationship types: Neo4j Enterprise
+#: refuses the statement that first uses a relationship type, even to a role
+#: granted it by name, so each type exists before graph sync writes one (WF-022).
+#: Every statement is idempotent.
 SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE CONSTRAINT seizu_instance_key IF NOT EXISTS FOR (n:SeizuInstance) REQUIRE n.deployment_id IS UNIQUE",
     *(
@@ -134,6 +144,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         for spec in NODE_SPECS.values()
         for link in spec.links
     ),
+    *(f"CALL db.createRelationshipType('{rel}')" for rel in sorted(RELATIONSHIP_TYPES)),
 )
 
 # --- The installation -------------------------------------------------------
@@ -183,24 +194,28 @@ MERGE (n)-[:{link.rel}]->(t)
 """
 
 
+#: Which ``:CVE`` node ``c`` a remediation ``m`` addresses, besides naming its
+#: CVE id. Two kinds are left out: a finding that belongs to a CodeRepository
+#: other than the one the pull request changes, which is not one it addresses;
+#: and a plain node of the deprecated ``cartography:cve`` feed, which cartography
+#: deletes only while nothing but its own edges touch it (WF-017, WF-021). The
+#: link, its repair and its stale-edge repair all use this one predicate.
+ADDRESSES_FINDING = """NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')
+  AND NOT EXISTS { (c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url }"""
+
 #: The remediation's edges into cartography's ontology. They are replaced on
-#: every upsert, and only ever MATCH the ontology nodes. Two kinds of ``:CVE``
-#: node are left out: a finding that belongs to a CodeRepository other than the
-#: one the pull request changes, which is not one it addresses; and a plain node
-#: of the deprecated ``cartography:cve`` feed, which cartography deletes only
-#: while nothing but its own edges touch it (WF-017).
-LINK_REMEDIATION_TO_ONTOLOGY = """
-MATCH (m:SeizuRemediation {deployment_id: $deployment_id, remediation_id: $id})
+#: every upsert, and only ever MATCH the ontology nodes.
+LINK_REMEDIATION_TO_ONTOLOGY = f"""
+MATCH (m:SeizuRemediation {{deployment_id: $deployment_id, remediation_id: $id}})
 OPTIONAL MATCH (m)-[old:SEIZU_CHANGES|SEIZU_ADDRESSES]->()
 DELETE old
 WITH DISTINCT m
-OPTIONAL MATCH (repo:CodeRepository {_ont_url: m.repository_url})
+OPTIONAL MATCH (repo:CodeRepository {{_ont_url: m.repository_url}})
 FOREACH (_ IN CASE WHEN repo IS NULL THEN [] ELSE [1] END | MERGE (m)-[:SEIZU_CHANGES]->(repo))
 WITH DISTINCT m
 UNWIND coalesce(m.cve_ids, []) AS cve_id
-MATCH (c:CVE {_ont_cve_id: cve_id})
-WHERE NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')
-  AND NOT EXISTS { (c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url }
+MATCH (c:CVE {{_ont_cve_id: cve_id}})
+WHERE {ADDRESSES_FINDING}
 MERGE (m)-[:SEIZU_ADDRESSES]->(c)
 """
 
@@ -244,6 +259,14 @@ WHERE n.seizu_dataset = $dataset
 RETURN n.{key} AS id, n.seizu_content_hash AS content_hash
 """
 
+#: ``{prop}`` is one of the label's link properties, each of which has a
+#: ``(deployment_id, prop)`` index, so this reads one parent's children only.
+LIST_SYNCED_BY_TEMPLATE = """
+MATCH (n:{label} {{deployment_id: $deployment_id, {{prop}}: $value}})
+WHERE n.seizu_dataset = $dataset
+RETURN n.{key} AS id, n.seizu_content_hash AS content_hash
+"""
+
 
 def _stale_link_repair(spec: NodeSpec, link: Link) -> str:
     target_key = NODE_SPECS[link.target].key
@@ -280,9 +303,28 @@ RETURN count(*) AS changed
 """
 
 
-#: Cartography replaces a node it re-syncs, which takes the edge to it along;
-#: these put back what the remediation still names.
+#: Cartography replaces a node it re-syncs, which takes the edge to it along,
+#: and can change one in place, which leaves an edge it no longer justifies.
+#: These delete edges the rules no longer allow, then put back what the
+#: remediation still names. They run on every reconcile, so they repair the
+#: graph whether or not the remediation itself changed.
 ONTOLOGY_LINK_REPAIRS: tuple[str, ...] = (
+    """
+MATCH (m:SeizuRemediation {deployment_id: $deployment_id})-[e:SEIZU_CHANGES]->(repo)
+WHERE m.repository_url IS NULL OR NOT repo:CodeRepository OR repo._ont_url IS NULL
+   OR repo._ont_url <> m.repository_url
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+""",
+    f"""
+MATCH (m:SeizuRemediation {{deployment_id: $deployment_id}})-[e:SEIZU_ADDRESSES]->(c)
+WHERE NOT c:CVE OR NOT coalesce(c._ont_cve_id IN m.cve_ids, false)
+   OR NOT ({ADDRESSES_FINDING})
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+""",
     """
 MATCH (m:SeizuRemediation {deployment_id: $deployment_id})
 WHERE m.repository_url IS NOT NULL
@@ -292,13 +334,12 @@ WITH m, repo LIMIT $limit
 MERGE (m)-[:SEIZU_CHANGES]->(repo)
 RETURN count(*) AS changed
 """,
-    """
-MATCH (m:SeizuRemediation {deployment_id: $deployment_id})
+    f"""
+MATCH (m:SeizuRemediation {{deployment_id: $deployment_id}})
 UNWIND coalesce(m.cve_ids, []) AS cve_id
-MATCH (c:CVE {_ont_cve_id: cve_id})
-WHERE NOT EXISTS { (m)-[:SEIZU_ADDRESSES]->(c) }
-  AND NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')
-  AND NOT EXISTS { (c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url }
+MATCH (c:CVE {{_ont_cve_id: cve_id}})
+WHERE NOT EXISTS {{ (m)-[:SEIZU_ADDRESSES]->(c) }}
+  AND {ADDRESSES_FINDING}
 WITH m, c LIMIT $limit
 MERGE (m)-[:SEIZU_ADDRESSES]->(c)
 RETURN count(*) AS changed
@@ -383,6 +424,19 @@ async def delete(label: str, node_id: str) -> None:
 async def list_synced(label: str, dataset: str) -> dict[str, str | None]:
     """``{key: content_hash}`` for every node of ``label`` this installation's dataset wrote."""
     records = await neo4j_client.run_read(_labelled(LIST_SYNCED_TEMPLATE, label), _scope(dataset=dataset))
+    return {record["id"]: record["content_hash"] for record in records if record["id"] is not None}
+
+
+async def list_synced_by(label: str, dataset: str, prop: str, value: str) -> dict[str, str | None]:
+    """``{key: content_hash}`` for this dataset's nodes of ``label`` whose link property ``prop`` is ``value``.
+
+    ``prop`` must be one of the label's link properties, which are indexed.
+    """
+    spec = NODE_SPECS.get(label)
+    if spec is None or prop not in {link.prop for link in spec.links}:
+        raise ValueError(f"not a link property of {label!r}: {prop!r}")
+    statement = _labelled(LIST_SYNCED_BY_TEMPLATE, label).replace("{prop}", prop)
+    records = await neo4j_client.run_read(statement, _scope(dataset=dataset, value=value))
     return {record["id"]: record["content_hash"] for record in records if record["id"] is not None}
 
 

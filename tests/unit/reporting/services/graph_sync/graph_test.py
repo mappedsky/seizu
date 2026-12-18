@@ -1,6 +1,7 @@
 """Graph sync's Cypher never deletes or links anything it does not own."""
 
 import re
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -77,8 +78,42 @@ def test_every_relationship_type_is_seizu_prefixed(name):
 
 def test_schema_statements_only_touch_seizu_labels():
     for statement in graph.SCHEMA_STATEMENTS:
+        if statement.startswith("CALL db.createRelationshipType("):
+            continue
         labels = {label for group in _NODE_LABELS.findall(statement) for label in group.split("|")}
         assert labels and labels <= graph.OWNED_LABELS, statement
+
+
+def test_every_relationship_type_written_is_created_with_the_schema():
+    """Enterprise refuses the first write of a relationship type it has never seen (WF-022)."""
+    written = {t for s in _STATEMENTS.values() for t in re.findall(r"\[\w*:(SEIZU_\w+)", s)}
+    assert written == graph.RELATIONSHIP_TYPES
+    created = {
+        m.group(1)
+        for s in graph.SCHEMA_STATEMENTS
+        if (m := re.fullmatch(r"CALL db\.createRelationshipType\('(SEIZU_[A-Z_]+)'\)", s))
+    }
+    assert created == graph.RELATIONSHIP_TYPES
+    # After the constraints and indexes, each its own statement.
+    calls = [s.startswith("CALL ") for s in graph.SCHEMA_STATEMENTS]
+    assert calls == sorted(calls)
+
+
+def test_the_documented_grants_cover_every_label_and_relationship_type():
+    """The install guide's role is what was verified against Neo4j Enterprise; it must not fall behind."""
+    from pathlib import Path
+
+    guide = (Path(__file__).parents[5] / "docs/root/install/graph-sync.md").read_text()
+    block = guide.split("<!-- graph-sync-grants: start -->")[1].split("<!-- graph-sync-grants: end -->")[0]
+    grants = [line for line in block.splitlines() if line.startswith("GRANT ")]
+    for verb in ("MATCH {*}", "CREATE", "DELETE", "SET PROPERTY {*}"):
+        nodes = next(g for g in grants if g.startswith(f"GRANT {verb} ON GRAPH neo4j NODES Seizu"))
+        assert set(re.findall(r"Seizu\w+", nodes)) == graph.OWNED_LABELS, verb
+    for verb in ("MATCH {*}", "CREATE", "DELETE"):
+        rels = next(g for g in grants if g.startswith(f"GRANT {verb} ON GRAPH neo4j RELATIONSHIPS SEIZU_"))
+        assert set(re.findall(r"SEIZU_\w+", rels)) == graph.RELATIONSHIP_TYPES, verb
+    assert "GRANT TRAVERSE ON GRAPH neo4j RELATIONSHIPS * TO seizu_graph_sync;" in grants
+    assert "GRANT NAME MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;" in grants
 
 
 def test_every_dataset_label_is_seizu_prefixed():
@@ -214,12 +249,53 @@ async def test_the_instance_carries_the_public_url_when_set(mocker):
 _DEPRECATED_FEED = "NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')"
 
 
-@pytest.mark.parametrize("name", sorted(n for n, s in _STATEMENTS.items() if "(c:CVE" in s))
-def test_no_edge_keeps_a_deprecated_cve_feed_node_alive(name):
+_ADDRESSES = {name: s for name, s in _STATEMENTS.items() if "SEIZU_ADDRESSES]->(c" in s}
+
+
+@pytest.mark.parametrize("name", sorted(_ADDRESSES))
+def test_every_statement_about_addressed_findings_applies_the_same_rules(name):
+    """The link, its repair and its stale-edge repair cannot drift apart (WF-021)."""
+    assert graph.ADDRESSES_FINDING in _ADDRESSES[name], name
+
+
+def test_the_shared_rules_exclude_deprecated_feed_nodes_and_other_repositories():
     """Cartography deletes a plain cartography:cve node only while nothing else links to it."""
-    assert _DEPRECATED_FEED in _STATEMENTS[name], name
+    assert _DEPRECATED_FEED in graph.ADDRESSES_FINDING
+    assert "(c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url" in graph.ADDRESSES_FINDING
 
 
-def test_the_cve_statements_were_found():
-    # The link and its repair, each reachable under more than one name.
-    assert len({s for s in _STATEMENTS.values() if "(c:CVE" in s}) == 2
+def test_the_addressed_finding_statements_were_found():
+    # The link, the missing-edge repair and the stale-edge repair, each reachable under more than one name.
+    assert len(set(_ADDRESSES.values())) == 3
+
+
+def test_ontology_edges_the_rules_no_longer_allow_are_repaired_away():
+    """An edge whose finding or repository changed in place is deleted, not left behind."""
+    stale = [s for s in graph.ONTOLOGY_LINK_REPAIRS if "DELETE e" in s]
+    assert len(stale) == 2
+    changes, addresses = sorted(stale, key=lambda s: "SEIZU_ADDRESSES" in s)
+    assert "repo._ont_url <> m.repository_url" in changes
+    assert "NOT coalesce(c._ont_cve_id IN m.cve_ids, false)" in addresses
+    assert f"NOT ({graph.ADDRESSES_FINDING})" in addresses
+    # Deletes run before the inserts, so one pass ends consistent.
+    order = [("DELETE e" in s) for s in graph.ONTOLOGY_LINK_REPAIRS]
+    assert order == sorted(order, reverse=True)
+
+
+async def test_listing_by_link_property_reads_one_parents_children_on_its_index():
+    with patch.object(
+        graph.neo4j_client, "run_read", AsyncMock(return_value=[{"id": "p1/a", "content_hash": "h"}])
+    ) as run:
+        assert await graph.list_synced_by("SeizuSkill", "skills", "plugin_id", "p1") == {"p1/a": "h"}
+    statement, parameters = run.await_args.args
+    assert "(n:SeizuSkill {deployment_id: $deployment_id, plugin_id: $value})" in statement
+    assert "{prop}" not in statement
+    assert parameters["value"] == "p1" and parameters["dataset"] == "skills"
+    assert any("seizu_skill_in_plugin" in s and "n.plugin_id" in s for s in graph.SCHEMA_STATEMENTS)
+
+
+@pytest.mark.parametrize(("label", "prop"), [("SeizuSkill", "name"), ("SeizuPlugin", "plugin_id"), ("Other", "x")])
+async def test_listing_by_anything_but_a_link_property_is_refused(label, prop):
+    with patch.object(graph.neo4j_client, "run_read", AsyncMock()) as run, pytest.raises(ValueError):
+        await graph.list_synced_by(label, "skills", prop, "v")
+    run.assert_not_awaited()

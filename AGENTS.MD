@@ -351,7 +351,7 @@ Docs: `docs/root/install/spaces.md`.
 Copies metadata of admin-enabled datasets (public reports, spaces, workflows,
 toolsets, plugin skills, remediations) into Neo4j as `Seizu*` nodes, never
 anything that runs or report contents (WF-018), gated by `GRAPH_SYNC_ENABLED`
-and `graph_sync:*`. **Read [`WF-015` – `WF-021`](docs/root/dev/decisions/workflows.md)
+and `graph_sync:*`. **Read [`WF-015` – `WF-022`](docs/root/dev/decisions/workflows.md)
 before changing what is synced or how.**
 
 - **Every write to a synced record calls `_enqueue_graph_sync` inside its transaction** (reports, spaces, workflows, toolsets, tools, plugins, remediation pull requests); a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015). Writes to fields nothing syncs (run state, CI state) do not.
@@ -359,7 +359,7 @@ before changing what is synced or how.**
 - Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
 - Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; cartography's ontology labels (`ONTOLOGY_LABELS`) are only ever matched, and remediations link to `CVE` findings of their own repository only (WF-017, WF-021). `graph_test.py` reads the Cypher to hold this.
-- All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019).
+- All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019). That identity's role is the `GRANT` block in `docs/root/install/graph-sync.md`, held to the code by `graph_test.py`; a new label or relationship type goes there too (WF-022).
 - Every node is keyed by `deployment_id` plus a named record id (never `id`), hangs from a `SeizuInstance` node by `SEIZU_RESOURCE`, and every statement matches on `$deployment_id`; `graph_test.py` holds this (WF-020).
 
 Docs: `docs/root/install/graph-sync.md`.
@@ -369,7 +369,8 @@ is PostgreSQL full text over `report_search_chunks`, filtered by the caller's
 access in SQL ([STO-018](docs/root/dev/decisions/sto/sto-018.md)). Every write
 that changes a report's name or config calls `_index_report_text` in its
 transaction, under the report's row lock; bump `report_text.INDEX_VERSION` when
-what is extracted changes. REST and MCP share `ReportSearchRequest`.
+what is extracted changes. REST and MCP share `ReportSearchRequest`. Search terms never go in a
+URL the UI builds, and are redacted from the access log and spans ([STO-019](docs/root/dev/decisions/sto/sto-019.md)).
 
 ### Authentication and RBAC
 

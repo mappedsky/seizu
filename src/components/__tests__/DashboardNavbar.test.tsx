@@ -322,9 +322,10 @@ describe('DashboardNavbar', () => {
       permissions: ['reports:read'],
     });
     function Location() {
+      const location = useLocation();
       return (
         <div data-testid="location">
-          {useLocation().pathname + useLocation().search}
+          {location.pathname + location.search + JSON.stringify(location.state)}
         </div>
       );
     }
@@ -338,7 +339,7 @@ describe('DashboardNavbar', () => {
     fireEvent.change(box, { target: { value: 'cve 2024' } });
     fireEvent.submit(screen.getByRole('search'));
     expect(screen.getByTestId('location')).toHaveTextContent(
-      '/app/search?q=cve%202024',
+      '/app/search{"query":"cve 2024"}',
     );
   });
 });

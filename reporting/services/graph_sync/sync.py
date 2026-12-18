@@ -43,7 +43,6 @@ from reporting.services.graph_sync.projection import (
     project_tool,
     project_toolset,
     project_workflow,
-    skill_node_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -133,11 +132,12 @@ async def _sync_plugin(plugin_id: str) -> None:
     skills = [] if plugin is None else await report_store.list_plugin_skills(plugin_id)
     wanted = {p.node_id: p for p in (project_skill(s) for s in skills) if p is not None}
     await _write("SeizuPlugin", plugin_id, project_plugin(plugin))
-    for projection in wanted.values():
-        await graph.upsert(projection)
-    prefix = skill_node_id(plugin_id, "")
-    for node_id in await graph.list_synced("SeizuSkill", SKILLS.name):
-        if node_id.startswith(prefix) and node_id not in wanted:
+    existing = await graph.list_synced_by("SeizuSkill", SKILLS.name, "plugin_id", plugin_id)
+    for node_id, projection in wanted.items():
+        if existing.get(node_id) != projection.content_hash:
+            await graph.upsert(projection)
+    for node_id in existing:
+        if node_id not in wanted:
             await graph.delete("SeizuSkill", node_id)
 
 

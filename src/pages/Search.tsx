@@ -10,7 +10,7 @@ import {
   Typography,
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
-import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 
 import ListPageHeader from 'src/components/ListPageHeader';
 import PageTitle from 'src/components/PageTitle';
@@ -19,6 +19,8 @@ import {
   SEARCH_QUERY_MAX_CHARS,
   type ReportSearchResult,
   useReportSearch,
+  searchLocationState,
+  searchQueryFromState,
 } from 'src/hooks/useReportSearch';
 import { pageContentSx } from 'src/theme/layout';
 import { fontFamilyMono } from 'src/theme/typography';
@@ -122,15 +124,15 @@ function SearchResult({ result }: { result: ReportSearchResult }) {
 }
 
 const Search = () => {
-  const [params, setParams] = useSearchParams();
-  const query = params.get('q') ?? '';
+  const location = useLocation();
+  const navigate = useNavigate();
+  const query = searchQueryFromState(location.state);
   const { hasPermission, loading: permissionsLoading } = usePermissionState();
   const canRead = hasPermission('reports:read');
   const { response, loading, error } = useReportSearch(query, canRead);
 
   const submit = (value: string) => {
-    const trimmed = value.trim();
-    setParams(trimmed ? { q: trimmed } : {});
+    navigate('/app/search', { state: searchLocationState(value) });
   };
 
   let body;

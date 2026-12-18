@@ -54,6 +54,7 @@ from reporting.schema.confirmations import (
     ConfirmationSource,
 )
 from reporting.schema.graph_sync import (
+    REMEDIATION_SYNCED_FIELDS,
     GraphSyncDatasetState,
     GraphSyncEntityType,
     GraphSyncEvent,
@@ -1794,13 +1795,17 @@ class SQLModelReportStore(ReportStore):
             record = await session.get(RemediationPullRequestRecord, remediation_id)
             if record is None:
                 return None
+            synced_change = False
             for key, value in changes.items():
                 if key in ("remediation_id", "created_at") or not hasattr(record, key):
                     raise ValueError(f"cannot update remediation pull request field {key!r}")
+                if key in REMEDIATION_SYNCED_FIELDS and getattr(record, key) != value:
+                    synced_change = True
                 setattr(record, key, value)
             record.updated_at = datetime.now(UTC).isoformat()
             session.add(record)
-            _enqueue_graph_sync(session, "remediation", remediation_id)
+            if synced_change:
+                _enqueue_graph_sync(session, "remediation", remediation_id)
             await session.commit()
             await session.refresh(record)
             return RemediationPullRequest.model_validate(record.model_dump())

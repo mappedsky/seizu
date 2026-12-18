@@ -139,8 +139,45 @@ On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_P
 - read and write access to nodes labelled `SeizuInstance`, `SeizuReport`, `SeizuSpace`,
   `SeizuSubspace`, `SeizuWorkflow`, `SeizuToolset`, `SeizuTool`, `SeizuPlugin`, `SeizuSkill` and
   `SeizuRemediation`, and to `SEIZU_*` relationships;
-- read access to nodes labelled `CodeRepository` and `CVE`, for the Remediations dataset;
+- for the Remediations dataset, read access to nodes labelled `CodeRepository` and `CVE` **and
+  traversal of every relationship type**;
 - the right to create constraints and indexes, unless an administrator creates them (see below).
+
+The traversal grant is not optional. A remediation is linked to a `CVE` finding only if the finding
+belongs to no other repository, which graph sync checks by following the finding's relationships
+(such as `FOUND_IN`) to a `CodeRepository`. A relationship the user cannot traverse is invisible to
+it, so without the grant a remediation is linked to other repositories' findings too.
+
+On Neo4j Enterprise Edition, for a database named `neo4j`, as an administrator:
+
+<!-- graph-sync-grants: start -->
+```cypher
+CREATE ROLE seizu_graph_sync IF NOT EXISTS;
+GRANT ACCESS ON DATABASE neo4j TO seizu_graph_sync;
+// The labels, relationship types and property names it writes, the first time it writes them.
+GRANT NAME MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
+// Its own nodes and relationships.
+GRANT MATCH {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
+GRANT CREATE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
+GRANT DELETE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
+GRANT SET PROPERTY {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
+GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
+GRANT CREATE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
+GRANT DELETE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
+// Remediations: cartography's repositories and findings, and every relationship between them.
+GRANT TRAVERSE ON GRAPH neo4j NODES CodeRepository, CVE TO seizu_graph_sync;
+GRANT READ {_ont_url} ON GRAPH neo4j NODES CodeRepository TO seizu_graph_sync;
+GRANT READ {_ont_cve_id, _module_name} ON GRAPH neo4j NODES CVE TO seizu_graph_sync;
+GRANT TRAVERSE ON GRAPH neo4j RELATIONSHIPS * TO seizu_graph_sync;
+// Only with GRAPH_SYNC_MANAGE_SCHEMA=true (the default).
+GRANT INDEX MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
+GRANT CONSTRAINT MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
+```
+<!-- graph-sync-grants: end -->
+
+Then grant the role to the user (`GRANT ROLE seizu_graph_sync TO <user>`). Graph sync's own grants
+must not be narrowed by a `DENY` elsewhere, such as one on `CVE` properties or relationship types for
+a role the same user also holds.
 
 If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to
 write, and the worker logs a warning when it starts syncing. It does this only when connecting to
@@ -156,7 +193,8 @@ the constraints and indexes as an administrator, after installing and after each
 python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <password>
 ```
 
-Every statement is `IF NOT EXISTS`, so running it again is safe.
+The output also creates graph sync's relationship types, which Neo4j Enterprise needs to exist before
+a role can write them. Every statement is idempotent, so running it again is safe.
 
 ## How changes reach the graph
 
@@ -168,8 +206,9 @@ edit usually reaches the graph within one interval.
 
 Every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` (default an hour), each dataset is also checked in
 full against the store, and anything that differs is repaired. The check rewrites only the records
-that changed, and restores any relationship that is missing or points at the wrong node, including
-relationships to cartography nodes it has replaced since. **Resync** on the Graph Sync page queues a full check for the next pass.
+that changed, and repairs every relationship: it adds any that is missing and removes any that points
+at the wrong node. That includes relationships to cartography nodes, which cartography may have
+replaced or changed since, such as a finding that now belongs to another repository. **Resync** on the Graph Sync page queues a full check for the next pass.
 
 If Neo4j is unreachable, the pass stops and the changes wait for the next one. A change that keeps
 failing for another reason is retried `GRAPH_SYNC_MAX_ATTEMPTS` times, then dropped and logged at

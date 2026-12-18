@@ -36,12 +36,20 @@ const response = {
 
 function Location() {
   const location = useLocation();
-  return <div data-testid="location">{location.search}</div>;
+  return (
+    <div data-testid="location">
+      {location.pathname + location.search + JSON.stringify(location.state)}
+    </div>
+  );
 }
 
-function renderAt(path: string) {
+function renderAt(query?: string) {
+  const entry = {
+    pathname: '/app/search',
+    state: query === undefined ? null : { query },
+  };
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[entry]}>
       <AuthConfigContext
         value={{ auth_required: true, oidc: null, loaded: true }}
       >
@@ -91,7 +99,7 @@ describe('Search', () => {
   });
 
   it('shows matching reports with where each one matched', async () => {
-    renderAt('/app/search?q=werkzeug');
+    renderAt('werkzeug');
     const link = await screen.findByRole('link', {
       name: 'CVEs by repository',
     });
@@ -101,19 +109,27 @@ describe('Search', () => {
     expect(
       screen.getByText("MATCH (p {name: 'werkzeug'}) RETURN p"),
     ).toBeInTheDocument();
-    const [url] = fetchMock.mock.calls[0] as [string];
-    expect(url).toBe('/api/v1/search/reports?query=werkzeug&limit=25');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/search/reports');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ 'X-Seizu-Csrf': '1' });
+    expect(JSON.parse(init.body as string)).toEqual({
+      query: 'werkzeug',
+      limit: 25,
+    });
   });
 
-  it('searches nothing until there is a query, then puts it in the URL', async () => {
-    renderAt('/app/search');
+  it('searches nothing until there is a query, and never puts it in the URL', async () => {
+    renderAt();
     expect(screen.getByText(/Words match as prefixes/)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole('textbox', { name: 'Search reports' }), {
       target: { value: '  werkzeug ' },
     });
     fireEvent.submit(screen.getByRole('search'));
-    expect(screen.getByTestId('location')).toHaveTextContent('?q=werkzeug');
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/app/search{"query":"werkzeug"}',
+    );
     expect(
       await screen.findByRole('link', { name: 'CVEs by repository' }),
     ).toBeInTheDocument();
@@ -127,7 +143,7 @@ describe('Search', () => {
         json: async () => ({ query: 'zzz', results: [] }),
       }),
     );
-    renderAt('/app/search?q=zzz');
+    renderAt('zzz');
     expect(await screen.findByText(/No reports match/)).toBeInTheDocument();
   });
 
@@ -135,13 +151,13 @@ describe('Search', () => {
     fetchMock.mockImplementation(() =>
       Promise.resolve({ ok: false, status: 503, json: async () => ({}) }),
     );
-    renderAt('/app/search?q=the');
+    renderAt('the');
     expect(await screen.findByText(/took too long/)).toBeInTheDocument();
   });
 
   it('fetches nothing for a user who cannot read reports', () => {
     granted = new Set();
-    renderAt('/app/search?q=werkzeug');
+    renderAt('werkzeug');
     expect(
       screen.getByText('You do not have access to reports.'),
     ).toBeInTheDocument();

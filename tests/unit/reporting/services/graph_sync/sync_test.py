@@ -84,6 +84,9 @@ class _Fixture:
         self.graph["list_synced"] = stack.enter_context(
             patch.object(sync.graph, "list_synced", AsyncMock(return_value={}))
         )
+        self.graph["list_synced_by"] = stack.enter_context(
+            patch.object(sync.graph, "list_synced_by", AsyncMock(return_value={}))
+        )
 
     def upserted(self, label: str) -> list[str]:
         """Node ids written under ``label``, in order."""
@@ -396,21 +399,24 @@ async def test_changes_to_a_disabled_new_dataset_are_discarded(harness, entity_t
     fx.graph["delete"].assert_not_awaited()
 
 
-async def test_a_plugin_change_rewrites_its_skills_and_drops_only_its_own_removed_ones(harness):
+async def test_a_plugin_change_reads_only_its_own_skills_and_rewrites_only_changed_ones(harness):
     fx = harness([_event(1, "plugin", "p1")], [_state("skills")])
     fx.store["get_plugin"].return_value = _plugin("p1")
-    fx.store["list_plugin_skills"].return_value = [_skill("kept")]
-    fx.graph["list_synced"].return_value = {"p1/kept": "h", "p1/removed": "h", "p10/other": "h", "p2/x": "h"}
+    fx.store["list_plugin_skills"].return_value = [_skill("same"), _skill("edited"), _skill("new")]
+    same = sync.project_skill(_skill("same"))
+    assert same is not None
+    fx.graph["list_synced_by"].return_value = {"p1/same": same.content_hash, "p1/edited": "old", "p1/removed": "h"}
     await sync.run_pass()
+    fx.graph["list_synced_by"].assert_awaited_once_with("SeizuSkill", "skills", "plugin_id", "p1")
+    fx.graph["list_synced"].assert_not_awaited()
     assert fx.upserted("SeizuPlugin") == ["p1"]
-    assert fx.upserted("SeizuSkill") == ["p1/kept"]
-    # "p10/other" shares the prefix "p1" but not "p1/": another plugin's skill stays.
+    assert fx.upserted("SeizuSkill") == ["p1/edited", "p1/new"]
     assert fx.deleted("SeizuSkill") == ["p1/removed"]
 
 
 async def test_a_deleted_plugin_takes_its_skills_with_it(harness):
     fx = harness([_event(1, "plugin", "p1")], [_state("skills")])
-    fx.graph["list_synced"].return_value = {"p1/a": "h", "p2/b": "h"}
+    fx.graph["list_synced_by"].return_value = {"p1/a": "h"}
     await sync.run_pass()
     assert fx.deleted("SeizuPlugin") == ["p1"]
     assert fx.deleted("SeizuSkill") == ["p1/a"]

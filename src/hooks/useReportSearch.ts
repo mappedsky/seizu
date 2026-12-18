@@ -10,6 +10,23 @@ export type ReportSearchResult = components['schemas']['ReportSearchResult'];
 export const SEARCH_QUERY_MAX_CHARS = 500;
 const SEARCH_LIMIT = 25;
 
+/** Where the search page keeps its terms: router history state, never the URL (STO-019). */
+export interface SearchLocationState {
+  query: string;
+}
+
+export function searchLocationState(query: string): SearchLocationState {
+  return { query: query.trim().slice(0, SEARCH_QUERY_MAX_CHARS) };
+}
+
+export function searchQueryFromState(state: unknown): string {
+  if (state && typeof state === 'object' && 'query' in state) {
+    const { query } = state as { query: unknown };
+    if (typeof query === 'string') return query;
+  }
+  return '';
+}
+
 async function searchError(response: Response): Promise<Error> {
   if (response.status === 503) {
     return new Error(
@@ -33,12 +50,15 @@ export function useReportSearch(query: string, enabled: boolean) {
       active ? resourceKey(authReady, trimmed) : null,
       authReady && active
         ? async () => {
-            const params = new URLSearchParams({
-              query: trimmed,
-              limit: String(SEARCH_LIMIT),
-            });
-            const response = await fetch(`/api/v1/search/reports?${params}`, {
-              headers: authHeaders(),
+            // POST keeps the terms out of every URL, and so out of access logs.
+            const response = await fetch('/api/v1/search/reports', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Seizu-Csrf': '1',
+                ...authHeaders(),
+              },
+              body: JSON.stringify({ query: trimmed, limit: SEARCH_LIMIT }),
             });
             if (!response.ok) throw await searchError(response);
             return (await response.json()) as ReportSearchResponse;

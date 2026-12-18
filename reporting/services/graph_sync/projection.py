@@ -107,14 +107,17 @@ _ACTIVITY_TYPE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 
 def _activity_types(workflow: ScheduledQueryItem) -> list[str]:
-    found: set[str] = set()
-    for stage in workflow.stages or []:
-        activities = stage.get("activities") if isinstance(stage, dict) else None
-        for activity in activities if isinstance(activities, list) else []:
-            kind = activity.get("type") if isinstance(activity, dict) else None
-            if isinstance(kind, str) and _ACTIVITY_TYPE.match(kind):
-                found.add(kind)
-    return sorted(found)
+    """The activity types the workflow runs, as execution sees them; legacy records included."""
+    # Imported here: workflows imports the Temporal activities, which import graph sync.
+    from reporting.services.workflows import normalized_stages
+
+    try:
+        stages = normalized_stages(workflow)
+    except ValueError:
+        return []
+    return sorted(
+        {activity.type for stage in stages for activity in stage.activities if _ACTIVITY_TYPE.match(activity.type)}
+    )
 
 
 def project_workflow(workflow: ScheduledQueryItem | None) -> NodeProjection | None:

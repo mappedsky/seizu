@@ -79,3 +79,24 @@ async def test_a_search_that_times_out_is_a_503_with_advice(mocker):
         response = await client.get("/api/v1/search/reports", params={"query": "match"})
     assert response.status_code == 503
     assert "more specific" in response.json()["error"]
+
+
+async def test_a_search_can_carry_its_terms_in_the_body(mocker):
+    """The UI posts, so no URL (and no proxy's access log) ever carries the terms."""
+    search = mocker.patch("reporting.services.report_store.search_reports", AsyncMock(return_value=[_hit()]))
+    async with _client(frozenset({Permission.REPORTS_READ.value})) as client:
+        response = await client.post("/api/v1/search/reports", json={"query": " load balancers ", "limit": 5})
+        assert response.status_code == 200
+        search.assert_awaited_once_with("load balancers", "alice", limit=5)
+        assert response.json()["results"][0]["report"]["report_id"] == "r1"
+        for body in ({"query": ""}, {"query": "x", "limit": 51}, {"query": "x", "extra": 1}, {}):
+            assert (await client.post("/api/v1/search/reports", json=body)).status_code == 422, body
+
+
+async def test_a_posted_search_requires_reports_read(mocker):
+    mocker.patch("reporting.settings.DEVELOPMENT_ONLY_REQUIRE_AUTH", True)
+    search = mocker.patch("reporting.services.report_store.search_reports", AsyncMock(return_value=[]))
+    async with _client(frozenset()) as client:
+        response = await client.post("/api/v1/search/reports", json={"query": "x"})
+    assert response.status_code == 403
+    search.assert_not_awaited()

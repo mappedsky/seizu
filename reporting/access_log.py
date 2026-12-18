@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import parse_qsl, urlencode
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -55,13 +56,26 @@ def _client_addr(scope: Scope) -> str | None:
     return f"{host}:{port}"
 
 
+#: Paths whose query string carries what a user typed to search for. Their
+#: parameter values are never logged or traced, only their names (STO-019).
+REDACTED_QUERY_PATHS: frozenset[str] = frozenset({"/api/v1/search/reports"})
+REDACTED = "REDACTED"
+
+
+def loggable_query_string(path: str, query: str) -> str:
+    """``query`` as it may be logged for ``path``: values replaced on a redacted path."""
+    if not query or path.rstrip("/") not in REDACTED_QUERY_PATHS:
+        return query
+    return urlencode([(name, REDACTED) for name, _ in parse_qsl(query, keep_blank_values=True)])
+
+
 def _request_target(scope: Scope) -> str:
-    """Path with the query string, as the request line carried it."""
+    """Path with the query string, as the request line carried it, redacted where it must be."""
     path = scope.get("path", "")
-    query = scope.get("query_string", b"")
+    query = loggable_query_string(path, scope.get("query_string", b"").decode("latin-1"))
     if not query:
         return path
-    return f"{path}?{query.decode('latin-1')}"
+    return f"{path}?{query}"
 
 
 def silence_uvicorn_access_log() -> None:
