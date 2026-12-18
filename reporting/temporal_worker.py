@@ -19,6 +19,7 @@ from reporting import (
 from reporting.services import (
     chat_schedules,
     encryption,
+    graph_sync_schedule,
     remediation_reconcile_schedule,
     sandbox_bedrock_runtime,
     session_reaper_schedule,
@@ -48,6 +49,7 @@ from reporting.temporal_workflows.activities import (
     run_dependency_ci_fix,
     run_dependency_conflict_fix,
     run_dependency_remediation,
+    run_graph_sync_pass,
     run_repo_cve_chat,
     run_scheduled_chat_session,
     trigger_configured_workflows,
@@ -64,6 +66,7 @@ from reporting.temporal_workflows.configured_workflow import (
 )
 from reporting.temporal_workflows.cve_dependency_remediation import CveDependencyRemediationWorkflow
 from reporting.temporal_workflows.cve_repo_report import CveRepoReportWorkflow
+from reporting.temporal_workflows.graph_sync import GraphSyncWorkflow
 from reporting.temporal_workflows.remediation_reconcile import RemediationReconcileWorkflow
 from reporting.temporal_workflows.scheduled_chat import ScheduledChatWatchPoll, ScheduledChatWorkflow
 from reporting.temporal_workflows.session_reap import SessionReapWorkflow
@@ -115,6 +118,7 @@ async def _run_worker() -> None:
                 AgentChatWorkflow,
                 SessionReapWorkflow,
                 RemediationReconcileWorkflow,
+                GraphSyncWorkflow,
             ],
             activities=[
                 load_configured_workflow,
@@ -142,6 +146,7 @@ async def _run_worker() -> None:
                 plan_remediation_reconcile_pass,
                 end_remediation_run_watch,
                 reconcile_remediation_pull_request,
+                run_graph_sync_pass,
             ],
         )
         logger.info(
@@ -160,6 +165,7 @@ async def _run_worker() -> None:
             # idempotent.
             await session_reaper_schedule.reconcile()
             await remediation_reconcile_schedule.reconcile()
+            await graph_sync_schedule.reconcile()
             reconcile_task = asyncio.create_task(_reconcile_loop())
             # Takes minutes when it changes anything, so beside the worker rather
             # than before it; a no-op unless the bedrock sandbox is in use, and

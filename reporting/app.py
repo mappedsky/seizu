@@ -35,6 +35,7 @@ from reporting.routes import remediation as remediation_routes
 from reporting.routes import reports as reports_routes
 from reporting.routes import roles as roles_routes
 from reporting.routes import scheduled_queries as sq_routes
+from reporting.routes import search as search_routes
 from reporting.routes import skillsets as skillsets_routes
 from reporting.routes import spaces as spaces_routes
 from reporting.routes import static as static_routes
@@ -378,6 +379,7 @@ def create_app() -> FastAPI:
         remediation_routes,
         reports_routes,
         roles_routes,
+        search_routes,
         sq_routes,
         skillsets_routes,
         spaces_routes,
@@ -389,6 +391,11 @@ def create_app() -> FastAPI:
         static_routes,
     ]:
         app.include_router(router_module.router)
+
+    if settings.GRAPH_SYNC_ENABLED:
+        from reporting.routes import graph_sync as graph_sync_routes
+
+        app.include_router(graph_sync_routes.router)
 
     if settings.CHAT_ENABLED:
         app.include_router(chat_routes.router)

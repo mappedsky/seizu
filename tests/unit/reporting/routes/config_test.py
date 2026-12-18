@@ -234,3 +234,13 @@ def test_csp_policy_includes_nonce_in_style_src(mocker):
     mocker.patch("reporting.settings.OIDC_AUTHORITY", "")
     policy = _build_csp_policy("abc123")
     assert "style-src 'self' 'nonce-abc123'" in policy
+
+
+async def test_config_features_graph_sync_follows_its_setting(mocker):
+    app = _make_app()
+    mocker.patch("reporting.settings.GRAPH_SYNC_ENABLED", False)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/api/v1/config")).json()["features"]["graph_sync"] is False
+    mocker.patch("reporting.settings.GRAPH_SYNC_ENABLED", True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/api/v1/config")).json()["features"]["graph_sync"] is True

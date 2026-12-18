@@ -1036,6 +1036,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Reports
+         * @description Full-text search over the current version of every report the caller can see.
+         *
+         *     Covers names, row headings, captions, markdown and queries. Drafts are found
+         *     only by their owner, as when listing reports.
+         */
+        get: operations["search_reports_api_v1_search_reports_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scheduled-queries": {
         parameters: {
             query?: never;
@@ -1935,6 +1958,69 @@ export interface paths {
         put?: never;
         /** Cancel Waiting Workflow Run */
         post: operations["cancel_waiting_workflow_run_api_v1_workflows__workflow_id__runs__temporal_workflow_id___run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/graph-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Graph Sync Status
+         * @description Every dataset, what it syncs, whether it is on, and who can read it in the graph.
+         */
+        get: operations["get_graph_sync_status_api_v1_graph_sync_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/graph-sync/datasets/{dataset}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Graph Sync Dataset
+         * @description Enable (backfill) or disable (purge) a dataset.
+         *
+         *     Enabling requires ``acknowledge_exposure: true``. Disabling never does:
+         *     removing data from the graph cannot expose anything.
+         */
+        put: operations["update_graph_sync_dataset_api_v1_graph_sync_datasets__dataset__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/graph-sync/datasets/{dataset}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reconcile Graph Sync Dataset
+         * @description Queue a full reconcile of one dataset for the next pass.
+         */
+        post: operations["reconcile_graph_sync_dataset_api_v1_graph_sync_datasets__dataset__reconcile_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3174,6 +3260,80 @@ export interface components {
              */
             indexes: components["schemas"]["GraphIndex"][];
         };
+        /**
+         * GraphSyncDatasetInfo
+         * @description A dataset's definition and state, as the admin page shows it.
+         */
+        GraphSyncDatasetInfo: {
+            /** Dataset */
+            dataset: string;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Acknowledged By */
+            acknowledged_by?: string | null;
+            /** Acknowledged At */
+            acknowledged_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By */
+            updated_by?: string | null;
+            /** Last Reconciled At */
+            last_reconciled_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Node Count */
+            node_count?: number | null;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /**
+             * Read Permission
+             * @description The permission that guards this dataset's records inside Seizu.
+             */
+            read_permission: string;
+            /**
+             * Labels
+             * @description Graph labels this dataset writes.
+             */
+            labels: string[];
+            /**
+             * Synced
+             * @description What is copied into the graph.
+             */
+            synced: string[];
+            /**
+             * Never Synced
+             * @description What is deliberately left out.
+             */
+            never_synced: string[];
+            /**
+             * Purge Pending
+             * @description Disabled, but its nodes are not yet confirmed removed from the graph.
+             * @default false
+             */
+            purge_pending: boolean;
+        };
+        /**
+         * GraphSyncStatus
+         * @description GET /api/v1/graph-sync.
+         */
+        GraphSyncStatus: {
+            /** Pending Events */
+            pending_events: number;
+            /** Reconcile Interval Seconds */
+            reconcile_interval_seconds: number;
+            /**
+             * Graph Readers
+             * @description Roles that can read synced nodes through Cypher: those holding query:execute, or able to author Cypher that others run (reports:write, tools:write).
+             */
+            graph_readers: string[];
+            /** Datasets */
+            datasets: components["schemas"]["GraphSyncDatasetInfo"][];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -4021,6 +4181,45 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ReportSearchMatch
+         * @description One piece of a report that matched, best first.
+         */
+        ReportSearchMatch: {
+            /**
+             * Kind
+             * @description Where the text came from: the report name, a row heading, a panel caption, markdown, or a query.
+             */
+            kind: ("name" | "heading" | "caption" | "markdown" | "cypher") | string;
+            /**
+             * Heading
+             * @description The section, row or query name the text sits under.
+             */
+            heading?: string | null;
+            /**
+             * Snippet
+             * @description The matching text, shortened around the matched terms.
+             */
+            snippet: string;
+        };
+        /** ReportSearchResponse */
+        ReportSearchResponse: {
+            /** Query */
+            query: string;
+            /** Results */
+            results: components["schemas"]["ReportSearchResult"][];
+        };
+        /** ReportSearchResult */
+        ReportSearchResult: {
+            report: components["schemas"]["ReportListItem"];
+            /**
+             * Score
+             * @description Relevance; only meaningful relative to the other results of one search.
+             */
+            score: number;
+            /** Matches */
+            matches: components["schemas"]["ReportSearchMatch"][];
         };
         /**
          * ReportVersion
@@ -5053,6 +5252,20 @@ export interface components {
             model_profile_id?: string | null;
             /** Reasoning Effort */
             reasoning_effort?: ("default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh") | null;
+        };
+        /**
+         * UpdateGraphSyncDatasetRequest
+         * @description PUT /api/v1/graph-sync/datasets/{dataset}.
+         */
+        UpdateGraphSyncDatasetRequest: {
+            /** Enabled */
+            enabled: boolean;
+            /**
+             * Acknowledge Exposure
+             * @description Must be true to enable a dataset: confirms that every role in graph_readers may read what the dataset syncs.
+             * @default false
+             */
+            acknowledge_exposure: boolean;
         };
         /** UpdateModelProfileRequest */
         UpdateModelProfileRequest: {
@@ -7522,6 +7735,40 @@ export interface operations {
             };
         };
     };
+    search_reports_api_v1_search_reports_get: {
+        parameters: {
+            query: {
+                /** @description Words to find. Quoted phrases, OR, and -word to exclude a word are supported. */
+                query: string;
+                /** @description Most reports to return. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_scheduled_queries_api_v1_scheduled_queries_get: {
         parameters: {
             query?: never;
@@ -9590,6 +9837,92 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_graph_sync_status_api_v1_graph_sync_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphSyncStatus"];
+                };
+            };
+        };
+    };
+    update_graph_sync_dataset_api_v1_graph_sync_datasets__dataset__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGraphSyncDatasetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphSyncDatasetInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reconcile_graph_sync_dataset_api_v1_graph_sync_datasets__dataset__reconcile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphSyncDatasetInfo"];
+                };
             };
             /** @description Validation Error */
             422: {

@@ -127,7 +127,7 @@ Use built-in roles conservatively:
 |------|-----|
 | `seizu-viewer` | Read reports and dashboard. No ad-hoc query console or query history access. |
 | `seizu-editor` | Viewer plus report authoring, chat tool/skill use (`chat:tools:call`, `chat:skills:call`), chat confirmation bypass (`chat:bypass_permissions`), and scheduled chats (`chat:schedule`). |
-| `seizu-admin` | Editor plus toolsets, tools, plugins, workflows, roles, and administrative objects. |
+| `seizu-admin` | Editor plus toolsets, tools, plugins, workflows, roles, graph sync (`graph_sync:*`), and administrative objects. |
 
 Recommended settings:
 
@@ -189,7 +189,7 @@ Seizu validates Cypher before execution:
 - `LOAD CSV`, APOC network procedures, APOC dynamic Cypher execution helpers, and selected Neo4j administration commands are blocked.
 - The validator scans original, comment-stripped, and Cypher Unicode-decoded forms to catch common obfuscation.
 
-This validation is a guardrail, not the only control. Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access.
+This validation is a guardrail, not the only control. Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access. Datasets enabled for [graph sync](graph-sync.md) are part of what those users can read.
 With the current split between execution paths:
 
 - `POST /api/v1/query/adhoc` is for trusted ad-hoc exploration and always records query history.

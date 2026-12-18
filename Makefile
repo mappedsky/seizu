@@ -158,7 +158,7 @@ schema: generate_openapi
 # Export the OpenAPI spec from the FastAPI app (no backend connections required).
 .PHONY: generate_openapi
 generate_openapi:
-	docker compose run --rm --no-deps -e CHAT_ENABLED=true seizu uv run --frozen --no-sync python -c "from reporting.app import create_app; import json; app = create_app(); print(json.dumps(app.openapi()))" > schema/openapi.json
+	docker compose run --rm --no-deps -e CHAT_ENABLED=true -e GRAPH_SYNC_ENABLED=true seizu uv run --frozen --no-sync python -c "from reporting.app import create_app; import json; app = create_app(); print(json.dumps(app.openapi()))" > schema/openapi.json
 
 # Generate a client library from schema/openapi.json using openapi-generator-cli.
 # Usage: make generate_client LANG=go

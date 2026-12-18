@@ -84,6 +84,11 @@ def test_admin_has_all_admin_permissions():
     assert Permission.SCHEDULED_QUERIES_DELETE in ADMIN_PERMISSIONS
     assert Permission.ROLES_WRITE in ADMIN_PERMISSIONS
     assert Permission.ROLES_DELETE in ADMIN_PERMISSIONS
+    # Enabling a dataset exposes it to every graph reader: admins only.
+    assert Permission.GRAPH_SYNC_READ in ADMIN_PERMISSIONS
+    assert Permission.GRAPH_SYNC_WRITE in ADMIN_PERMISSIONS
+    assert Permission.GRAPH_SYNC_READ not in EDITOR_PERMISSIONS
+    assert Permission.GRAPH_SYNC_WRITE not in EDITOR_PERMISSIONS
 
 
 def test_all_permissions_is_union_of_all():

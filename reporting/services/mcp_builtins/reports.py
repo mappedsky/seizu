@@ -12,6 +12,7 @@ from reporting.schema.report_config import (
     PinReportRequest,
     UpdateReportVisibilityRequest,
 )
+from reporting.schema.search import ReportSearchRequest, SearchTimeoutError
 from reporting.services import report_store
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool, model_input_schema
 from reporting.services.spaces import (
@@ -48,6 +49,16 @@ async def _get(args: dict[str, Any], current_user: CurrentUser | None) -> dict[s
     if not report:
         return {"error": "Report not found"}
     return report.model_dump()
+
+
+async def _search(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
+    user = _require_user(current_user)
+    request = ReportSearchRequest.model_validate(args)
+    try:
+        results = await report_store.search_reports(request.query, user.user.user_id, limit=request.limit)
+    except SearchTimeoutError as exc:
+        return {"error": str(exc)}
+    return {"results": [r.model_dump() for r in results]}
 
 
 async def _get_dashboard(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
@@ -324,6 +335,20 @@ GROUP_DEF = BuiltinGroup(
             },
             required_permissions=[Permission.REPORTS_READ.value],
             handler=_get,
+        ),
+        BuiltinTool(
+            name="reports__search",
+            group=GROUP,
+            description=(
+                "Full-text search over the reports you can see: names, row headings, captions, markdown "
+                "and the Cypher they run. Returns the best-matching reports with the matching text. "
+                "Supports quoted phrases, OR, and -word to exclude."
+            ),
+            input_schema=model_input_schema(ReportSearchRequest),
+            required_permissions=[Permission.REPORTS_READ.value],
+            handler=_search,
+            requires_user=True,
+            collection_key="results",
         ),
         BuiltinTool(
             name="reports__get_dashboard",

@@ -36,6 +36,9 @@ async def test_migrations_run_on_a_fresh_database(tmp_path):
             "remediation_forks",
             "remediation_pull_requests",
             "remediation_events",
+            "graph_sync_outbox",
+            "graph_sync_datasets",
+            "report_search_chunks",
         } <= tables
 
         report_columns = await _inspect(engine, lambda i: {c["name"] for c in i.get_columns("reports")})
@@ -407,6 +410,60 @@ async def test_fresh_and_upgraded_remediation_schemas_match(tmp_path):
             await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0018_oauth_clients')"))
         await run_schema_migrations(upgraded)
         assert await _inspect(fresh, describe) == await _inspect(upgraded, describe)
+    finally:
+        await fresh.dispose()
+        await upgraded.dispose()
+
+
+async def test_fresh_and_upgraded_graph_sync_schemas_match(tmp_path):
+    """The SQLModel tables and the 0020 revision describe the same schema (STO-004)."""
+
+    def describe(inspector):
+        return {
+            table: (
+                sorted((c["name"], c["nullable"]) for c in inspector.get_columns(table)),
+                inspector.get_pk_constraint(table)["constrained_columns"],
+            )
+            for table in ("graph_sync_outbox", "graph_sync_datasets")
+        }
+
+    fresh = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fresh-graph-sync.db'}")
+    upgraded = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'upgraded-graph-sync.db'}")
+    try:
+        await run_schema_migrations(fresh)
+        async with upgraded.begin() as conn:
+            await conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+            await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0019_remediation_tracking')"))
+        await run_schema_migrations(upgraded)
+        assert await _inspect(fresh, describe) == await _inspect(upgraded, describe)
+    finally:
+        await fresh.dispose()
+        await upgraded.dispose()
+
+
+async def test_fresh_and_upgraded_report_search_schemas_match(tmp_path):
+    """The SQLModel table and the 0021 revision describe the same schema (STO-004)."""
+
+    def describe(inspector):
+        return (
+            sorted((c["name"], c["nullable"]) for c in inspector.get_columns("report_search_chunks")),
+            sorted(x["name"] for x in inspector.get_indexes("report_search_chunks")),
+            sorted(
+                (fk["referred_table"], tuple(fk["constrained_columns"]), (fk.get("options") or {}).get("ondelete"))
+                for fk in inspector.get_foreign_keys("report_search_chunks")
+            ),
+        )
+
+    fresh = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'fresh-report-search.db'}")
+    upgraded = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'upgraded-report-search.db'}")
+    try:
+        await run_schema_migrations(fresh)
+        async with upgraded.begin() as conn:
+            await conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+            await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0020_graph_sync')"))
+        await run_schema_migrations(upgraded)
+        assert await _inspect(fresh, describe) == await _inspect(upgraded, describe)
+        assert (await _inspect(fresh, describe))[2] == [("reports", ("report_id",), "CASCADE")]
     finally:
         await fresh.dispose()
         await upgraded.dispose()

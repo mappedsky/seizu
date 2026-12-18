@@ -231,6 +231,48 @@ NEO4J_CONNECTION_TIMEOUT = int_env("NEO4J_CONNECTION_TIMEOUT", 10)
 # Timeout in seconds for Neo4j query execution (server-side transaction timeout).
 NEO4J_QUERY_TIMEOUT = int_env("NEO4J_QUERY_TIMEOUT", 30)
 
+# Longest a report search may run in PostgreSQL, in seconds, before it is
+# stopped and the caller told to narrow it. Bounds the work one broad query can
+# cost the database. 0 disables the limit.
+REPORT_SEARCH_TIMEOUT_SECONDS = float_env("REPORT_SEARCH_TIMEOUT_SECONDS", 5.0)
+
+# Graph sync: copy metadata of selected Seizu records (public reports, spaces)
+# into Neo4j as Seizu*-labelled nodes, for joins with the rest of the graph. This
+# switch only makes the feature available; each dataset stays off until an
+# admin enables it on the Graph Sync page (graph_sync:write), and anything a
+# dataset syncs becomes readable by everyone who can run Cypher against the
+# graph. Needs a Temporal worker: syncing runs on a Temporal Schedule. Turning
+# this off stops syncing but does not remove synced nodes -- disable each
+# dataset first to purge them.
+GRAPH_SYNC_ENABLED = bool_env("GRAPH_SYNC_ENABLED", False)
+# Seconds between sync passes. Each pass drains the change outbox, so this is
+# roughly how long an edit takes to reach the graph.
+GRAPH_SYNC_INTERVAL_SECONDS = int_env("GRAPH_SYNC_INTERVAL_SECONDS", 30)
+# Most outbox entries one pass handles; the rest wait for the next pass.
+GRAPH_SYNC_BATCH_SIZE = int_env("GRAPH_SYNC_BATCH_SIZE", 200)
+# Seconds between full reconciles of each enabled dataset, which repair any
+# drift between the store and the graph (a wiped graph, a dropped change). A
+# reconcile rewrites only records whose content changed, so it is cheap.
+GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS = int_env("GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS", 3600)
+# How many passes may fail on one change before it is dropped from the outbox
+# and left to the next reconcile. Failures reaching Neo4j at all never count.
+GRAPH_SYNC_MAX_ATTEMPTS = int_env("GRAPH_SYNC_MAX_ATTEMPTS", 5)
+# The Neo4j identity graph sync writes as, needed only on the Temporal worker.
+# Give it its own user with write access, so NEO4J_USER -- which runs the
+# Cypher users and agents send -- can stay read-only. When the user is empty,
+# graph sync falls back to NEO4J_USER/NEO4J_PASSWORD and logs a warning.
+GRAPH_SYNC_NEO4J_URI = str_env("GRAPH_SYNC_NEO4J_URI")  # empty: NEO4J_URI
+GRAPH_SYNC_NEO4J_USER = str_env("GRAPH_SYNC_NEO4J_USER")
+GRAPH_SYNC_NEO4J_PASSWORD = str_env("GRAPH_SYNC_NEO4J_PASSWORD")
+# Connect without credentials. Needed to reach a GRAPH_SYNC_NEO4J_URI other
+# than NEO4J_URI without a GRAPH_SYNC_NEO4J_USER: the query credentials are
+# never sent to a different server, and graph sync refuses to run instead.
+GRAPH_SYNC_NEO4J_NO_AUTH = bool_env("GRAPH_SYNC_NEO4J_NO_AUTH", False)
+# Whether graph sync creates its own constraints and indexes. Turn off when
+# GRAPH_SYNC_NEO4J_USER has no schema privilege, and create them with another
+# identity: `python -m reporting.commands.graph_sync_schema` prints them.
+GRAPH_SYNC_MANAGE_SCHEMA = bool_env("GRAPH_SYNC_MANAGE_SCHEMA", True)
+
 # Refuse graph__query calls when Neo4j reports a performance warning, or when a
 # non-index scan participates in a plan whose estimated row count crosses the
 # threshold below. The rejection returns the plan so an MCP caller can rewrite
@@ -1333,6 +1375,7 @@ CHAT_TURN_TIMEOUT_SECONDS = int_env("CHAT_TURN_TIMEOUT_SECONDS", 900)
 
 # Optional public browser origin used when MCP clients need to show a user an
 # approval URL. When unset, Seizu derives the origin from MCP_RESOURCE_URL.
+# Graph sync also writes it, as set, onto its SeizuInstance node (Temporal worker).
 SEIZU_PUBLIC_URL = str_env("SEIZU_PUBLIC_URL", "")
 
 # The JWT claim that contains the user's Seizu role name.
@@ -1433,7 +1476,9 @@ MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS = int_env("MCP_EXTERNAL_RATE_LIMIT_
 # is the only ownership claim the reaper acts on. Set it whenever the sandbox
 # credentials are shared with another Seizu installation (production and
 # staging on one E2B account, say) -- deployments that leave it unset share one
-# bucket and can therefore collect each other's sandboxes.
+# bucket and can therefore collect each other's sandboxes. Graph sync keys every
+# node it writes by it too, so set it whenever installations share a Neo4j
+# graph; changing it leaves the nodes written under the old id in the graph.
 SEIZU_DEPLOYMENT_ID = str_env("SEIZU_DEPLOYMENT_ID", "")
 
 # Set to true to enable the sandbox__delegate tool in the chat agent.

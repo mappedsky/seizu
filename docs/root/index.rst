@@ -30,6 +30,7 @@ Documentation
 * `Upgrade guide <https://mappedsky.com/seizu/install/upgrading.html>`_
 * `Dashboard configuration <https://mappedsky.com/seizu/install/dashboard.html>`_
 * `Spaces documentation <https://mappedsky.com/seizu/install/spaces.html>`_
+* `Graph sync documentation <https://mappedsky.com/seizu/install/graph-sync.html>`_
 * `CLI documentation <https://mappedsky.com/seizu/install/cli.html>`_
 * `Security guidance <https://mappedsky.com/seizu/install/security.html>`_
 * `Query Console <https://mappedsky.com/seizu/install/query-console.html>`_
@@ -55,6 +56,7 @@ Documentation
     install/upgrading
     install/dashboard
     install/spaces
+    install/graph-sync
     install/cli
     install/security
     install/query-console

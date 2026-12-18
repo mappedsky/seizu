@@ -14,6 +14,7 @@ async def test_run_worker_starts_and_exits_on_shutdown(mocker):
     mocker.patch("reporting.temporal_worker.Client.connect", AsyncMock(return_value=MagicMock()))
     mocker.patch("reporting.temporal_worker.session_reaper_schedule.reconcile", AsyncMock())
     mocker.patch("reporting.temporal_worker.remediation_reconcile_schedule.reconcile", AsyncMock())
+    mocker.patch("reporting.temporal_worker.graph_sync_schedule.reconcile", AsyncMock())
 
     mock_worker = AsyncMock()
     mocker.patch("reporting.temporal_worker.Worker", return_value=mock_worker)
@@ -73,6 +74,7 @@ async def test_the_worker_reconciles_the_session_reap_schedule(mocker):
     mocker.patch("reporting.temporal_worker.Worker", return_value=AsyncMock())
     reconcile = mocker.patch("reporting.temporal_worker.session_reaper_schedule.reconcile", AsyncMock())
     remediation = mocker.patch("reporting.temporal_worker.remediation_reconcile_schedule.reconcile", AsyncMock())
+    graph_sync = mocker.patch("reporting.temporal_worker.graph_sync_schedule.reconcile", AsyncMock())
 
     import reporting.temporal_worker as tw
 
@@ -84,6 +86,7 @@ async def test_the_worker_reconciles_the_session_reap_schedule(mocker):
 
     reconcile.assert_awaited_once()
     remediation.assert_awaited_once()
+    graph_sync.assert_awaited_once()
 
 
 async def test_bootstrap_installs_handlers(mocker):

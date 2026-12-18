@@ -1,0 +1,160 @@
+# Graph sync
+
+## Purpose
+
+Graph sync copies metadata about selected Seizu records into Neo4j, next to the data cartography
+loads, so they can be joined to the rest of the graph from Cypher, report panels, tools and the chat
+assistant. A synced report becomes a `SeizuReport` node with its id, name, version and space. A synced
+space becomes a `SeizuSpace` node, and its sub-spaces become `SeizuSubspace` nodes, linked to the
+reports filed in them.
+
+Report contents (markdown, captions and Cypher) are never copied to the graph. To find reports by
+their contents, use [report search](dashboard.html#searching-reports), which applies each user's own
+access to every report.
+
+## What it exposes
+
+**Neo4j has no per-record access control.** Everything graph sync writes can be read by anyone who can
+run Cypher against the graph. That includes users who can author Cypher that others run: report
+panels (`reports:write`), toolset tools (`tools:write`) and workflows (`workflows:write`), as well as
+`query:execute`. With the built-in roles, that means editors and admins.
+
+So graph sync only ever copies data that is fine for every one of those readers:
+
+- **Only public reports, and only their current version.** Private reports (drafts) are never synced.
+  If a report is made private or deleted, it is removed from the graph.
+- **Only listed fields.** Each dataset copies a fixed set of fields. Identities (who created or edited
+  a record), version comments and display settings are never copied.
+
+Each dataset is **off until an admin enables it**. The Graph Sync page lists what each dataset copies
+and leaves out, and which roles can read the graph. Enabling a dataset requires confirming that every
+one of those roles may read its data. Seizu records who confirmed it and when.
+
+| Dataset | Graph labels | Copies |
+|---------|--------------|--------|
+| Reports | `SeizuReport` | Public reports' id, name, current version number and when it was saved, linked to their space and sub-space |
+| Spaces | `SeizuSpace`, `SeizuSubspace` | Space and sub-space names and descriptions, linked to synced reports |
+
+## Querying synced nodes
+
+Every synced node belongs to one Seizu installation, represented by a `SeizuInstance` node with a
+`SEIZU_RESOURCE` relationship to each of them. Each node is keyed by the installation's
+`deployment_id` together with the id Seizu uses for the record, under the record's own name. No node
+has a plain `id` property, so a key is never confused with Neo4j's internal element id.
+
+| Label | Key | Other properties | Relationships |
+|-------|-----|------------------|---------------|
+| `SeizuInstance` | `deployment_id` | `public_url` | `SEIZU_RESOURCE` to every node below |
+| `SeizuReport` | `deployment_id`, `report_id` | `name`, `version`, `version_saved_at`, `space_id`, `subspace_id` | `SEIZU_IN_SPACE` to `SeizuSpace`, `SEIZU_IN_SUBSPACE` to `SeizuSubspace` |
+| `SeizuSpace` | `deployment_id`, `space_id` | `name`, `description` | |
+| `SeizuSubspace` | `deployment_id`, `subspace_id` | `name`, `space_id` | `SEIZU_PART_OF` to `SeizuSpace` |
+
+Every node except the instance also carries `seizu_dataset`, `seizu_content_hash` and
+`seizu_synced_at`, which graph sync uses to reconcile. For example, the public reports in each space
+of the production installation:
+
+```cypher
+MATCH (:SeizuInstance {deployment_id: 'prod'})-[:SEIZU_RESOURCE]->(r:SeizuReport)
+MATCH (r)-[:SEIZU_IN_SPACE]->(s:SeizuSpace)
+RETURN s.name AS space, collect(r.name) AS reports
+```
+
+### Several installations in one graph
+
+`deployment_id` is `SEIZU_DEPLOYMENT_ID`, or `default` when that is unset. Graph sync reads, links and
+deletes only its own installation's nodes, so installations that share a Neo4j graph, such as
+production and a staging copy restored from its database, must each set a different
+`SEIZU_DEPLOYMENT_ID` on the Temporal worker. Installations that leave it unset count as one and
+delete each other's nodes. `SEIZU_PUBLIC_URL`, when set on the worker, is written to the instance
+node's `public_url`.
+
+Changing `SEIZU_DEPLOYMENT_ID` starts a new installation in the graph: the nodes written under the old
+id stay. To remove them, disable every dataset and wait for the purge before changing it. The
+`SeizuInstance` node is removed once a purge leaves nothing linked to it.
+
+## Enabling it
+
+Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
+
+1. Set `GRAPH_SYNC_ENABLED=true` on the web service **and** the Temporal worker, then restart both.
+   This shows the **Graph Sync** page to admins and starts the sync schedule. It does not sync
+   anything yet.
+2. Open **Graph Sync** (requires `graph_sync:read`; `graph_sync:write` to change anything; both are
+   in `seizu-admin` only).
+3. Choose **Enable** on a dataset, review who can read the graph, and confirm. The next sync pass
+   copies the dataset's records into the graph.
+
+### Neo4j identity
+
+Give graph sync its own Neo4j user, so the user in `NEO4J_USER` can stay read-only. `NEO4J_USER` runs
+the Cypher that users, report panels, tools and the chat assistant send. If that user can also write,
+the database no longer backs up Seizu's query validation.
+
+On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_PASSWORD`, and
+`GRAPH_SYNC_NEO4J_URI` if it differs from `NEO4J_URI`. The user needs:
+
+- read and write access to nodes labelled `SeizuInstance`, `SeizuReport`, `SeizuSpace` and
+  `SeizuSubspace`, and to `SEIZU_*` relationships;
+- the right to create constraints and indexes, unless an administrator creates them (see below).
+
+If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to
+write, and the worker logs a warning when it starts syncing. It does this only when connecting to
+`NEO4J_URI` itself: if `GRAPH_SYNC_NEO4J_URI` names another server, set `GRAPH_SYNC_NEO4J_USER`, or
+`GRAPH_SYNC_NEO4J_NO_AUTH=true` if that server needs no credentials. Otherwise graph sync does not
+run, and the worker logs why at startup. Neo4j Community Edition has no role-based
+access control, so there every user can write and this separation is not available.
+
+To keep schema privileges away from graph sync too, set `GRAPH_SYNC_MANAGE_SCHEMA=false` and create
+the constraints and indexes as an administrator, after installing and after each upgrade:
+
+```bash
+python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <password>
+```
+
+Every statement is `IF NOT EXISTS`, so running it again is safe.
+
+## How changes reach the graph
+
+Every report and space change is recorded alongside the change itself, in the same database
+transaction. Every `GRAPH_SYNC_INTERVAL_SECONDS` (default 30), a sync pass applies the recorded
+changes: it reads each record's current state and writes or removes the record in the graph. So an
+edit usually reaches the graph within one interval.
+
+Every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` (default an hour), each dataset is also checked in
+full against the store, and anything that differs is repaired. The check rewrites only the records
+that changed, and restores any membership relationship that is missing or points at the wrong space. **Resync** on the Graph Sync page queues a full check for the next pass.
+
+If Neo4j is unreachable, the pass stops and the changes wait for the next one. A change that keeps
+failing for another reason is retried `GRAPH_SYNC_MAX_ATTEMPTS` times, then dropped and logged at
+error level. The next full check repairs it. The last failure of a full check is shown on the
+dataset.
+
+## Disabling it
+
+**Disable** on a dataset removes every node that dataset wrote on the next pass, ahead of any other
+waiting changes. Until a pass confirms the removal, the dataset shows **Purge pending** and its nodes
+are still readable in the graph. Disabling needs no confirmation.
+
+Setting `GRAPH_SYNC_ENABLED=false` stops syncing and removes the schedule, but **leaves synced nodes in
+the graph**. To remove them, disable each dataset first and wait for a pass, then turn the setting off.
+
+## Coexisting with cartography
+
+Graph sync only writes nodes with a `Seizu` label and relationships with a `SEIZU_` type, and only ever
+deletes its own nodes. Cartography's cleanup jobs never match them, and graph sync's deletes never
+touch cartography's data.
+
+## Settings
+
+| Setting | Default | Controls |
+|---------|---------|----------|
+| `GRAPH_SYNC_ENABLED` | `false` | Makes graph sync available and runs its schedule |
+| `GRAPH_SYNC_INTERVAL_SECONDS` | `30` | Seconds between sync passes |
+| `GRAPH_SYNC_BATCH_SIZE` | `200` | Most changes one pass applies |
+| `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` | `3600` | Seconds between full checks of each dataset |
+| `GRAPH_SYNC_MAX_ATTEMPTS` | `5` | Failed passes before a change is dropped and left to the full check |
+| `GRAPH_SYNC_NEO4J_URI` | `NEO4J_URI` | Neo4j that graph sync connects to (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_USER` | `NEO4J_USER` | Neo4j user graph sync writes as (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_PASSWORD` | `NEO4J_PASSWORD` | Its password (Temporal worker only) |
+| `GRAPH_SYNC_NEO4J_NO_AUTH` | `false` | Connect without credentials (Temporal worker only) |
+| `GRAPH_SYNC_MANAGE_SCHEMA` | `true` | Whether graph sync creates its own constraints and indexes |

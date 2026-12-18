@@ -96,6 +96,11 @@ class Permission(StrEnum):
     # Sandbox delegation
     SANDBOX_DELEGATE = "sandbox:delegate"
 
+    # Graph sync: which Seizu datasets are copied into the graph. Admin-only,
+    # because enabling a dataset exposes it to everyone with graph access.
+    GRAPH_SYNC_READ = "graph_sync:read"
+    GRAPH_SYNC_WRITE = "graph_sync:write"
+
 
 # ---------------------------------------------------------------------------
 # Built-in role permission sets (hierarchical: Admin ⊇ Editor ⊇ Viewer)
@@ -165,6 +170,8 @@ ADMIN_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.MODEL_PROFILES_READ,
         Permission.MODEL_PROFILES_WRITE,
         Permission.MODEL_PROFILES_DELETE,
+        Permission.GRAPH_SYNC_READ,
+        Permission.GRAPH_SYNC_WRITE,
     }
 )
 
@@ -228,6 +235,11 @@ def _expand_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:
         elif all(value in expanded for value in legacy_values):
             expanded.add(canonical)
     return frozenset(expanded)
+
+
+def expand_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:
+    """The permissions a stored permission list grants once aliases are applied."""
+    return _expand_permission_aliases(permissions)
 
 
 def _expand_workflow_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:

@@ -13,6 +13,7 @@ import Extension from '@mui/icons-material/Extension';
 import Psychology from '@mui/icons-material/Psychology';
 import AdminPanelSettings from '@mui/icons-material/AdminPanelSettings';
 import Tune from '@mui/icons-material/Tune';
+import Hub from '@mui/icons-material/Hub';
 import NavItem, { NavItemData } from 'src/components/NavItem';
 import Hidden from 'src/components/Hidden';
 import { useReportsList } from 'src/hooks/useReportsApi';
@@ -42,6 +43,8 @@ function DashboardSidebar({
   const chatSchedulesEnabled = useFeature('chat_schedules');
   const canScheduleChats =
     chatSchedulesEnabled && hasPermission('chat:schedule');
+  const canSeeGraphSync =
+    useFeature('graph_sync') && hasPermission('graph_sync:read');
   const logoSrc = collapsed
     ? theme.palette.mode === 'dark'
       ? '/static/images/logo-mark.svg'
@@ -137,6 +140,15 @@ function DashboardSidebar({
             href: '/app/model-profiles',
             icon: Tune,
             title: 'Model Profiles',
+          },
+        ]
+      : []),
+    ...(canSeeGraphSync
+      ? [
+          {
+            href: '/app/graph-sync',
+            icon: Hub,
+            title: 'Graph Sync',
           },
         ]
       : []),
