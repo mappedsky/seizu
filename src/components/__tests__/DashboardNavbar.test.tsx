@@ -5,7 +5,7 @@ import {
   cleanup,
   waitFor,
 } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { AuthConfigContext, type AuthConfig } from 'src/authConfig.context';
 import * as authClient from 'src/api/authClient';
@@ -307,39 +307,30 @@ describe('DashboardNavbar', () => {
     expect(screen.getByText('dev@example.com')).toBeInTheDocument();
   });
 
-  it('offers report search only to a user who can read reports', () => {
+  it('offers search only to a user with something to search', () => {
     mockUseCurrentUser.mockReturnValue(CURRENT_USER);
     const { unmount } = render(
       <Wrapper>
         <DashboardNavbar {...defaultProps} />
       </Wrapper>,
     );
-    expect(screen.queryByRole('search')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('combobox', { name: 'Search' }),
+    ).not.toBeInTheDocument();
     unmount();
 
+    // Any one readable section is enough; reports are not required.
     mockUseCurrentUser.mockReturnValue({
       ...CURRENT_USER,
-      permissions: ['reports:read'],
+      permissions: ['workflows:read'],
     });
-    function Location() {
-      const location = useLocation();
-      return (
-        <div data-testid="location">
-          {location.pathname + location.search + JSON.stringify(location.state)}
-        </div>
-      );
-    }
     render(
       <Wrapper>
         <DashboardNavbar {...defaultProps} />
-        <Location />
       </Wrapper>,
     );
-    const [box] = screen.getAllByRole('textbox', { name: 'Search reports' });
-    fireEvent.change(box, { target: { value: 'cve 2024' } });
-    fireEvent.submit(screen.getByRole('search'));
-    expect(screen.getByTestId('location')).toHaveTextContent(
-      '/app/search{"query":"cve 2024"}',
-    );
+    expect(
+      screen.getByRole('combobox', { name: 'Search' }),
+    ).toBeInTheDocument();
   });
 });

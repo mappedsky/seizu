@@ -1067,6 +1067,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search All
+         * @description Full-text search across reports, spaces, workflows, toolsets, plugins and scheduled chats.
+         *
+         *     Each section is searched only if the caller holds the permission its own
+         *     list route requires, and `sections` names those searched. Reports are
+         *     searched as by `/api/v1/search/reports`; other records by name and
+         *     description. Scheduled chats are found only by their owner.
+         */
+        post: operations["search_all_api_v1_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/search/suggest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suggest
+         * @description Records the caller can read whose names contain every word typed so far, for autocomplete.
+         *
+         *     A name starting with the text comes first, then one with a word starting
+         *     with it, then any other.
+         */
+        post: operations["suggest_api_v1_search_suggest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scheduled-queries": {
         parameters: {
             query?: never;
@@ -4214,7 +4262,7 @@ export interface components {
              * Segments
              * @description The snippet as runs of text, marking the words the search matched; joined, they are the snippet.
              */
-            segments?: components["schemas"]["ReportSearchSegment"][];
+            segments?: components["schemas"]["SearchSegment"][];
         };
         /**
          * ReportSearchRequest
@@ -4250,19 +4298,6 @@ export interface components {
             score: number;
             /** Matches */
             matches: components["schemas"]["ReportSearchMatch"][];
-        };
-        /**
-         * ReportSearchSegment
-         * @description A run of a snippet's text, and whether it is a word the search matched.
-         */
-        ReportSearchSegment: {
-            /** Text */
-            text: string;
-            /**
-             * Matched
-             * @default false
-             */
-            matched: boolean;
         };
         /**
          * ReportVersion
@@ -4303,6 +4338,65 @@ export interface components {
         ReportVersionListResponse: {
             /** Versions */
             versions: components["schemas"]["ReportVersion"][];
+        };
+        /**
+         * ResourceSearchResult
+         * @description A record other than a report that matched, with the text that matched marked.
+         */
+        ResourceSearchResult: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "space" | "subspace" | "workflow" | "toolset" | "tool" | "plugin" | "skill" | "scheduled_chat";
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "reports" | "spaces" | "workflows" | "toolsets" | "plugins" | "scheduled_chats";
+            /**
+             * Id
+             * @description The record's id: a space_id, workflow id, toolset_id, tool_id and so on.
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Name Segments
+             * @description The name as runs of text, marking the words the search matched.
+             */
+            name_segments?: components["schemas"]["SearchSegment"][];
+            /**
+             * Parent Id
+             * @description The record this one belongs to: a sub-space's space, a tool's toolset, a skill's plugin.
+             */
+            parent_id?: string | null;
+            /** Parent Name */
+            parent_name?: string | null;
+            /**
+             * Snippet
+             * @description The matching part of the description or prompt.
+             */
+            snippet?: string | null;
+            /**
+             * Segments
+             * @description The snippet as runs of text, marking the words the search matched.
+             */
+            segments?: components["schemas"]["SearchSegment"][];
+            /**
+             * Enabled
+             * @description Whether it is enabled, for kinds that can be disabled.
+             */
+            enabled?: boolean | null;
+            /** Updated At */
+            updated_at: string;
+            /** Updated By */
+            updated_by?: string | null;
+            /**
+             * Score
+             * @description Relevance; only meaningful relative to the other results of one search.
+             */
+            score: number;
         };
         /** RoleIdResponse */
         RoleIdResponse: {
@@ -4713,6 +4807,76 @@ export interface components {
              */
             groupid: string | null;
         };
+        /**
+         * SearchRequest
+         * @description A search across every kind of record the caller may read.
+         */
+        SearchRequest: {
+            /**
+             * Query
+             * @description Words to find. Quoted phrases, OR, and -word to exclude a word are supported.
+             */
+            query: string;
+            /**
+             * Limit
+             * @description Most results to return per section.
+             * @default 25
+             */
+            limit: number;
+        };
+        /** SearchResponse */
+        SearchResponse: {
+            /** Query */
+            query: string;
+            /**
+             * Sections
+             * @description The sections searched: those the caller may read.
+             */
+            sections: ("reports" | "spaces" | "workflows" | "toolsets" | "plugins" | "scheduled_chats")[];
+            /** Reports */
+            reports: components["schemas"]["ReportSearchResult"][];
+            /**
+             * Resources
+             * @description Best first within each section.
+             */
+            resources: components["schemas"]["ResourceSearchResult"][];
+            /**
+             * Truncated
+             * @description Sections with more matches than `limit`.
+             */
+            truncated?: ("reports" | "spaces" | "workflows" | "toolsets" | "plugins" | "scheduled_chats")[];
+        };
+        /**
+         * SearchSegment
+         * @description A run of a snippet's text, and whether it is a word the search matched.
+         */
+        SearchSegment: {
+            /** Text */
+            text: string;
+            /**
+             * Matched
+             * @default false
+             */
+            matched: boolean;
+        };
+        /** SearchSuggestion */
+        SearchSuggestion: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "report" | "space" | "subspace" | "workflow" | "toolset" | "tool" | "plugin" | "skill" | "scheduled_chat";
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Name Segments */
+            name_segments?: components["schemas"]["SearchSegment"][];
+            /** Parent Id */
+            parent_id?: string | null;
+            /** Parent Name */
+            parent_name?: string | null;
+        };
         /** SelectableModelProfile */
         SelectableModelProfile: {
             /** Profile Id */
@@ -5055,6 +5219,26 @@ export interface components {
         SubspaceListResponse: {
             /** Subspaces */
             subspaces: components["schemas"]["SubspaceItem"][];
+        };
+        /**
+         * SuggestRequest
+         * @description Names starting or containing what has been typed so far.
+         */
+        SuggestRequest: {
+            /** Query */
+            query: string;
+            /**
+             * Limit
+             * @default 8
+             */
+            limit: number;
+        };
+        /** SuggestResponse */
+        SuggestResponse: {
+            /** Query */
+            query: string;
+            /** Suggestions */
+            suggestions: components["schemas"]["SearchSuggestion"][];
         };
         /** SyncMetadataValuesResponse */
         SyncMetadataValuesResponse: {
@@ -7832,6 +8016,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReportSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_all_api_v1_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suggest_api_v1_search_suggest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestResponse"];
                 };
             };
             /** @description Validation Error */

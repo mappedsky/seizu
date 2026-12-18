@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Literal
 
@@ -48,7 +49,13 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchResult
+from reporting.schema.search import (
+    ReportSearchResult,
+    ResourceKind,
+    ResourceSearchResult,
+    SearchSuggestion,
+    SuggestionKind,
+)
 from reporting.schema.space_config import SpaceDeleteResult, SpaceListItem, SubspaceItem
 from reporting.services.report_store.base import ReportStore
 
@@ -467,6 +474,24 @@ async def search_reports(
     matches_per_report: int = 3,
 ) -> list[ReportSearchResult]:
     return await get_store().search_reports(query, user_id, limit=limit, matches_per_report=matches_per_report)
+
+
+async def search_resources(
+    query: str,
+    user_id: str | None,
+    kinds: Collection[ResourceKind],
+    limit: int = 25,
+) -> list[ResourceSearchResult]:
+    return await get_store().search_resources(query, user_id, kinds, limit=limit)
+
+
+async def suggest(
+    query: str,
+    user_id: str | None,
+    kinds: Collection[SuggestionKind],
+    limit: int = 8,
+) -> list[SearchSuggestion]:
+    return await get_store().suggest(query, user_id, kinds, limit=limit)
 
 
 async def pin_report(

@@ -31,6 +31,7 @@ Primary code: `reporting/services/report_store/`,
 | [STO-017](sto/sto-017.md) | KMS seals each value under its own data key, with a context that names only purpose and deployment |
 | [STO-018](sto/sto-018.md) | Report search is PostgreSQL full text, filtered by the caller's access |
 | [STO-019](sto/sto-019.md) | Search terms stay out of URLs and logs |
+| [STO-020](sto/sto-020.md) | Searching records other than reports |
 <!-- /decision-index -->
 
 ```{toctree}

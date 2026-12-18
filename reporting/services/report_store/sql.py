@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+from collections.abc import Collection
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -89,7 +90,16 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchMatch, ReportSearchResult, ReportSearchSegment, SearchTimeoutError
+from reporting.schema.search import (
+    ReportSearchMatch,
+    ReportSearchResult,
+    ResourceKind,
+    ResourceSearchResult,
+    SearchSegment,
+    SearchSuggestion,
+    SearchTimeoutError,
+    SuggestionKind,
+)
 from reporting.schema.space_config import (
     FILING_PRIVATE_REPORT_DETAIL,
     PRIVATISING_SPACE_MEMBER_DETAIL,
@@ -980,22 +990,72 @@ _SEARCH_HEADLINE_OPTIONS = (
 _SEARCH_WHOLE_OPTIONS = f'HighlightAll=true, StartSel="{_MATCH_START}", StopSel="{_MATCH_END}"'
 
 
-def _snippet_segments(marked: str) -> tuple[str, list[ReportSearchSegment]]:
+def _snippet_segments(marked: str) -> tuple[str, list[SearchSegment]]:
     """Split a marked snippet into its plain text and runs of matched and unmatched text."""
-    segments: list[ReportSearchSegment] = []
+    segments: list[SearchSegment] = []
     for index, part in enumerate(re.split(f"[{_MATCH_START}{_MATCH_END}]", marked)):
         if not part:
             continue
         matched = index % 2 == 1
         if segments and segments[-1].matched == matched:
-            segments[-1] = ReportSearchSegment(text=segments[-1].text + part, matched=matched)
+            segments[-1] = SearchSegment(text=segments[-1].text + part, matched=matched)
         else:
-            segments.append(ReportSearchSegment(text=part, matched=matched))
+            segments.append(SearchSegment(text=part, matched=matched))
     return "".join(s.text for s in segments), segments
 
 
 #: ``(report_id, report_score, kind, heading, snippet)``, best report first.
 _SearchHit = tuple[str, float, str, str | None, str]
+
+
+def _search_config() -> ColumnElement[Any]:
+    return literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
+
+
+def _prefix_tsquery(config: ColumnElement[Any], query: str) -> ColumnElement[Any]:
+    """The web-search syntax of ``query`` as a tsquery in which every term matches as a prefix."""
+    # Every term matches as a prefix: the English stemmer leaves acronym plurals
+    # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
+    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and cast
+    # straight back to tsquery. Not to_tsquery(): parsing the lexemes again
+    # splits hyphenated words and breaks phrase positions ("read-only access").
+    parsed = func.websearch_to_tsquery(config, query).cast(Text)
+    return func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g").cast(TSQUERY)
+
+
+async def _start_search(session: AsyncSession, tsquery: ColumnElement[Any]) -> bool:
+    """Bound the session's statements by the search timeout; False when ``tsquery`` can match nothing.
+
+    A query with no indexable positive term ("-foo", only stop words) cannot
+    use a GIN index, and its matches would be a scan; it finds nothing.
+    """
+    tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
+    if tree in ("", "T"):
+        return False
+    timeout_ms = max(0, int(settings.REPORT_SEARCH_TIMEOUT_SECONDS * 1000))
+    if timeout_ms:
+        # SET takes no bind parameters; the value is an int from settings.
+        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+    return True
+
+
+def _marked_snippet(config: ColumnElement[Any], value: Any, tsquery: ColumnElement[Any]) -> ColumnElement[Any]:
+    """``value`` with its matches marked: whole when short, else the fragments around them."""
+    # Short text is shown whole; ts_headline would trim it to fragments.
+    return case(
+        (
+            func.length(value) <= _SNIPPET_WHOLE_CHARS,
+            func.ts_headline(config, value, tsquery, _SEARCH_WHOLE_OPTIONS),
+        ),
+        else_=func.ts_headline(config, value, tsquery, _SEARCH_HEADLINE_OPTIONS),
+    )
+
+
+def _search_timed_out(exc: DBAPIError) -> bool:
+    return getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED
+
+
+_SEARCH_TIMEOUT_MESSAGE = "The search took too long and was stopped; try more specific words or a phrase."
 
 
 async def _search_report_chunks_postgres(
@@ -1007,23 +1067,10 @@ async def _search_report_chunks_postgres(
     their best chunk, keep the top ``limit`` reports and their best
     ``matches_per_report`` chunks, then build snippets for those rows only.
     """
-    config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
-    # Every term matches as a prefix: the English stemmer leaves acronym plurals
-    # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
-    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and cast
-    # straight back to tsquery. Not to_tsquery(): parsing the lexemes again
-    # splits hyphenated words and breaks phrase positions ("read-only access").
-    parsed = func.websearch_to_tsquery(config, query).cast(Text)
-    tsquery = func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g").cast(TSQUERY)
-    # A query with no indexable positive term ("-foo", only stop words) cannot
-    # use the GIN index, and its matches would be a scan; it finds nothing.
-    tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
-    if tree in ("", "T"):
+    config = _search_config()
+    tsquery = _prefix_tsquery(config, query)
+    if not await _start_search(session, tsquery):
         return []
-    timeout_ms = max(0, int(settings.REPORT_SEARCH_TIMEOUT_SECONDS * 1000))
-    if timeout_ms:
-        # SET takes no bind parameters; the value is an int from settings.
-        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
 
     vector: ColumnElement[Any] = literal_column("report_search_chunks.search_vector")
     chunk = ReportSearchChunkRecord
@@ -1075,21 +1122,12 @@ async def _search_report_chunks_postgres(
             col(chunk.id),
             col(chunk.kind),
             col(chunk.heading),
-            # Short text is shown whole; ts_headline would trim it to fragments.
-            case(
-                (
-                    func.length(col(chunk.text)) <= _SNIPPET_WHOLE_CHARS,
-                    func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_WHOLE_OPTIONS),
-                ),
-                else_=func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_HEADLINE_OPTIONS),
-            ),
+            _marked_snippet(config, col(chunk.text), tsquery),
         ).where(col(chunk.id).in_([row[0] for row in ranked]))
         snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
     except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
-            raise SearchTimeoutError(
-                "The search took too long and was stopped; try more specific words or a phrase."
-            ) from exc
+        if _search_timed_out(exc):
+            raise SearchTimeoutError(_SEARCH_TIMEOUT_MESSAGE) from exc
         raise
     return [
         (report_id, float(score), *snippets[chunk_id]) for chunk_id, report_id, score in ranked if chunk_id in snippets
@@ -2410,6 +2448,34 @@ class SQLModelReportStore(ReportStore):
                 ReportSearchMatch(kind=kind, heading=heading, snippet=plain, segments=segments)
             )
         return list(results.values())
+
+    async def search_resources(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[ResourceKind],
+        limit: int = 25,
+    ) -> list[ResourceSearchResult]:
+        # Imported here: the module reads this one's records and helpers.
+        from reporting.services.report_store import resource_search
+
+        engine = _get_engine()
+        async with AsyncSession(engine) as session:
+            return await resource_search.search_resources(
+                session, query, user_id, kinds, limit, postgres=engine.dialect.name == "postgresql"
+            )
+
+    async def suggest(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[SuggestionKind],
+        limit: int = 8,
+    ) -> list[SearchSuggestion]:
+        from reporting.services.report_store import resource_search
+
+        async with AsyncSession(_get_engine()) as session:
+            return await resource_search.suggest(session, query, user_id, kinds, limit)
 
     async def pin_report(
         self,

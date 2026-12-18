@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import ToolsetTools from 'src/pages/ToolsetTools';
@@ -124,6 +131,36 @@ describe('ToolsetTools', () => {
     expect(screen.getByText('Recent CVEs')).toBeInTheDocument();
     expect(screen.getByText('v3')).toBeInTheDocument();
     expect(screen.getByText('bob')).toBeInTheDocument();
+  });
+
+  it('opens the tool a search result links to, until it is closed', async () => {
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: '/app/toolsets/security_tools/tools',
+            state: { openId: 'recent_cves' },
+          },
+        ]}
+      >
+        <ThemeProvider theme={theme}>
+          <Routes>
+            <Route
+              path="/app/toolsets/:toolsetId/tools"
+              element={<ToolsetTools />}
+            />
+          </Routes>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(
+      within(dialog).getByText('MATCH (c:CVE) RETURN c LIMIT 10'),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
   });
 
   it('opens the editor page to create a tool', () => {

@@ -160,11 +160,28 @@ Click **Save version** to commit your changes. Every save creates a new numbered
 
 Choose **Delete** from the ⋮ menu in the Reports list and confirm. This permanently removes the report and all its versions. If the report is pinned, unpin it first. If the report is currently set as the dashboard, set another public report as the dashboard before deleting it.
 
-### Searching reports
+### Searching
 
-The search box in the top bar opens the **Search** page (`/app/search`), which lists matching reports
-and where each one matched. The page keeps what you searched for out of its address, so a search
-cannot be bookmarked or shared as a link; Back and Forward still return to earlier searches.
+The search box in the top bar finds reports, spaces and sub-spaces, workflows, toolsets and tools,
+agent plugins and skills, and your own scheduled chats. Each section is searched only if you have
+the permission its own page needs (`reports:read`, `spaces:read`, `workflows:read`,
+`toolsets:read` and `tools:read`, `plugins:read`, `chat:schedule`), so search never shows a name you
+could not open.
+
+While you type, the box suggests records whose names contain every word typed so far; choose one to
+go straight to it. Press Enter to open the **Search** page (`/app/search`), which has a tab for each
+section with its number of matches. The **All** tab shows the best few of each section, and a
+report's result shows where in the report it matched. The page keeps what you searched for out of
+its address, so a search cannot be bookmarked or shared as a link; Back and Forward still return to
+earlier searches.
+
+`POST /api/v1/search` with `{"query": "<words>", "limit": 25}` searches every section you may read and
+returns up to `limit` results in each, naming the sections searched and those with more matches.
+Records other than reports are matched on their names and descriptions (a scheduled chat's prompt),
+never on the Cypher, instructions or scripts they run. `POST /api/v1/search/suggest` with
+`{"query": "<text>"}` returns the names the box suggests.
+
+#### Searching reports
 
 `POST /api/v1/search/reports` with `{"query": "<words>", "limit": 10}` (and the `reports__search` MCP
 tool, which the chat assistant can use) searches the current version of every report you can see: its name, row headings, panel

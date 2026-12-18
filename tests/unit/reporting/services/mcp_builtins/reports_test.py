@@ -729,7 +729,7 @@ async def test_reports_update_visibility_rejects_privatising_a_space_member():
 
 
 async def test_reports_search_searches_as_the_caller():
-    from reporting.schema.search import ReportSearchMatch, ReportSearchResult, ReportSearchSegment
+    from reporting.schema.search import ReportSearchMatch, ReportSearchResult, SearchSegment
 
     hit = ReportSearchResult(
         report=_report_list_item(name="Exposure"),
@@ -739,7 +739,7 @@ async def test_reports_search_searches_as_the_caller():
                 kind="markdown",
                 heading="Ingress",
                 snippet="load balancers",
-                segments=[ReportSearchSegment(text="load balancers", matched=True)],
+                segments=[SearchSegment(text="load balancers", matched=True)],
             )
         ],
     )

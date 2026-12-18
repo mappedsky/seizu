@@ -371,6 +371,10 @@ that changes a report's name or config calls `_index_report_text` in its
 transaction, under the report's row lock; bump `report_text.INDEX_VERSION` when
 what is extracted changes. REST and MCP share `ReportSearchRequest`. Search terms never go in a
 URL the UI builds, and are redacted from the access log and spans ([STO-019](docs/root/dev/decisions/sto/sto-019.md)).
+`POST /api/v1/search` and `/search/suggest` (`services/search.py`, `report_store/resource_search.py`)
+add the other kinds, each gated by its own list route's permission and matched on name and
+description only ([STO-020](docs/root/dev/decisions/sto/sto-020.md)); a new searchable kind goes in
+`SOURCES`, `KIND_PERMISSIONS` and the frontend's `searchKinds.ts`.
 
 ### Authentication and RBAC
 
