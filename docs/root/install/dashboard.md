@@ -162,8 +162,9 @@ Choose **Delete** from the ⋮ menu in the Reports list and confirm. This perman
 
 ### Searching reports
 
-`GET /api/v1/search/reports?query=<words>` (and the `reports__search` MCP tool, which the chat
-assistant can use) searches the current version of every report you can see: its name, row headings, panel
+The search box in the top bar opens the **Search** page (`/app/search`), which lists matching reports
+and where each one matched. `GET /api/v1/search/reports?query=<words>` (and the `reports__search` MCP
+tool, which the chat assistant can use) searches the current version of every report you can see: its name, row headings, panel
 captions, markdown and the Cypher it runs. Private reports are found only by their owner. It needs
 `reports:read`.
 

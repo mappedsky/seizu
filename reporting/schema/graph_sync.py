@@ -6,7 +6,9 @@ from pydantic import BaseModel, Field
 
 #: What an outbox row names. ``dataset`` rows ask for a whole dataset to be
 #: reconciled (backfilled when enabled, purged when disabled).
-GraphSyncEntityType = Literal["report", "space", "subspace", "dataset"]
+GraphSyncEntityType = Literal[
+    "report", "space", "subspace", "workflow", "toolset", "tool", "plugin", "remediation", "dataset"
+]
 
 
 class GraphSyncEvent(BaseModel):

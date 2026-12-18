@@ -34,6 +34,7 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-018](wf/wf-018.md) | The graph gets metadata; report text stays in PostgreSQL |
 | [WF-019](wf/wf-019.md) | Graph sync writes with its own Neo4j identity |
 | [WF-020](wf/wf-020.md) | Graph sync nodes belong to an installation |
+| [WF-021](wf/wf-021.md) | A remediation addresses the findings in its own repository |
 <!-- /decision-index -->
 
 ```{toctree}

@@ -9,13 +9,22 @@ from reporting.services.graph_sync.datasets import ALL_LABELS, DATASETS
 
 
 def _cypher_constants() -> dict[str, str]:
+    """Every Cypher statement graph.py defines, named for the failure message."""
     found: dict[str, str] = {}
     for name, value in vars(graph).items():
         if not name.isupper() or name == "SCHEMA_STATEMENTS":
             continue
-        values = {name: value} if isinstance(value, str) else {}
-        if isinstance(value, tuple):
+        values: dict[str, str] = {}
+        if isinstance(value, str):
+            values = {name: value}
+        elif isinstance(value, tuple):
             values = {f"{name}[{i}]": v for i, v in enumerate(value) if isinstance(v, str)}
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(item, str):
+                    values[f"{name}[{key}]"] = item
+                elif isinstance(item, tuple):
+                    values.update({f"{name}[{key}][{i}]": v for i, v in enumerate(item) if isinstance(v, str)})
         found.update({key: v for key, v in values.items() if "MATCH" in v or "MERGE" in v})
     return found
 
@@ -26,9 +35,13 @@ _REL_TYPES = re.compile(r"\[\s*\w*\s*:\s*([A-Z_|]+)")
 
 
 def test_the_statements_were_found():
-    assert {"DELETE_REPORT", "DELETE_SPACE", "DELETE_SUBSPACE", "PURGE_BATCH_TEMPLATE"} <= set(_STATEMENTS)
-    assert sum(name.startswith("REPAIR_LINK_STATEMENTS[") for name in _STATEMENTS) == 9
-    assert {"UPSERT_INSTANCE", "DELETE_INSTANCE_IF_EMPTY"} <= set(_STATEMENTS)
+    for label in ALL_LABELS:
+        assert {f"UPSERT[{label}]", f"DELETE[{label}]"} <= set(_STATEMENTS), label
+    assert {"PURGE_BATCH_TEMPLATE", "UPSERT_INSTANCE", "DELETE_INSTANCE_IF_EMPTY"} <= set(_STATEMENTS)
+    links = sum(len(spec.links) for spec in graph.NODE_SPECS.values())
+    # A stale and a missing repair per link, an instance repair per label, and the ontology repairs.
+    expected = 2 * links + len(graph.NODE_SPECS) + len(graph.ONTOLOGY_LINK_REPAIRS)
+    assert sum(name.startswith("REPAIR_LINK_STATEMENTS[") for name in _STATEMENTS) == expected
 
 
 @pytest.mark.parametrize("name", sorted(_STATEMENTS))
@@ -37,7 +50,22 @@ def test_every_label_a_statement_names_is_a_seizu_label(name):
     statement = _STATEMENTS[name].replace("{label}", "SeizuReport")
     labels = {label for group in _NODE_LABELS.findall(statement) for label in group.split("|")}
     assert labels, name
-    assert labels <= graph.OWNED_LABELS, (name, labels - graph.OWNED_LABELS)
+    allowed = graph.OWNED_LABELS | graph.ONTOLOGY_LABELS
+    assert labels <= allowed, (name, labels - allowed)
+
+
+_ONTOLOGY_VARS = re.compile(r"\(\s*(\w+)\s*:\s*(" + "|".join(sorted(graph.ONTOLOGY_LABELS)) + r")\b")
+
+
+@pytest.mark.parametrize("name", sorted(_STATEMENTS))
+def test_a_cartography_node_is_only_ever_matched(name):
+    """Graph sync never creates, changes or deletes a node it does not own."""
+    statement = _STATEMENTS[name]
+    for var, label in _ONTOLOGY_VARS.findall(statement):
+        assert not re.search(rf"\b(SET|REMOVE|DELETE)\s+{var}\b", statement), (name, var)
+        assert not re.search(rf"MERGE\s*\(\s*{var}\s*:", statement), (name, var)
+        assert not re.search(rf"\bSET\b[^\n]*\b{var}\b", statement), (name, var)
+        assert re.search(rf"MATCH\s*\(\s*{var}\s*:\s*{label}\b", statement) or var == "other", (name, var)
 
 
 @pytest.mark.parametrize("name", sorted(_STATEMENTS))
@@ -80,14 +108,37 @@ async def test_purge_deletes_in_batches_until_a_short_one(mocker):
     assert params["dataset"] == "reports" and params["deployment_id"] == "prod"
 
 
-async def test_a_report_upsert_is_one_transaction(mocker):
+@pytest.mark.parametrize("label", sorted(graph.NODE_SPECS))
+async def test_an_upsert_and_its_links_are_one_transaction(mocker, label):
     from reporting.services.graph_sync.projection import NodeProjection
 
     run_write = mocker.patch.object(graph.neo4j_client, "run_write")
-    await graph.upsert_report(NodeProjection(node_id="r1", props={"report_id": "r1"}))
+    await graph.upsert(NodeProjection(label=label, node_id="x1", props={graph.KEY_PROPERTIES[label]: "x1"}))
     assert run_write.await_count == 1
     statements = [s for s, _ in run_write.await_args.args[0]]
-    assert statements == [graph.UPSERT_REPORT, graph.LINK_REPORT_TO_SPACES]
+    assert statements == [graph.UPSERT[label], *graph.LINKS[label]]
+
+
+def test_a_node_is_linked_both_ways_whichever_is_written_first():
+    """Each link is set from its source's upsert and from its target's."""
+    for label, spec in graph.NODE_SPECS.items():
+        for link in spec.links:
+            assert any(f"[:{link.rel}]" in s and f"(n:{label}" in s for s in graph.LINKS[label]), (label, link)
+            assert any(f"[:{link.rel}]" in s and f"(t:{link.target}" in s for s in graph.LINKS[link.target]), (
+                label,
+                link,
+            )
+
+
+async def test_an_unknown_label_is_refused_before_any_write(mocker):
+    from reporting.services.graph_sync.projection import NodeProjection
+
+    run_write = mocker.patch.object(graph.neo4j_client, "run_write")
+    with pytest.raises(ValueError):
+        await graph.upsert(NodeProjection(label="GitHubRepository", node_id="x", props={}))
+    with pytest.raises(ValueError):
+        await graph.delete("CVE", "x")
+    run_write.assert_not_awaited()
 
 
 async def test_repair_links_runs_each_repair_until_a_short_batch(mocker):
@@ -114,9 +165,7 @@ async def test_schema_is_left_alone_when_not_managed(mocker):
 
 def test_nodes_are_keyed_by_named_ids_never_a_bare_id():
     # A bare `id` property reads as Neo4j's own element id in every graph tool.
-    statements = [v for v in vars(graph).values() if isinstance(v, str)]
-    statements += [m for v in vars(graph).values() if isinstance(v, tuple) for m in v if isinstance(m, str)]
-    for statement in statements:
+    for statement in [*_STATEMENTS.values(), *graph.SCHEMA_STATEMENTS]:
         assert not re.search(r"\{id:|\.id\b", statement), statement
     assert set(graph.KEY_PROPERTIES) == set(ALL_LABELS)
 
@@ -127,9 +176,9 @@ def test_every_statement_stays_inside_this_installation(name):
     assert "$deployment_id" in _STATEMENTS[name], name
 
 
-@pytest.mark.parametrize("name", ["UPSERT_REPORT", "UPSERT_SPACE", "UPSERT_SUBSPACE"])
-def test_every_upserted_node_hangs_from_the_instance(name):
-    statement = getattr(graph, name)
+@pytest.mark.parametrize("label", sorted(graph.NODE_SPECS))
+def test_every_upserted_node_hangs_from_the_instance(label):
+    statement = graph.UPSERT[label]
     assert "MERGE (i:SeizuInstance {deployment_id: $deployment_id})" in statement
     assert "MERGE (i)-[:SEIZU_RESOURCE]->" in statement
 
@@ -146,7 +195,7 @@ async def test_an_upsert_writes_the_installation_into_the_node(mocker):
 
     mocker.patch("reporting.settings.SEIZU_DEPLOYMENT_ID", "prod")
     run_write = mocker.patch.object(graph.neo4j_client, "run_write")
-    await graph.upsert_space(NodeProjection(node_id="s1", props={"space_id": "s1"}))
+    await graph.upsert(NodeProjection(label="SeizuSpace", node_id="s1", props={"space_id": "s1"}))
     (upsert, upsert_params), *links = run_write.await_args.args[0]
     # SET n = $props replaces every property: the key's installation half must be in it.
     assert upsert_params["props"] == {"space_id": "s1", "deployment_id": "prod"}
@@ -160,3 +209,17 @@ async def test_the_instance_carries_the_public_url_when_set(mocker):
     await graph.upsert_instance()
     ((_, params),) = run_write.await_args.args[0]
     assert params["deployment_id"] == "default" and params["public_url"] is None
+
+
+_DEPRECATED_FEED = "NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')"
+
+
+@pytest.mark.parametrize("name", sorted(n for n, s in _STATEMENTS.items() if "(c:CVE" in s))
+def test_no_edge_keeps_a_deprecated_cve_feed_node_alive(name):
+    """Cartography deletes a plain cartography:cve node only while nothing else links to it."""
+    assert _DEPRECATED_FEED in _STATEMENTS[name], name
+
+
+def test_the_cve_statements_were_found():
+    # The link and its repair, each reachable under more than one name.
+    assert len({s for s in _STATEMENTS.values() if "(c:CVE" in s}) == 2

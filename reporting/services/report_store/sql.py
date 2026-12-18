@@ -1729,6 +1729,7 @@ class SQLModelReportStore(ReportStore):
                     record.updated_at = now
                 session.add(record)
                 try:
+                    _enqueue_graph_sync(session, "remediation", record.remediation_id)
                     await session.commit()
                 except IntegrityError:
                     # Another writer recorded the same pull request first: go
@@ -1799,6 +1800,7 @@ class SQLModelReportStore(ReportStore):
                 setattr(record, key, value)
             record.updated_at = datetime.now(UTC).isoformat()
             session.add(record)
+            _enqueue_graph_sync(session, "remediation", remediation_id)
             await session.commit()
             await session.refresh(record)
             return RemediationPullRequest.model_validate(record.model_dump())
@@ -2554,6 +2556,7 @@ class SQLModelReportStore(ReportStore):
                     comment=None,
                 )
             )
+            _enqueue_graph_sync(session, "workflow", record.scheduled_query_id)
             await session.commit()
         return ScheduledQueryItem(
             scheduled_query_id=sq_id,
@@ -2646,6 +2649,7 @@ class SQLModelReportStore(ReportStore):
                     comment=comment,
                 )
             )
+            _enqueue_graph_sync(session, "workflow", record.scheduled_query_id)
             await session.commit()
         return ScheduledQueryItem(
             scheduled_query_id=sq_id,
@@ -2832,6 +2836,7 @@ class SQLModelReportStore(ReportStore):
             for ver in result.scalars().all():
                 await session.delete(ver)
             await session.delete(record)
+            _enqueue_graph_sync(session, "workflow", sq_id)
             await session.commit()
         return True
 
@@ -3463,6 +3468,7 @@ class SQLModelReportStore(ReportStore):
                     comment=None,
                 )
             )
+            _enqueue_graph_sync(session, "toolset", record.toolset_id)
             await session.commit()
         return ToolsetListItem(
             toolset_id=toolset_id,
@@ -3512,6 +3518,7 @@ class SQLModelReportStore(ReportStore):
                     comment=comment,
                 )
             )
+            _enqueue_graph_sync(session, "toolset", record.toolset_id)
             await session.commit()
         return ToolsetListItem(
             toolset_id=toolset_id,
@@ -3540,6 +3547,7 @@ class SQLModelReportStore(ReportStore):
                 for ver in versions_result.scalars().all():
                     await session.delete(ver)
                 await session.delete(tool_record)
+                _enqueue_graph_sync(session, "tool", tool_record.tool_id)
 
             # Delete all toolset versions
             ts_versions_stmt = select(ToolsetVersionRecord).where(ToolsetVersionRecord.toolset_id == toolset_id)
@@ -3548,6 +3556,7 @@ class SQLModelReportStore(ReportStore):
                 await session.delete(ts_ver)
 
             await session.delete(record)
+            _enqueue_graph_sync(session, "toolset", toolset_id)
             await session.commit()
         return True
 
@@ -3679,6 +3688,7 @@ class SQLModelReportStore(ReportStore):
                     comment=None,
                 )
             )
+            _enqueue_graph_sync(session, "tool", record.tool_id)
             await session.commit()
         return ToolItem(
             tool_id=tool_id,
@@ -3739,6 +3749,7 @@ class SQLModelReportStore(ReportStore):
                     comment=comment,
                 )
             )
+            _enqueue_graph_sync(session, "tool", record.tool_id)
             await session.commit()
         return ToolItem(
             tool_id=tool_id,
@@ -3765,6 +3776,7 @@ class SQLModelReportStore(ReportStore):
             for ver in result.scalars().all():
                 await session.delete(ver)
             await session.delete(record)
+            _enqueue_graph_sync(session, "tool", tool_id)
             await session.commit()
         return True
 
@@ -4514,6 +4526,7 @@ class SQLModelReportStore(ReportStore):
                     )
                 )
             try:
+                _enqueue_graph_sync(session, "plugin", plugin_id)
                 await session.commit()
             except IntegrityError as exc:
                 # Two first publishes of the same plugin race past the row lock,
@@ -4546,6 +4559,7 @@ class SQLModelReportStore(ReportStore):
             record.updated_by = updated_by
             session.add(record)
             result = self._plugin_item(record)
+            _enqueue_graph_sync(session, "plugin", plugin_id)
             await session.commit()
             return result
 
@@ -4587,6 +4601,7 @@ class SQLModelReportStore(ReportStore):
                     blob = await session.get(PluginBlobRecord, sha256)
                     if blob is not None:
                         await session.delete(blob)
+            _enqueue_graph_sync(session, "plugin", plugin_id)
             await session.commit()
             return True
 
@@ -4731,6 +4746,7 @@ class SQLModelReportStore(ReportStore):
             record.enabled = enabled
             session.add(record)
             result = self._plugin_skill(record)
+            _enqueue_graph_sync(session, "plugin", plugin_id)
             await session.commit()
             return result
 

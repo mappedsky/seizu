@@ -1,9 +1,10 @@
-import { useContext, useState } from 'react';
+import { FormEvent, useContext, useState } from 'react';
 import {
   AppBar,
   AppBarProps,
   Box,
   IconButton,
+  InputBase,
   ListItemIcon,
   ListItemText,
   Menu,
@@ -15,6 +16,8 @@ import {
 import LogoutIcon from '@mui/icons-material/Logout';
 import MenuIcon from '@mui/icons-material/Menu';
 import MenuOpenIcon from '@mui/icons-material/MenuOpen';
+import SearchIcon from '@mui/icons-material/Search';
+import { alpha } from '@mui/material/styles';
 
 import { logout } from 'src/api/authClient';
 import { AuthConfigContext } from 'src/authConfig.context';
@@ -24,10 +27,71 @@ import {
   DASHBOARD_SIDEBAR_WIDTH_VAR,
 } from 'src/components/dashboardLayoutConstants';
 import { getUserAvatarSeed, getUserDisplayName } from 'src/utils/userDisplay';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { SEARCH_QUERY_MAX_CHARS } from 'src/hooks/useReportSearch';
 import Hidden from './Hidden';
 import Logo from './Logo';
 import UserAvatar from './UserAvatar';
+
+/** Opens the search page; below sm it is an icon that goes straight there. */
+function NavbarSearch() {
+  const navigate = useNavigate();
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const value = new FormData(form).get('q');
+    const query = typeof value === 'string' ? value.trim() : '';
+    navigate(
+      query ? `/app/search?q=${encodeURIComponent(query)}` : '/app/search',
+    );
+    form.reset();
+  };
+  return (
+    <>
+      <Box
+        component="form"
+        role="search"
+        onSubmit={handleSubmit}
+        sx={(theme) => ({
+          display: { xs: 'none', sm: 'flex' },
+          alignItems: 'center',
+          gap: 1,
+          ml: 2,
+          px: 1.5,
+          width: { sm: 220, md: 320 },
+          borderRadius: 1,
+          bgcolor: alpha(theme.palette.common.white, 0.08),
+          '&:focus-within': {
+            bgcolor: alpha(theme.palette.common.white, 0.14),
+          },
+        })}
+      >
+        <SearchIcon fontSize="small" />
+        <InputBase
+          name="q"
+          placeholder="Search reports"
+          sx={{ color: 'inherit', flex: 1 }}
+          inputProps={{
+            'aria-label': 'Search reports',
+            maxLength: SEARCH_QUERY_MAX_CHARS,
+          }}
+        />
+      </Box>
+      <Box sx={{ display: { xs: 'flex', sm: 'none' } }}>
+        <Tooltip title="Search reports">
+          <IconButton
+            aria-label="Search reports"
+            color="inherit"
+            component={RouterLink}
+            to="/app/search"
+          >
+            <SearchIcon />
+          </IconButton>
+        </Tooltip>
+      </Box>
+    </>
+  );
+}
 
 interface DashboardNavbarProps extends Omit<AppBarProps, 'children'> {
   onMobileNavOpen: () => void;
@@ -63,6 +127,9 @@ function DashboardNavbar({
     window.location.assign(postLogoutUrl ?? '/logged-out');
   };
 
+  // Read off the user already loaded here rather than a second hook: search
+  // needs reports:read, and the box is useless without it.
+  const canSearch = !!currentUser?.permissions?.includes('reports:read');
   const userName = getUserDisplayName(currentUser);
   const userAvatarSeed = getUserAvatarSeed(currentUser);
 
@@ -122,6 +189,7 @@ function DashboardNavbar({
             </Tooltip>
           </Hidden>
         )}
+        {canSearch && <NavbarSearch />}
         <Box sx={{ flexGrow: 1 }} />
         {currentUser && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 1 }}>

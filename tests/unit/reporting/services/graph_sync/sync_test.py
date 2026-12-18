@@ -48,6 +48,17 @@ class _Fixture:
             "list_public_report_graph_metadata": [],
             "list_spaces": [],
             "list_all_subspaces": [],
+            "get_scheduled_query": None,
+            "get_toolset": None,
+            "get_tool": None,
+            "get_plugin": None,
+            "get_remediation_pull_request": None,
+            "list_scheduled_queries": [],
+            "list_toolsets": [],
+            "list_tools": [],
+            "list_plugins": [],
+            "list_plugin_skills": [],
+            "list_remediation_pull_requests": [],
         }
         for name in (
             *store_returns,
@@ -60,12 +71,8 @@ class _Fixture:
             )
         for name in (
             "ensure_schema",
-            "upsert_report",
-            "delete_report",
-            "upsert_space",
-            "delete_space",
-            "upsert_subspace",
-            "delete_subspace",
+            "upsert",
+            "delete",
             "purge",
             "upsert_instance",
             "delete_instance_if_empty",
@@ -77,6 +84,13 @@ class _Fixture:
         self.graph["list_synced"] = stack.enter_context(
             patch.object(sync.graph, "list_synced", AsyncMock(return_value={}))
         )
+
+    def upserted(self, label: str) -> list[str]:
+        """Node ids written under ``label``, in order."""
+        return [c.args[0].node_id for c in self.graph["upsert"].await_args_list if c.args[0].label == label]
+
+    def deleted(self, label: str) -> list[str]:
+        return [c.args[1] for c in self.graph["delete"].await_args_list if c.args[0] == label]
 
 
 @pytest.fixture
@@ -94,7 +108,9 @@ def harness():
         return _Fixture(stack, events, states)
 
     yield build
-    for stack in stacks:
+    # Last opened, first closed: a test that builds twice patches the same names
+    # twice, and unwinding in order would leave the first build's mocks in place.
+    for stack in reversed(stacks):
         stack.close()
 
 
@@ -108,8 +124,7 @@ async def test_a_disabled_feature_does_nothing(harness):
 async def test_a_public_report_change_is_written(harness):
     fx = harness([_event(1, "report", "r1"), _event(2, "report", "r1")], [_state("reports")])
     result = await sync.run_pass()
-    fx.graph["upsert_report"].assert_awaited_once()
-    assert fx.graph["upsert_report"].await_args.args[0].node_id == "r1"
+    assert fx.upserted("SeizuReport") == ["r1"]
     # Two rows for one report: one application, both rows removed.
     fx.store["delete_graph_sync_events"].assert_any_await([1, 2])
     assert result.events_applied == 2
@@ -119,23 +134,23 @@ async def test_a_report_made_private_is_deleted_not_refreshed(harness):
     fx = harness([_event(1, "report", "r1")], [_state("reports")])
     fx.store["get_public_report_graph_metadata"].return_value = _report(scope="private")
     await sync.run_pass()
-    fx.graph["delete_report"].assert_awaited_once_with("r1")
-    fx.graph["upsert_report"].assert_not_awaited()
+    assert fx.deleted("SeizuReport") == ["r1"]
+    assert fx.upserted("SeizuReport") == []
 
 
 async def test_a_deleted_report_is_deleted(harness):
     fx = harness([_event(1, "report", "r1")], [_state("reports")])
     fx.store["get_public_report_graph_metadata"].return_value = None
     await sync.run_pass()
-    fx.graph["delete_report"].assert_awaited_once_with("r1")
+    assert fx.deleted("SeizuReport") == ["r1"]
 
 
 @pytest.mark.parametrize("states", [[], [_state("reports", enabled=False)]])
 async def test_changes_to_a_disabled_dataset_are_discarded(harness, states):
     fx = harness([_event(1, "report", "r1")], states)
     result = await sync.run_pass()
-    fx.graph["upsert_report"].assert_not_awaited()
-    fx.graph["delete_report"].assert_not_awaited()
+    assert fx.upserted("SeizuReport") == []
+    assert fx.deleted("SeizuReport") == []
     fx.store["delete_graph_sync_events"].assert_any_await([1])
     assert result.events_applied == 1
 
@@ -145,8 +160,8 @@ async def test_enabling_a_dataset_backfills_it_and_absorbs_its_entity_changes(ha
     fx.store["list_public_report_graph_metadata"].return_value = [_report("r1"), _report("r2")]
     fx.graph["list_synced"].return_value = {"stale": "x"}
     result = await sync.run_pass()
-    assert {c.args[0].node_id for c in fx.graph["upsert_report"].await_args_list} == {"r1", "r2"}
-    fx.graph["delete_report"].assert_awaited_once_with("stale")
+    assert set(fx.upserted("SeizuReport")) == {"r1", "r2"}
+    assert fx.deleted("SeizuReport") == ["stale"]
     # r9's own change is covered by the reconcile: not applied separately.
     fx.store["get_public_report_graph_metadata"].assert_not_awaited()
     assert sorted(fx.store["delete_graph_sync_events"].await_args_list[0].args[0]) == [1, 2]
@@ -163,7 +178,7 @@ async def test_a_reconcile_skips_unchanged_nodes(harness):
     assert projection is not None
     fx.graph["list_synced"].return_value = {"r1": projection.content_hash}
     await sync.run_pass()
-    fx.graph["upsert_report"].assert_not_awaited()
+    assert fx.upserted("SeizuReport") == []
 
 
 async def test_disabling_a_dataset_purges_every_label_it_owns(harness):
@@ -181,10 +196,10 @@ async def test_disabling_a_dataset_purges_every_label_it_owns(harness):
 
 async def test_an_unreachable_graph_ends_the_pass_without_spending_attempts(harness):
     fx = harness([_event(1, "report", "r1"), _event(2, "report", "r2")], [_state("reports")])
-    fx.graph["upsert_report"].side_effect = neo4j.exceptions.ServiceUnavailable("down")
+    fx.graph["upsert"].side_effect = neo4j.exceptions.ServiceUnavailable("down")
     result = await sync.run_pass()
     assert result.aborted and "graph unavailable" in result.aborted
-    assert fx.graph["upsert_report"].await_count == 1
+    assert fx.graph["upsert"].await_count == 1
     fx.store["fail_graph_sync_events"].assert_not_awaited()
     fx.store["delete_graph_sync_events"].assert_any_await([])
 
@@ -194,7 +209,7 @@ async def test_an_unreachable_graph_at_schema_time_ends_the_pass(harness):
     fx.graph["ensure_schema"].side_effect = neo4j.exceptions.ServiceUnavailable("down")
     result = await sync.run_pass()
     assert result.aborted
-    fx.graph["upsert_report"].assert_not_awaited()
+    assert fx.upserted("SeizuReport") == []
 
 
 async def test_a_failing_change_is_retried_then_dropped(harness):
@@ -203,7 +218,7 @@ async def test_a_failing_change_is_retried_then_dropped(harness):
     async def upsert(projection):
         raise RuntimeError("bad")
 
-    fx.graph["upsert_report"].side_effect = upsert
+    fx.graph["upsert"].side_effect = upsert
     fx.store["get_public_report_graph_metadata"].side_effect = lambda report_id: _report(report_id)
     result = await sync.run_pass()
     fx.store["fail_graph_sync_events"].assert_awaited_once_with([1], "bad")
@@ -229,8 +244,8 @@ async def test_nothing_to_do_touches_nothing(harness):
 async def test_space_and_subspace_changes_follow_the_spaces_dataset(harness):
     fx = harness([_event(1, "space", "s1"), _event(2, "subspace", "ss1")], [_state("spaces")])
     await sync.run_pass()
-    fx.graph["delete_space"].assert_awaited_once_with("s1")
-    fx.graph["delete_subspace"].assert_awaited_once_with("ss1")
+    assert fx.deleted("SeizuSpace") == ["s1"]
+    assert fx.deleted("SeizuSubspace") == ["ss1"]
 
 
 async def test_a_dataset_disabled_while_the_batch_is_read_is_purged_not_refreshed(harness):
@@ -248,7 +263,7 @@ async def test_a_dataset_disabled_while_the_batch_is_read_is_purged_not_refreshe
     fx.store["list_graph_sync_events"].side_effect = batch_then_disable
     await sync.run_pass()
     fx.graph["purge"].assert_awaited_once_with("SeizuReport", "reports")
-    fx.graph["upsert_report"].assert_not_awaited()
+    assert fx.upserted("SeizuReport") == []
 
 
 async def test_a_reconcile_repairs_edges_even_when_every_node_is_current(harness):
@@ -256,7 +271,7 @@ async def test_a_reconcile_repairs_edges_even_when_every_node_is_current(harness
     fx.graph["repair_links"].return_value = 2
     await sync.run_pass()
     fx.graph["repair_links"].assert_awaited_once()
-    fx.graph["upsert_space"].assert_not_awaited()
+    assert fx.upserted("SeizuSpace") == []
     # The repairs link nodes to the instance, so it must exist first.
     fx.graph["upsert_instance"].assert_awaited_once()
     fx.graph["delete_instance_if_empty"].assert_not_awaited()
@@ -275,7 +290,7 @@ async def test_a_reconcile_reads_reports_page_by_page(harness):
     await sync.run_pass()
     calls = [c.args for c in fx.store["list_public_report_graph_metadata"].await_args_list]
     assert calls == [(None, sync._RECONCILE_PAGE_SIZE), ("r0499", sync._RECONCILE_PAGE_SIZE)]
-    assert fx.graph["upsert_report"].await_count == sync._RECONCILE_PAGE_SIZE + 1
+    assert len(fx.upserted("SeizuReport")) == sync._RECONCILE_PAGE_SIZE + 1
 
 
 async def test_a_misconfigured_connection_ends_the_pass_without_spending_attempts(harness):
@@ -286,4 +301,149 @@ async def test_a_misconfigured_connection_ends_the_pass_without_spending_attempt
     result = await sync.run_pass()
     assert result.aborted and "GRAPH_SYNC_NEO4J_USER" in result.aborted
     fx.store["fail_graph_sync_events"].assert_not_awaited()
-    fx.graph["upsert_report"].assert_not_awaited()
+    assert fx.upserted("SeizuReport") == []
+
+
+# --- Workflows, toolsets, skills, remediations ------------------------------
+
+from reporting.schema.mcp_config import ToolItem, ToolsetListItem  # noqa: E402
+from reporting.schema.plugins import PluginListItem, PluginSkillItem  # noqa: E402
+from reporting.schema.remediation import RemediationPullRequest  # noqa: E402
+from reporting.schema.report_config import ScheduledQueryItem  # noqa: E402
+
+_T = "2026-01-01T00:00:00+00:00"
+
+
+def _workflow(workflow_id: str = "w1") -> ScheduledQueryItem:
+    return ScheduledQueryItem(
+        scheduled_query_id=workflow_id, name="W", cypher="RETURN 1", created_at=_T, updated_at=_T, created_by="u"
+    )
+
+
+def _toolset(toolset_id: str = "ts1") -> ToolsetListItem:
+    return ToolsetListItem(toolset_id=toolset_id, name="TS", created_at=_T, updated_at=_T, created_by="u")
+
+
+def _tool(tool_id: str = "t1", toolset_id: str = "ts1") -> ToolItem:
+    return ToolItem(
+        tool_id=tool_id,
+        toolset_id=toolset_id,
+        name="t",
+        cypher="RETURN 1",
+        created_at=_T,
+        updated_at=_T,
+        created_by="u",
+    )
+
+
+def _plugin(plugin_id: str = "p1") -> PluginListItem:
+    return PluginListItem(plugin_id=plugin_id, name="P", created_at=_T, updated_at=_T, created_by="u")
+
+
+def _skill(skill_id: str, plugin_id: str = "p1") -> PluginSkillItem:
+    return PluginSkillItem(
+        plugin_id=plugin_id,
+        skill_id=skill_id,
+        portable_name=skill_id,
+        title=skill_id,
+        description="",
+        template="t",
+        source_path=f"skills/{skill_id}/SKILL.md",
+    )
+
+
+def _remediation(remediation_id: str = "m1") -> RemediationPullRequest:
+    return RemediationPullRequest(
+        remediation_id=remediation_id,
+        github_host="github.com",
+        repo="acme/api",
+        pr_number=1,
+        pr_url="https://github.com/acme/api/pull/1",
+        package="werkzeug",
+        created_at=_T,
+        updated_at=_T,
+    )
+
+
+@pytest.mark.parametrize(
+    ("entity_type", "dataset", "getter", "record", "label"),
+    [
+        ("workflow", "workflows", "get_scheduled_query", _workflow("x1"), "SeizuWorkflow"),
+        ("toolset", "toolsets", "get_toolset", _toolset("x1"), "SeizuToolset"),
+        ("tool", "toolsets", "get_tool", _tool("x1"), "SeizuTool"),
+        ("remediation", "remediations", "get_remediation_pull_request", _remediation("x1"), "SeizuRemediation"),
+    ],
+)
+async def test_each_entity_is_written_under_its_label_or_deleted_when_gone(
+    harness, entity_type, dataset, getter, record, label
+):
+    fx = harness([_event(1, entity_type, "x1")], [_state(dataset)])
+    fx.store[getter].return_value = record
+    await sync.run_pass()
+    assert fx.upserted(label) == ["x1"]
+
+    fx = harness([_event(1, entity_type, "x1")], [_state(dataset)])
+    await sync.run_pass()
+    assert fx.deleted(label) == ["x1"]
+
+
+@pytest.mark.parametrize("entity_type", ["workflow", "toolset", "tool", "plugin", "remediation"])
+async def test_changes_to_a_disabled_new_dataset_are_discarded(harness, entity_type):
+    dataset = sync._ENTITY_DATASET[entity_type]
+    fx = harness([_event(1, entity_type, "x1")], [_state(dataset, enabled=False)])
+    await sync.run_pass()
+    fx.graph["upsert"].assert_not_awaited()
+    fx.graph["delete"].assert_not_awaited()
+
+
+async def test_a_plugin_change_rewrites_its_skills_and_drops_only_its_own_removed_ones(harness):
+    fx = harness([_event(1, "plugin", "p1")], [_state("skills")])
+    fx.store["get_plugin"].return_value = _plugin("p1")
+    fx.store["list_plugin_skills"].return_value = [_skill("kept")]
+    fx.graph["list_synced"].return_value = {"p1/kept": "h", "p1/removed": "h", "p10/other": "h", "p2/x": "h"}
+    await sync.run_pass()
+    assert fx.upserted("SeizuPlugin") == ["p1"]
+    assert fx.upserted("SeizuSkill") == ["p1/kept"]
+    # "p10/other" shares the prefix "p1" but not "p1/": another plugin's skill stays.
+    assert fx.deleted("SeizuSkill") == ["p1/removed"]
+
+
+async def test_a_deleted_plugin_takes_its_skills_with_it(harness):
+    fx = harness([_event(1, "plugin", "p1")], [_state("skills")])
+    fx.graph["list_synced"].return_value = {"p1/a": "h", "p2/b": "h"}
+    await sync.run_pass()
+    assert fx.deleted("SeizuPlugin") == ["p1"]
+    assert fx.deleted("SeizuSkill") == ["p1/a"]
+    fx.store["list_plugin_skills"].assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("dataset", "stubs", "order"),
+    [
+        (
+            "toolsets",
+            {"list_toolsets": [_toolset("ts1")], "list_tools": [_tool("t1", "ts1")]},
+            ["SeizuToolset", "SeizuTool"],
+        ),
+        (
+            "skills",
+            {"list_plugins": [_plugin("p1")], "list_plugin_skills": [_skill("s1")]},
+            ["SeizuPlugin", "SeizuSkill"],
+        ),
+        ("workflows", {"list_scheduled_queries": [_workflow("w1")]}, ["SeizuWorkflow"]),
+        ("remediations", {"list_remediation_pull_requests": [_remediation("m1")]}, ["SeizuRemediation"]),
+    ],
+)
+async def test_a_dataset_reconcile_writes_parents_before_children(harness, dataset, stubs, order):
+    fx = harness([_event(1, "dataset", dataset)], [_state(dataset)])
+    for name, value in stubs.items():
+        fx.store[name].return_value = value
+    await sync.run_pass()
+    assert [c.args[0].label for c in fx.graph["upsert"].await_args_list] == order
+    assert fx.store["record_graph_sync_reconcile"].await_args.args[2] == len(order)
+
+
+async def test_every_remediation_is_reconciled_whatever_its_state(harness):
+    fx = harness([_event(1, "dataset", "remediations")], [_state("remediations")])
+    await sync.run_pass()
+    fx.store["list_remediation_pull_requests"].assert_awaited_once_with(limit=None)

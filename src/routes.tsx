@@ -12,6 +12,7 @@ const Reports = lazy(() => import('src/pages/Reports'));
 const ReportHistory = lazy(() => import('src/pages/ReportHistory'));
 const ReportVersionView = lazy(() => import('src/pages/ReportVersionView'));
 const ReportsList = lazy(() => import('src/pages/ReportsList'));
+const Search = lazy(() => import('src/pages/Search'));
 const Spaces = lazy(() => import('src/pages/Spaces'));
 const SpaceDetail = lazy(() => import('src/pages/SpaceDetail'));
 const QueryConsole = lazy(() => import('src/pages/QueryConsole'));
@@ -68,6 +69,7 @@ const routes = [
     element: <DashboardLayout />,
     children: [
       { path: 'dashboard', element: <Dashboard /> },
+      { path: 'search', element: <Search /> },
       { path: 'reports', element: <ReportsList /> },
       { path: 'reports/:id', element: <Reports /> },
       { path: 'reports/:id/history', element: <ReportHistory /> },
