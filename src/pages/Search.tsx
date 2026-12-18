@@ -174,9 +174,7 @@ const Search = () => {
 
   return (
     <Box sx={pageContentSx}>
-      <PageTitle>
-        {query ? `${query} | Search | Seizu` : 'Search | Seizu'}
-      </PageTitle>
+      <PageTitle>Search | Seizu</PageTitle>
       <ListPageHeader title="Search" />
       <Stack spacing={3} sx={{ maxWidth: 900 }}>
         <SearchForm key={query} query={query} onSubmit={submit} />

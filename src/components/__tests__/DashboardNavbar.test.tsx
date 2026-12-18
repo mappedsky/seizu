@@ -6,6 +6,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { searchQueryFromState } from 'src/hooks/useReportSearch';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { AuthConfigContext, type AuthConfig } from 'src/authConfig.context';
 import * as authClient from 'src/api/authClient';
@@ -338,8 +339,10 @@ describe('DashboardNavbar', () => {
     const [box] = screen.getAllByRole('textbox', { name: 'Search reports' });
     fireEvent.change(box, { target: { value: 'cve 2024' } });
     fireEvent.submit(screen.getByRole('search'));
-    expect(screen.getByTestId('location')).toHaveTextContent(
-      '/app/search{"query":"cve 2024"}',
-    );
+    const shown = screen.getByTestId('location').textContent ?? '';
+    expect(shown.startsWith('/app/search{"searchKey":')).toBe(true);
+    expect(shown).not.toContain('cve');
+    const state = JSON.parse(shown.slice('/app/search'.length)) as unknown;
+    expect(searchQueryFromState(state)).toBe('cve 2024');
   });
 });

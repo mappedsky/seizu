@@ -206,8 +206,8 @@ edit usually reaches the graph within one interval.
 
 Every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS` (default an hour), each dataset is also checked in
 full against the store, and anything that differs is repaired. The check rewrites only the records
-that changed, and repairs every relationship: it adds any that is missing and removes any that points
-at the wrong node. That includes relationships to cartography nodes, which cartography may have
+that changed, and repairs the relationships from that dataset's nodes: it adds any that is missing and
+removes any that points at the wrong node. That includes relationships to cartography nodes, which cartography may have
 replaced or changed since, such as a finding that now belongs to another repository. **Resync** on the Graph Sync page queues a full check for the next pass.
 
 If Neo4j is unreachable, the pass stops and the changes wait for the next one. A change that keeps

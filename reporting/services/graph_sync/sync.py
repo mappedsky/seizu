@@ -241,15 +241,16 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
     """Make the graph match the store for one dataset; purge it when disabled.
 
     Nodes are compared by content hash, which says nothing about edges, so an
-    enabled reconcile also repairs every membership edge from the node
-    properties it derives from. Returns how many nodes the dataset now has.
+    enabled reconcile also repairs the edges from this dataset's nodes, from
+    the node properties they derive from. Returns how many nodes the dataset
+    now has.
     """
     definition = DATASETS[dataset]
     try:
         if enabled:
             await graph.upsert_instance()
             count = await _DATASET_RECONCILE[dataset]()
-            repaired = await graph.repair_links()
+            repaired = await graph.repair_links(definition.labels)
             if repaired:
                 logger.warning("graph sync: repaired %d membership edge(s) while reconciling %s", repaired, dataset)
         else:

@@ -273,7 +273,8 @@ async def test_a_reconcile_repairs_edges_even_when_every_node_is_current(harness
     fx = harness([_event(1, "dataset", "spaces")], [_state("spaces")])
     fx.graph["repair_links"].return_value = 2
     await sync.run_pass()
-    fx.graph["repair_links"].assert_awaited_once()
+    # Only this dataset's edges: another dataset's repairs neither run nor fail it.
+    fx.graph["repair_links"].assert_awaited_once_with(("SeizuSpace", "SeizuSubspace"))
     assert fx.upserted("SeizuSpace") == []
     # The repairs link nodes to the instance, so it must exist first.
     fx.graph["upsert_instance"].assert_awaited_once()

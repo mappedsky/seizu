@@ -17,6 +17,7 @@ names only: nothing a user writes reaches the Cypher text.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -350,12 +351,19 @@ RETURN count(*) AS changed
 #: properties no longer name, create what they name but is missing. Each returns
 #: how many edges it changed, at most ``$limit``, and touches nothing when the
 #: graph is consistent. Every one stays inside this installation's nodes.
-REPAIR_LINK_STATEMENTS: tuple[str, ...] = (
-    *(_stale_link_repair(spec, link) for spec in NODE_SPECS.values() for link in spec.links),
-    *(_missing_link_repair(spec, link) for spec in NODE_SPECS.values() for link in spec.links),
-    *(_missing_resource_repair(spec) for spec in NODE_SPECS.values()),
-    *ONTOLOGY_LINK_REPAIRS,
-)
+#: The repairs by the label of the node each edge starts from, which is the
+#: dataset that reconciles them: deletes, then inserts, then the instance edge.
+REPAIRS: dict[str, tuple[str, ...]] = {
+    label: (
+        *(_stale_link_repair(spec, link) for link in spec.links),
+        *(_missing_link_repair(spec, link) for link in spec.links),
+        _missing_resource_repair(spec),
+        *(ONTOLOGY_LINK_REPAIRS if label == "SeizuRemediation" else ()),
+    )
+    for label, spec in NODE_SPECS.items()
+}
+
+REPAIR_LINK_STATEMENTS: tuple[str, ...] = tuple(s for statements in REPAIRS.values() for s in statements)
 
 _PURGE_BATCH_SIZE = 1000
 _LABEL = re.compile(r"^Seizu[A-Za-z]+$")
@@ -456,8 +464,20 @@ async def _changed_in_batches(statement: str, parameters: dict[str, Any], batch_
             return total
 
 
-async def repair_links() -> int:
-    """Make every edge of this installation's nodes match the properties it derives from."""
+async def repair_links(labels: Iterable[str]) -> int:
+    """Make the edges from this installation's nodes of ``labels`` match the properties they derive from.
+
+    Each edge is repaired with the label it starts from, so repairing every
+    dataset's labels once repairs every edge once.
+    """
+    wanted = list(labels)
+    unknown = [label for label in wanted if label not in REPAIRS]
+    if unknown:
+        raise ValueError(f"not a graph sync label: {unknown!r}")
     return sum(
-        [await _changed_in_batches(statement, _scope(), _PURGE_BATCH_SIZE) for statement in REPAIR_LINK_STATEMENTS]
+        [
+            await _changed_in_batches(statement, _scope(), _PURGE_BATCH_SIZE)
+            for label in wanted
+            for statement in REPAIRS[label]
+        ]
     )

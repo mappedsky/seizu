@@ -163,8 +163,10 @@ Choose **Delete** from the ⋮ menu in the Reports list and confirm. This perman
 ### Searching reports
 
 The search box in the top bar opens the **Search** page (`/app/search`), which lists matching reports
-and where each one matched. The page keeps what you searched for out of its address, so a search
-cannot be bookmarked or shared as a link; Back and Forward still return to earlier searches.
+and where each one matched. What you searched for is kept only in the open tab's memory: never in
+the page's address or title, so a search cannot be bookmarked or shared as a link and does not
+appear in browser history. Back and Forward return to earlier searches while the tab stays open;
+after a reload the search box is empty.
 
 `POST /api/v1/search/reports` with `{"query": "<words>", "limit": 10}` (and the `reports__search` MCP
 tool, which the chat assistant can use) searches the current version of every report you can see: its name, row headings, panel

@@ -10,19 +10,39 @@ export type ReportSearchResult = components['schemas']['ReportSearchResult'];
 export const SEARCH_QUERY_MAX_CHARS = 500;
 const SEARCH_LIMIT = 25;
 
-/** Where the search page keeps its terms: router history state, never the URL (STO-019). */
+/**
+ * This tab's search terms, by an opaque key. History state carries only the
+ * key, so the terms never reach the URL, the title or anything the browser
+ * keeps after the tab's page is gone (STO-019).
+ */
+const rememberedSearches = new Map<string, string>();
+const REMEMBERED_SEARCHES_MAX = 50;
+
+/** Where the search page keeps its terms: an opaque key in history state. */
 export interface SearchLocationState {
-  query: string;
+  searchKey: string;
 }
 
-export function searchLocationState(query: string): SearchLocationState {
-  return { query: query.trim().slice(0, SEARCH_QUERY_MAX_CHARS) };
+/** History state for a search of `query`; null for a blank one. */
+export function searchLocationState(query: string): SearchLocationState | null {
+  const trimmed = query.trim().slice(0, SEARCH_QUERY_MAX_CHARS);
+  if (!trimmed) return null;
+  const searchKey = crypto.randomUUID();
+  rememberedSearches.set(searchKey, trimmed);
+  for (const oldest of rememberedSearches.keys()) {
+    if (rememberedSearches.size <= REMEMBERED_SEARCHES_MAX) break;
+    rememberedSearches.delete(oldest);
+  }
+  return { searchKey };
 }
 
+/** The terms a history entry names; blank once the page that made it is gone. */
 export function searchQueryFromState(state: unknown): string {
-  if (state && typeof state === 'object' && 'query' in state) {
-    const { query } = state as { query: unknown };
-    if (typeof query === 'string') return query;
+  if (state && typeof state === 'object' && 'searchKey' in state) {
+    const { searchKey } = state as { searchKey: unknown };
+    if (typeof searchKey === 'string') {
+      return rememberedSearches.get(searchKey) ?? '';
+    }
   }
   return '';
 }

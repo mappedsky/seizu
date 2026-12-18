@@ -187,8 +187,38 @@ async def test_repair_links_runs_each_repair_until_a_short_batch(mocker):
         return [[{"changed": batches[statement].pop(0)}]]
 
     mocker.patch.object(graph.neo4j_client, "run_write", side_effect=run_write)
-    assert await graph.repair_links() == 1002
+    assert await graph.repair_links(graph.NODE_SPECS) == 1002
     assert all(not remaining for remaining in batches.values())
+
+
+def test_every_repair_belongs_to_exactly_one_label():
+    """Repairing every dataset's labels once repairs every edge once."""
+    assert set(graph.REPAIRS) == set(graph.NODE_SPECS)
+    # Every label's repairs run when some dataset reconciles.
+    assert {label for d in DATASETS.values() for label in d.labels} == set(graph.REPAIRS)
+    flattened = [s for statements in graph.REPAIRS.values() for s in statements]
+    assert sorted(flattened) == sorted(graph.REPAIR_LINK_STATEMENTS)
+    assert len(set(flattened)) == len(flattened)
+    for label, statements in graph.REPAIRS.items():
+        for statement in statements:
+            # Each repair starts from a node of its own label.
+            assert re.search(rf"MATCH \((n|m):{label} \{{", statement), (label, statement)
+    assert set(graph.ONTOLOGY_LINK_REPAIRS) <= set(graph.REPAIRS["SeizuRemediation"])
+
+
+async def test_repair_links_runs_only_the_named_labels_repairs(mocker):
+    run_write = mocker.patch.object(graph.neo4j_client, "run_write", return_value=[[{"changed": 0}]])
+    assert await graph.repair_links(["SeizuReport"]) == 0
+    ran = [call.args[0][0][0] for call in run_write.await_args_list]
+    assert ran == list(graph.REPAIRS["SeizuReport"])
+    assert not set(ran) & set(graph.ONTOLOGY_LINK_REPAIRS)
+
+
+async def test_repair_links_refuses_an_unknown_label_before_any_write(mocker):
+    run_write = mocker.patch.object(graph.neo4j_client, "run_write")
+    with pytest.raises(ValueError):
+        await graph.repair_links(["SeizuReport", "CVE"])
+    run_write.assert_not_awaited()
 
 
 async def test_schema_is_left_alone_when_not_managed(mocker):
