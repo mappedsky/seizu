@@ -179,7 +179,8 @@ earlier searches.
 returns up to `limit` results in each, naming the sections searched and those with more matches.
 Records other than reports are matched on their names and descriptions (a scheduled chat's prompt),
 never on the Cypher, instructions or scripts they run. `POST /api/v1/search/suggest` with
-`{"query": "<text>"}` returns the names the box suggests.
+`{"query": "<text>"}` returns the names the box suggests. Suggestions are fastest with PostgreSQL's
+`pg_trgm` extension; see [PostgreSQL configuration](backend.md#postgresql-configuration).
 
 #### Searching reports
 

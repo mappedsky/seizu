@@ -32,6 +32,7 @@ Primary code: `reporting/services/report_store/`,
 | [STO-018](sto/sto-018.md) | Report search is PostgreSQL full text, filtered by the caller's access |
 | [STO-019](sto/sto-019.md) | Search terms stay out of URLs and logs |
 | [STO-020](sto/sto-020.md) | Searching records other than reports |
+| [STO-021](sto/sto-021.md) | Autocomplete's trigram indexes are optional, and made at startup |
 <!-- /decision-index -->
 
 ```{toctree}

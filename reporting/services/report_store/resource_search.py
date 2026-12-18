@@ -1,8 +1,8 @@
 """Search over the records other than reports, and name suggestions over all of them.
 
-Resources are searched by name and description at query time rather than from
-an index: there are few of them, and every row is read with the same
-web-search syntax and prefix matching as reports (STO-020).
+Resources are searched by name and description through a generated, indexed
+``search_vector`` on each table, with the same web-search syntax and prefix
+matching as reports (STO-020).
 """
 
 import re
@@ -46,10 +46,6 @@ from reporting.services.report_store.sql import (
     _snippet_segments,
     _start_search,
 )
-
-#: setweight() takes a "char", which a bound parameter is not; names outrank descriptions.
-_WEIGHT_NAME: ColumnElement[Any] = literal_column("'A'")
-_WEIGHT_TEXT: ColumnElement[Any] = literal_column("'B'")
 
 
 @dataclass(frozen=True)
@@ -181,10 +177,10 @@ async def search_resources(
         for kind in kinds:
             source = SOURCES[kind]
             name = source.column(source.name_col)
-            vector: ColumnElement[Any] = func.setweight(func.to_tsvector(config, name), _WEIGHT_NAME)
+            # Generated and GIN-indexed by migration 0022: name weighted A,
+            # description B.
+            vector: ColumnElement[Any] = literal_column(f"{source.model.__tablename__}.search_vector")
             text_value = func.coalesce(source.column(source.text_col), "") if source.text_col else None
-            if text_value is not None:
-                vector = vector.op("||")(func.setweight(func.to_tsvector(config, text_value), _WEIGHT_TEXT))
             rank = func.ts_rank(vector, tsquery).cast(Float)
             stmt = (
                 _base_select(

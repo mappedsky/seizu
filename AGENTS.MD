@@ -373,8 +373,11 @@ what is extracted changes. REST and MCP share `ReportSearchRequest`. Search term
 URL the UI builds, and are redacted from the access log and spans ([STO-019](docs/root/dev/decisions/sto/sto-019.md)).
 `POST /api/v1/search` and `/search/suggest` (`services/search.py`, `report_store/resource_search.py`)
 add the other kinds, each gated by its own list route's permission and matched on name and
-description only ([STO-020](docs/root/dev/decisions/sto/sto-020.md)); a new searchable kind goes in
-`SOURCES`, `KIND_PERMISSIONS` and the frontend's `searchKinds.ts`.
+description only through each table's generated, indexed `search_vector` ([STO-020](docs/root/dev/decisions/sto/sto-020.md)).
+Autocomplete's trigram indexes are optional and created at startup by `search_indexes.py` when
+`pg_trgm` can be installed ([STO-021](docs/root/dev/decisions/sto/sto-021.md)). A new searchable kind
+goes in `SOURCES`, `KIND_PERMISSIONS`, the frontend's `searchKinds.ts`, a migration adding its
+`search_vector`, and `search_indexes.NAME_COLUMNS`.
 
 ### Authentication and RBAC
 

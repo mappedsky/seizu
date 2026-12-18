@@ -31,9 +31,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   needs. New `POST /api/v1/search` and `POST /api/v1/search/suggest`; report
   search results now carry `segments` marking the matched words. The UI keeps
   search terms out of URLs, posting them in request bodies, and Seizu's access
-  log and traces redact the terms of a `GET /api/v1/search/reports`. See
-  [STO-019](docs/root/dev/decisions/sto/sto-019.md) and
-  [STO-020](docs/root/dev/decisions/sto/sto-020.md).
+  log and traces redact the terms of a `GET /api/v1/search/reports`. Search is
+  indexed, and autocomplete uses the `pg_trgm` extension when Seizu's database
+  user can install it, scanning names otherwise. See
+  [STO-019](docs/root/dev/decisions/sto/sto-019.md),
+  [STO-020](docs/root/dev/decisions/sto/sto-020.md) and
+  [STO-021](docs/root/dev/decisions/sto/sto-021.md).
 - **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
   MCP tool search the current version of every report the caller can see:
   names, row headings, captions, markdown and Cypher. Drafts are found only by

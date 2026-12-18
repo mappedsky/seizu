@@ -87,6 +87,22 @@ Report and dashboard configurations are stored in PostgreSQL. Use ``seizu seed``
 * ``SQL_DATABASE_USER``: optional username overlaid on ``SQL_DATABASE_URL``; default: ``""``
 * ``SQL_DATABASE_PASSWORD``: optional password overlaid on ``SQL_DATABASE_URL``; default: ``""``. Store this value in a secret manager independently of the non-secret URL.
 
+Seizu creates and upgrades its own tables at startup. Search autocomplete is
+faster on large deployments with the ``pg_trgm`` extension, which ships with
+PostgreSQL. Seizu installs it at startup when its database user may (the
+database owner, or any user with ``CREATE`` on the database, on PostgreSQL 13
+or later). When it can't, autocomplete still works by scanning names, and the
+log says so at startup. To add it later, run this in Seizu's database and
+restart Seizu, which then creates the indexes:
+
+```sql
+CREATE EXTENSION pg_trgm;
+```
+
+Some platforms need a step first: on Red Hat-family systems install the
+``postgresql-contrib`` package, and on Azure Database for PostgreSQL add
+``PG_TRGM`` to the server's ``azure.extensions`` parameter.
+
 ### Chat checkpoint storage
 
 LangGraph chat history uses PostgreSQL. Keep it in a dedicated database so its
