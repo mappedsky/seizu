@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Box, Card, CardContent, Typography } from '@mui/material';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
 import CypherGraph from 'src/components/reports/CypherGraph';
@@ -33,6 +33,20 @@ const QUERY_CONSOLE_SCHEMA_PANEL_STORAGE_KEY =
 const QUERY_CONSOLE_MODE_STORAGE_KEY = 'seizu:query-console:composer-mode';
 const QUERY_CONSOLE_MODEL_STORAGE_KEY = 'seizu:query-console:model';
 
+/**
+ * History state on every entry the console pushes itself, so the restore
+ * effect can tell its own navigation from a link that arrives from elsewhere.
+ */
+const OWN_ENTRY = { queryConsole: true } as const;
+
+function isOwnEntry(state: unknown): boolean {
+  return (
+    typeof state === 'object' &&
+    state !== null &&
+    (state as { queryConsole?: unknown }).queryConsole === true
+  );
+}
+
 interface StoredModelPick {
   profileId: string;
   reasoningEffort: ReasoningEffort;
@@ -65,6 +79,7 @@ export default function QueryConsole() {
   const { hasPermission, loading: permissionsLoading } = usePermissionState();
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const fetchHistoryItem = useFetchHistoryItem();
   const generateQuery = useGenerateQuery();
   const generationEnabled = useFeature('query_generation');
@@ -96,13 +111,9 @@ export default function QueryConsole() {
   // query that publishes its URL then reads back as a request to run something,
   // which publishes again. The console re-ran one query 222 times that way.
   const [run, setRun] = useState<ConsoleRun | null>(null);
-  // Every `?h=` this page put in the address bar, and the last URL the restore
-  // below has already acted on. Both are refs mutated only from callbacks and
-  // never cleared on read, so a double-invoked effect or render repeats no work
-  // -- unlike the `justPushedRef` this replaces, which cleared its flag as it
-  // read it and so was defeated by StrictMode's second pass.
-  const ownHistoryIds = useRef<Set<string>>(new Set());
-  const handledSearch = useRef<string | null>(null);
+  // The history entry the restore below last acted on. Never cleared on read,
+  // so StrictMode's second pass of the effect repeats no work (UI-005).
+  const handledEntryRef = useRef<string | null>(null);
 
   const [schemaPanelOpen, setSchemaPanelOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
@@ -122,11 +133,7 @@ export default function QueryConsole() {
       // so has nothing to publish.
       if (!historyId) return;
       setHistoryRefreshTrigger((n) => n + 1);
-      // Claimed before navigating, so the restore below never treats this
-      // page's own URL as somewhere the user asked to go.
-      ownHistoryIds.current.add(historyId);
-      handledSearch.current = `?h=${historyId}`;
-      navigate(`?h=${historyId}`);
+      navigate(`?h=${historyId}`, { state: OWN_ENTRY });
     },
     [navigate],
   );
@@ -136,23 +143,55 @@ export default function QueryConsole() {
     run?.kind === 'history' ? run.historyId : undefined;
   const runKey = run?.key ?? 0;
 
-  // The address bar is an *input* only when it names a history entry this page
-  // did not publish: a back/forward, or a link opened cold. That is a change in
-  // an external system (the history stack) rather than a value this render
-  // could derive, so it is read here and acted on once per URL -- the narrow
-  // case UI-003 leaves to an effect.
+  const queryTextRef = useRef(queryText);
+  queryTextRef.current = queryText;
+
+  /** Abort any generation in flight; its answer will be ignored if it lands. */
+  const cancelGeneration = useCallback(() => {
+    generationSeqRef.current += 1;
+    generationAbortRef.current?.abort();
+    generationAbortRef.current = null;
+  }, []);
+
+  /** Drop any generation in flight and stop showing it as running. */
+  const stopGenerating = useCallback(() => {
+    cancelGeneration();
+    setGeneratingSince(null);
+  }, [cancelGeneration]);
+
+  // The address bar is an *input* only for an entry this page did not push: a
+  // back/forward, a link opened cold, or one followed from another page. That
+  // is a change in an external system (the history stack) rather than a value
+  // this render could derive, so it is read here and acted on once per entry
+  // -- the narrow case UI-003 leaves to an effect (UI-005).
   useEffect(() => {
-    if (handledSearch.current === location.search) return undefined;
-    handledSearch.current = location.search;
+    if (handledEntryRef.current === location.key) return undefined;
+    handledEntryRef.current = location.key;
+    // The page's own navigate(): it already shows what the URL names.
+    if (navigationType !== 'POP' && isOwnEntry(location.state)) {
+      return undefined;
+    }
 
+    const entry = location.key;
     const historyId = new URLSearchParams(location.search).get('h');
-    if (!historyId || ownHistoryIds.current.has(historyId)) return undefined;
-    ownHistoryIds.current.add(historyId);
-
-    const search = location.search;
-    // The one place this page writes run state from an effect, because the
+    // The one place this page writes state from an effect, because the
     // history stack is an external system rather than something this render
-    // can derive -- the carve-out UI-003 names, recorded as UI-005.
+    // can derive -- the carve-out UI-003 names, recorded as UI-005. Moving
+    // through history also drops a generation in flight, or its answer would
+    // land and push a new entry over the one just reached.
+    cancelGeneration();
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setGeneratingSince(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setNote(null);
+    if (!historyId) {
+      // Back to the console before anything ran: an empty editor, no result.
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+      setRun(null);
+      // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+      setQueryText('');
+      return undefined;
+    }
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
     setRun((previous) => ({
       kind: 'history',
@@ -160,10 +199,10 @@ export default function QueryConsole() {
       key: (previous?.key ?? 0) + 1,
     }));
     void fetchHistoryItem(historyId).then((item) => {
-      // Stale only once the page has moved to another URL. Not a cleanup
+      // Stale only once the page has moved to another entry. Not a cleanup
       // flag: StrictMode's re-run returns early above, so a flag set by the
       // first run's cleanup would drop the only fetch there is.
-      if (handledSearch.current !== search || !item) return;
+      if (handledEntryRef.current !== entry || !item) return;
       setQueryText(item.query);
       if (item.prompt) {
         setNote({ historyId, prompt: item.prompt, severity: 'info' });
@@ -172,29 +211,18 @@ export default function QueryConsole() {
     return undefined;
     // `fetchHistoryItem` resolves null until there is a token, so the editor
     // text needs no gate of its own here.
-  }, [location.search, fetchHistoryItem]);
-
-  const queryTextRef = useRef(queryText);
-  queryTextRef.current = queryText;
-
-  /** Drop any generation in flight; its answer will be ignored if it lands. */
-  const stopGenerating = useCallback(() => {
-    generationSeqRef.current += 1;
-    generationAbortRef.current?.abort();
-    generationAbortRef.current = null;
-    setGeneratingSince(null);
-  }, []);
+  }, [
+    location.key,
+    location.search,
+    location.state,
+    navigationType,
+    fetchHistoryItem,
+    cancelGeneration,
+  ]);
 
   // Leaving the page drops a generation in flight, or its answer would land
   // and navigate() the user back here.
-  useEffect(
-    () => () => {
-      generationSeqRef.current += 1;
-      generationAbortRef.current?.abort();
-      generationAbortRef.current = null;
-    },
-    [],
-  );
+  useEffect(() => cancelGeneration, [cancelGeneration]);
 
   const handleRun = useCallback(() => {
     const trimmed = queryTextRef.current.trim();
@@ -292,15 +320,13 @@ export default function QueryConsole() {
       // Already recorded with its question, so it runs by id and adds no
       // second, prompt-less history entry.
       const historyId = result.history_id;
-      ownHistoryIds.current.add(historyId);
-      handledSearch.current = `?h=${historyId}`;
       setHistoryRefreshTrigger((n) => n + 1);
       setRun((previous) => ({
         kind: 'history',
         historyId,
         key: (previous?.key ?? 0) + 1,
       }));
-      navigate(`?h=${historyId}`);
+      navigate(`?h=${historyId}`, { state: OWN_ENTRY });
     } else {
       setRun((previous) => ({
         kind: 'query',
@@ -341,14 +367,12 @@ export default function QueryConsole() {
           : null,
       );
       setModeChoice('cypher');
-      ownHistoryIds.current.add(item.history_id);
-      handledSearch.current = `?h=${item.history_id}`;
       setRun((previous) => ({
         kind: 'history',
         historyId: item.history_id,
         key: (previous?.key ?? 0) + 1,
       }));
-      navigate(`?h=${item.history_id}`);
+      navigate(`?h=${item.history_id}`, { state: OWN_ENTRY });
       dismissSchemaPanel();
     },
     [navigate, dismissSchemaPanel, stopGenerating],
@@ -361,13 +385,8 @@ export default function QueryConsole() {
     setQuestionText('');
     setNote(null);
     setRun(null);
-    // Nothing this page published is on screen any more, so Back to one of
-    // those entries is a request to restore it, not this page's own echo.
-    ownHistoryIds.current.clear();
     if (location.search) {
-      // Claimed first, so the restore effect reads the bare URL as handled.
-      handledSearch.current = '';
-      navigate({ search: '' });
+      navigate({ search: '' }, { state: OWN_ENTRY });
     }
   }, [location.search, navigate, stopGenerating]);
 

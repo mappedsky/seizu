@@ -183,6 +183,67 @@ describe('QueryConsole', () => {
     expect(latestGraphProps!.cypher).toBeUndefined();
   });
 
+  // Every `?h=` the console published used to be ignored for good, so Back and
+  // Forward changed the address bar and nothing else (#430).
+  it('follows back and forward between queries it published', async () => {
+    mockUsePermissionState.mockReturnValue({
+      hasPermission: (permission: string) => permission === 'query:execute',
+      loading: false,
+      currentUser: null,
+    });
+
+    render(<QueryConsole />, { wrapper: Wrapper });
+
+    async function runAndPublish(query: string, historyId: string) {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Cypher query' }), {
+        target: { value: query },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /run/i }));
+      await waitFor(() => expect(latestGraphProps?.cypher).toBe(query));
+      await act(async () => {
+        latestGraphProps!.onQueryComplete!(historyId);
+      });
+      await waitFor(() => expect(currentSearch).toBe(`?h=${historyId}`));
+    }
+
+    await runAndPublish('MATCH (a) RETURN a', 'history-a');
+    await runAndPublish('MATCH (b) RETURN b', 'history-b');
+
+    act(() => {
+      void probeNavigate!(-1);
+    });
+    await waitFor(() => expect(currentSearch).toBe('?h=history-a'));
+    await waitFor(() =>
+      expect(latestGraphProps?.queryHistoryId).toBe('history-a'),
+    );
+    expect(latestGraphProps!.cypher).toBeUndefined();
+
+    act(() => {
+      void probeNavigate!(1);
+    });
+    await waitFor(() =>
+      expect(latestGraphProps?.queryHistoryId).toBe('history-b'),
+    );
+
+    // Back past the first query is the console before anything ran.
+    act(() => {
+      void probeNavigate!(-2);
+    });
+    await waitFor(() => expect(currentSearch).toBe(''));
+    await waitFor(() =>
+      expect(
+        screen.getByText('Run a query below to visualize the graph.'),
+      ).toBeTruthy(),
+    );
+    expect(
+      (
+        screen.getByRole('textbox', {
+          name: 'Cypher query',
+        }) as HTMLTextAreaElement
+      ).value,
+    ).toBe('');
+  });
+
   // The loop this reproduces needs a real history stack: `navigate` reaches the
   // router through its history listener, a commit after the state set beside
   // it, and MemoryRouter applies both together. Under BrowserRouter the two
@@ -226,6 +287,17 @@ describe('QueryConsole', () => {
       graphRenders.filter((entry) => entry.queryHistoryId !== undefined),
     ).toEqual([]);
     expect(latestGraphProps!.cypher).toBe('MATCH (n) RETURN n');
+
+    // The browser's own Back button restores the empty console.
+    await act(async () => {
+      window.history.back();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Run a query below to visualize the graph.'),
+      ).toBeTruthy(),
+    );
   });
 
   it('shows a spinner while permissions are loading', () => {
