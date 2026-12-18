@@ -27,6 +27,13 @@ class ReportSearchRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=SEARCH_LIMIT_MAX, description="Most reports to return.")
 
 
+class ReportSearchSegment(BaseModel):
+    """A run of a snippet's text, and whether it is a word the search matched."""
+
+    text: str
+    matched: bool = False
+
+
 class ReportSearchMatch(BaseModel):
     """One piece of a report that matched, best first."""
 
@@ -35,6 +42,10 @@ class ReportSearchMatch(BaseModel):
     )
     heading: str | None = Field(default=None, description="The section, row or query name the text sits under.")
     snippet: str = Field(description="The matching text, shortened around the matched terms.")
+    segments: list[ReportSearchSegment] = Field(
+        default_factory=list,
+        description="The snippet as runs of text, marking the words the search matched; joined, they are the snippet.",
+    )
 
 
 class ReportSearchResult(BaseModel):

@@ -89,7 +89,7 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchMatch, ReportSearchResult, SearchTimeoutError
+from reporting.schema.search import ReportSearchMatch, ReportSearchResult, ReportSearchSegment, SearchTimeoutError
 from reporting.schema.space_config import (
     FILING_PRIVATE_REPORT_DETAIL,
     PRIVATISING_SPACE_MEMBER_DETAIL,
@@ -970,7 +970,29 @@ def _rowcount(result: Result[Any]) -> int:
 #: queries must use the same one, so changing it needs a migration.
 REPORT_SEARCH_CONFIG = "english"
 _SNIPPET_WHOLE_CHARS = 300
-_SEARCH_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=30, MinWords=12, StartSel="", StopSel=""'
+#: Private-use characters around each matched word, split into segments before
+#: anything leaves the store.
+_MATCH_START, _MATCH_END = "\ue000", "\ue001"
+_SEARCH_HEADLINE_OPTIONS = (
+    f'MaxFragments=2, MaxWords=30, MinWords=12, StartSel="{_MATCH_START}", StopSel="{_MATCH_END}"'
+)
+#: Short text is shown whole, with every match marked.
+_SEARCH_WHOLE_OPTIONS = f'HighlightAll=true, StartSel="{_MATCH_START}", StopSel="{_MATCH_END}"'
+
+
+def _snippet_segments(marked: str) -> tuple[str, list[ReportSearchSegment]]:
+    """Split a marked snippet into its plain text and runs of matched and unmatched text."""
+    segments: list[ReportSearchSegment] = []
+    for index, part in enumerate(re.split(f"[{_MATCH_START}{_MATCH_END}]", marked)):
+        if not part:
+            continue
+        matched = index % 2 == 1
+        if segments and segments[-1].matched == matched:
+            segments[-1] = ReportSearchSegment(text=segments[-1].text + part, matched=matched)
+        else:
+            segments.append(ReportSearchSegment(text=part, matched=matched))
+    return "".join(s.text for s in segments), segments
+
 
 #: ``(report_id, report_score, kind, heading, snippet)``, best report first.
 _SearchHit = tuple[str, float, str, str | None, str]
@@ -1055,7 +1077,10 @@ async def _search_report_chunks_postgres(
             col(chunk.heading),
             # Short text is shown whole; ts_headline would trim it to fragments.
             case(
-                (func.length(col(chunk.text)) <= _SNIPPET_WHOLE_CHARS, col(chunk.text)),
+                (
+                    func.length(col(chunk.text)) <= _SNIPPET_WHOLE_CHARS,
+                    func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_WHOLE_OPTIONS),
+                ),
                 else_=func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_HEADLINE_OPTIONS),
             ),
         ).where(col(chunk.id).in_([row[0] for row in ranked]))
@@ -2380,7 +2405,10 @@ class SQLModelReportStore(ReportStore):
                 results[report_id] = ReportSearchResult(
                     report=_report_list_item_from_record(record), score=score, matches=[]
                 )
-            results[report_id].matches.append(ReportSearchMatch(kind=kind, heading=heading, snippet=snippet))
+            plain, segments = _snippet_segments(snippet)
+            results[report_id].matches.append(
+                ReportSearchMatch(kind=kind, heading=heading, snippet=plain, segments=segments)
+            )
         return list(results.values())
 
     async def pin_report(

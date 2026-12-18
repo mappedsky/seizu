@@ -172,3 +172,23 @@ async def test_one_report_failing_to_index_does_not_stop_the_others(store, engin
 
     assert await _ids(store, "second", "bob") == [second.report_id]
     assert await _ids(store, "first", "bob") == []
+
+
+@pytest.mark.parametrize(
+    ("marked", "plain", "runs"),
+    [
+        ("no match", "no match", [("no match", False)]),
+        ("\ue000CVE\ue001s by repo", "CVEs by repo", [("CVE", True), ("s by repo", False)]),
+        (
+            "a \ue000load\ue001 \ue000balancer\ue001s",
+            "a load balancers",
+            [("a ", False), ("load", True), (" ", False), ("balancer", True), ("s", False)],
+        ),
+        ("\ue000x\ue001\ue000y\ue001", "xy", [("xy", True)]),
+        ("", "", []),
+    ],
+)
+def test_a_marked_snippet_splits_into_its_text_and_matched_runs(marked, plain, runs):
+    text, segments = sql_module._snippet_segments(marked)
+    assert text == plain
+    assert [(s.text, s.matched) for s in segments] == runs

@@ -58,7 +58,9 @@ async def _search(args: dict[str, Any], current_user: CurrentUser | None) -> dic
         results = await report_store.search_reports(request.query, user.user.user_id, limit=request.limit)
     except SearchTimeoutError as exc:
         return {"error": str(exc)}
-    return {"results": [r.model_dump() for r in results]}
+    # Segments repeat the snippet's text to mark matches for display; an agent
+    # reads the snippet.
+    return {"results": [r.model_dump(exclude={"matches": {"__all__": {"segments"}}}) for r in results]}
 
 
 async def _get_dashboard(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:

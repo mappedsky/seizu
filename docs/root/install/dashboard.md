@@ -162,8 +162,12 @@ Choose **Delete** from the ⋮ menu in the Reports list and confirm. This perman
 
 ### Searching reports
 
-`GET /api/v1/search/reports?query=<words>` (and the `reports__search` MCP tool, which the chat
-assistant can use) searches the current version of every report you can see: its name, row headings, panel
+The search box in the top bar opens the **Search** page (`/app/search`), which lists matching reports
+and where each one matched. The page keeps what you searched for out of its address, so a search
+cannot be bookmarked or shared as a link; Back and Forward still return to earlier searches.
+
+`POST /api/v1/search/reports` with `{"query": "<words>", "limit": 10}` (and the `reports__search` MCP
+tool, which the chat assistant can use) searches the current version of every report you can see: its name, row headings, panel
 captions, markdown and the Cypher it runs. Private reports are found only by their owner. It needs
 `reports:read`.
 
@@ -171,8 +175,13 @@ Quoted phrases, `OR` and `-word` (to exclude a word) are supported. Each word al
 words it begins (`cve` finds `CVEs` and `cve_id`), English words match their other forms (`balancer`
 finds `balancers`), and identifiers such as `CVE-2024-3094` or `LoadBalancerV2` match as written. A
 match in a report's name ranks above one in its headings and captions, which rank above prose, then
-Cypher. Each result includes the report and up to three matching pieces of text, best first;
+Cypher. Each result includes the report and up to three matching pieces of text, best first.
+Each piece's `snippet` is plain text; its `segments` split the same text into runs with `matched`
+set on the words the search found, for highlighting (the MCP tool returns only the snippet).
 `limit` (1–50, default 10) caps the number of reports. A query can be up to 500 characters.
+
+`GET /api/v1/search/reports?query=<words>&limit=10` does the same. Seizu leaves the words out of its
+own access log and traces, but a proxy in front of it may log the full URL, so prefer `POST`.
 
 A search that runs longer than `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5, set on the web service and
 the Temporal worker) is stopped and answered with a 503 asking for more specific words. A query

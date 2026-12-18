@@ -1048,11 +1048,19 @@ export interface paths {
          * @description Full-text search over the current version of every report the caller can see.
          *
          *     Covers names, row headings, captions, markdown and queries. Drafts are found
-         *     only by their owner, as when listing reports.
+         *     only by their owner, as when listing reports. Seizu redacts the terms from
+         *     its own access log and traces; a proxy in front of it may still log them, so
+         *     prefer ``POST``.
          */
         get: operations["search_reports_api_v1_search_reports_get"];
         put?: never;
-        post?: never;
+        /**
+         * Search Reports Post
+         * @description The same search with the terms in the body, so no URL anywhere carries them.
+         *
+         *     Reads nothing it does not return, so it is safe to repeat.
+         */
+        post: operations["search_reports_post_api_v1_search_reports_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4202,6 +4210,28 @@ export interface components {
              * @description The matching text, shortened around the matched terms.
              */
             snippet: string;
+            /**
+             * Segments
+             * @description The snippet as runs of text, marking the words the search matched; joined, they are the snippet.
+             */
+            segments?: components["schemas"]["ReportSearchSegment"][];
+        };
+        /**
+         * ReportSearchRequest
+         * @description One search, validated the same way for the REST API and the MCP tool.
+         */
+        ReportSearchRequest: {
+            /**
+             * Query
+             * @description Words to find. Quoted phrases, OR, and -word to exclude a word are supported.
+             */
+            query: string;
+            /**
+             * Limit
+             * @description Most reports to return.
+             * @default 10
+             */
+            limit: number;
         };
         /** ReportSearchResponse */
         ReportSearchResponse: {
@@ -4220,6 +4250,19 @@ export interface components {
             score: number;
             /** Matches */
             matches: components["schemas"]["ReportSearchMatch"][];
+        };
+        /**
+         * ReportSearchSegment
+         * @description A run of a snippet's text, and whether it is a word the search matched.
+         */
+        ReportSearchSegment: {
+            /** Text */
+            text: string;
+            /**
+             * Matched
+             * @default false
+             */
+            matched: boolean;
         };
         /**
          * ReportVersion
@@ -7748,6 +7791,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_reports_post_api_v1_search_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportSearchRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

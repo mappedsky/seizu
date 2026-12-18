@@ -20,6 +20,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every relationship type, which the Remediations dataset needs, and the schema
   step now creates graph sync's relationship types
   ([WF-022](docs/root/dev/decisions/wf/wf-022.md)).
+- **Search page.** A search box in the top bar opens `/app/search`, which lists
+  the reports matching a query as cards showing where each one matched, with
+  the matched words highlighted and queries trimmed to the lines around their
+  match, for users with `reports:read`. Search results now carry `segments`
+  marking the matched words in each snippet. The page keeps search terms out
+  of its URL and posts them to the new `POST /api/v1/search/reports`; Seizu's
+  access log and traces redact the terms of a `GET` search. See [STO-019](docs/root/dev/decisions/sto/sto-019.md).
 - **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
   MCP tool search the current version of every report the caller can see:
   names, row headings, captions, markdown and Cypher. Drafts are found only by
