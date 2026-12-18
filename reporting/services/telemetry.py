@@ -19,7 +19,6 @@ from contextvars import ContextVar
 from typing import Any
 
 from reporting import settings
-from reporting.access_log import loggable_query_string
 
 logger = logging.getLogger(__name__)
 
@@ -100,35 +99,10 @@ def instrument_fastapi(app: Any) -> None:
     try:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-        FastAPIInstrumentor.instrument_app(app, excluded_urls=_UNTRACED_URLS, server_request_hook=_redact_request_span)
+        FastAPIInstrumentor.instrument_app(app, excluded_urls=_UNTRACED_URLS)
     except Exception:
         # Same posture as `configure`: the run is the product, the trace is not.
         logger.warning("HTTP tracing could not be instrumented; continuing without it", exc_info=True)
-
-
-#: The span attributes the HTTP instrumentation puts a query string in, under
-#: the old and the stable semantic conventions.
-_QUERY_ATTRIBUTES = ("http.target", "http.url", "url.query", "url.full")
-
-
-def _redact_request_span(span: Any, scope: dict[str, Any]) -> None:
-    """Replace a redacted path's query values in the request span, as the access log does."""
-    path = scope.get("path", "")
-    query = scope.get("query_string", b"").decode("latin-1")
-    redacted = loggable_query_string(path, query)
-    if span is None or redacted == query:
-        return
-    attributes = getattr(span, "attributes", None) or {}
-    for name in _QUERY_ATTRIBUTES:
-        value = attributes.get(name)
-        if not isinstance(value, str):
-            continue
-        if name == "url.query":
-            span.set_attribute(name, redacted)
-        else:
-            # The instrumentation may store the query percent-decoded, so the
-            # whole query part is replaced rather than searched for.
-            span.set_attribute(name, f"{value.split('?', 1)[0]}?{redacted}")
 
 
 def _parse_headers(raw: str) -> dict[str, str]:
