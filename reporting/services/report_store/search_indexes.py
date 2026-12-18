@@ -78,6 +78,11 @@ _LOCK_TIMEOUT = "30s"
 #: Between attempts while something is left to do.
 RETRY_SECONDS = 600.0
 
+#: SQLSTATEs meaning ``pg_trgm`` cannot be installed here, as opposed to could
+#: not be just now: permission denied, not available (PostgreSQL 15 and later),
+#: no control file (before 15).
+_EXTENSION_UNAVAILABLE = frozenset({"42501", "0A000", "58P01"})
+
 #: Failures that leave the work for the next attempt: the database refusing or
 #: timing out, and the driver timing out or losing its connection.
 _RETRYABLE = (DBAPIError, TimeoutError, OSError)
@@ -145,10 +150,17 @@ def _ensure(connection: Connection) -> bool:
         for table in SEARCH_COLUMNS:
             if table not in tables:
                 continue
-            complete &= _backfill(connection, table) and _build(
-                connection, indexes, search_index(table), table, "USING gin (search_vector)"
+            # Built even while rows are left to fill: they are indexed as filled.
+            filled = _backfill(connection, table)
+            built = _build(connection, indexes, search_index(table), table, "USING gin (search_vector)")
+            complete = complete and filled and built
+        try:
+            opclass = _trigram_opclass(connection)
+        except _RETRYABLE as exc:
+            logger.warning(
+                "Could not set up pg_trgm for autocomplete's indexes; retried later", extra={"reason": _reason(exc)}
             )
-        opclass = _trigram_opclass(connection)
+            return False
         if opclass is not None:
             for table, column in NAME_COLUMNS.items():
                 if table in tables:
@@ -175,10 +187,15 @@ def _indexes(connection: Connection) -> dict[str, bool]:
 
 
 def _backfill(connection: Connection, table: str) -> bool:
-    """Give every row of ``table`` without a vector one, a batch per statement; False if stopped."""
+    """Give each row of ``table`` without a vector one, a batch per statement; False if any is left.
+
+    Rows another transaction holds locked are skipped rather than waited for,
+    and left for the next attempt.
+    """
     name, description = SEARCH_COLUMNS[table]
     keys = SEARCH_KEYS[table]
-    if connection.execute(text(f"SELECT 1 FROM {table} WHERE search_vector IS NULL LIMIT 1")).first() is None:
+    empty = text(f"SELECT count(*) FROM {table} WHERE search_vector IS NULL")
+    if not connection.execute(empty).scalar():
         return True
     key_list = ", ".join(keys)
     text_value = f"t.{description}" if description else "NULL"
@@ -186,10 +203,11 @@ def _backfill(connection: Connection, table: str) -> bool:
     filled = 0
     try:
         while True:
-            # Walked in key order, so each batch reads only its own rows.
-            where = "" if after is None else f"WHERE ({key_list}) > ({', '.join(f':k{i}' for i in range(len(keys)))})"
+            # Walked in key order, so each batch reads on from the last.
+            later = "" if after is None else f"AND ({key_list}) > ({', '.join(f':k{i}' for i in range(len(keys)))})"
             statement = text(
-                f"WITH batch AS (SELECT {key_list} FROM {table} {where} ORDER BY {key_list} LIMIT :size), "
+                f"WITH batch AS (SELECT {key_list} FROM {table} WHERE search_vector IS NULL {later} "
+                f"ORDER BY {key_list} LIMIT :size FOR UPDATE SKIP LOCKED), "
                 f"filled AS (UPDATE {table} t SET search_vector = seizu_search_vector(t.{name}, {text_value}) "
                 f"FROM batch WHERE {' AND '.join(f't.{k} = batch.{k}' for k in keys)} "
                 f"AND t.search_vector IS NULL RETURNING 1) "
@@ -201,15 +219,24 @@ def _backfill(connection: Connection, table: str) -> bool:
                 break
             filled += int(last[0])
             after = tuple(last[1:])
+        left = int(connection.execute(empty).scalar() or 0)
     except _RETRYABLE as exc:
         logger.warning("Could not fill search vectors of %s; retried later", table, extra={"reason": _reason(exc)})
+        return False
+    if left:
+        logger.info(
+            "Filled search vectors of %s; rows in use are retried later", table, extra={"rows": filled, "left": left}
+        )
         return False
     logger.info("Filled search vectors of %s", table, extra={"rows": filled})
     return True
 
 
 def _trigram_opclass(connection: Connection) -> str | None:
-    """``pg_trgm``'s GIN operator class, installing the extension if allowed; None without it."""
+    """``pg_trgm``'s GIN operator class, installing the extension if allowed; None if it cannot be.
+
+    Raises any other failure, which is worth retrying.
+    """
     # The raw name, quoted once below: regnamespace::text would quote it already.
     find = text(
         "SELECT quote_ident(n.nspname) || '.gin_trgm_ops' FROM pg_extension e "
@@ -220,6 +247,8 @@ def _trigram_opclass(connection: Connection) -> str | None:
         try:
             connection.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) not in _EXTENSION_UNAVAILABLE:
+                raise
             logger.info(ENABLE_HINT, extra={"reason": str(exc.orig)})
             return None
         opclass = connection.execute(find).scalar()

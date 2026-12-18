@@ -241,6 +241,47 @@ async def test_a_long_description_blocks_neither_the_index_nor_a_write(mocker) -
         assert stored is not None and stored.description == description
 
 
+async def test_a_row_in_use_delays_only_itself(mocker) -> None:
+    """The backfill skips a locked row, fills the rest, builds the index, and fills that row next time."""
+    now = "2026-01-01T00:00:00+00:00"
+    async with _isolated_engine() as engine:
+        await run_schema_migrations(engine)
+        async with AsyncSession(engine) as session:
+            session.add_all(
+                [
+                    PluginRecord(plugin_id=f"p{n}", name=f"Ledger {n}", created_at=now, updated_at=now, created_by="u1")
+                    for n in range(5)
+                ]
+            )
+            await session.commit()
+        async with engine.begin() as connection:
+            await connection.execute(text("UPDATE plugins SET search_vector = NULL"))
+        mocker.patch.object(search_indexes, "BACKFILL_BATCH", 2)
+
+        # Only around the backfill: a concurrent index build waits for every
+        # older transaction, whatever it locks.
+        async with engine.connect() as holder, engine.connect() as worker:
+            transaction = await holder.begin()
+            await holder.execute(text("SELECT 1 FROM plugins WHERE plugin_id = 'p1' FOR UPDATE"))
+            autocommit = await worker.execution_options(isolation_level="AUTOCOMMIT")
+            await autocommit.execute(text("SET lock_timeout = '30s'"))
+            # Skipped, not waited for until the lock timeout.
+            filled = await asyncio.wait_for(autocommit.run_sync(search_indexes._backfill, "plugins"), 10)
+            await transaction.rollback()
+        assert filled is False
+
+        async with engine.connect() as connection:
+            empty = await connection.scalar(
+                text("SELECT array_agg(plugin_id) FROM plugins WHERE search_vector IS NULL")
+            )
+        assert empty == ["p1"]
+
+        assert await ensure_search_indexes(engine) is True
+        async with AsyncSession(engine) as session:
+            found = await resource_search.search_resources(session, "ledger", "u1", ["plugin"], 10, postgres=True)
+        assert sorted(r.id for r in found) == [f"p{n}" for n in range(5)]
+
+
 async def test_the_trigger_keeps_vectors_current_and_the_backfill_fills_old_rows(mocker) -> None:
     """Rows from before the trigger are filled in batches, walked by a two-column key here (STO-021)."""
     now = "2026-01-01T00:00:00+00:00"

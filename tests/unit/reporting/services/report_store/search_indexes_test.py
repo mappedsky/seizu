@@ -67,12 +67,23 @@ async def test_nothing_is_maintained_off_postgres(tmp_path):
         await engine.dispose()
 
 
-def _connection(
-    *, refuse: str = "", indexes: dict[str, bool] | None = None, locked: bool = False, opclass: str | None = None
-) -> MagicMock:
-    """A PostgreSQL connection that refuses statements containing ``refuse``, and records the rest.
+def _refusal(sqlstate: str | None) -> Exception:
+    orig = Exception("refused")
+    orig.sqlstate = sqlstate  # type: ignore[attr-defined]
+    return orig
 
-    Every table already has its vectors, unless a test says otherwise.
+
+def _connection(
+    *,
+    refuse: str = "",
+    sqlstate: str | None = "42501",
+    indexes: dict[str, bool] | None = None,
+    locked: bool = False,
+    opclass: str | None = None,
+) -> MagicMock:
+    """A PostgreSQL connection that refuses statements containing ``refuse`` with ``sqlstate``, and records the rest.
+
+    Every table already has its vectors.
     """
     connection = MagicMock()
     connection.executed = []
@@ -81,9 +92,10 @@ def _connection(
         sql = str(statement)
         connection.executed.append(sql)
         if refuse and refuse in sql:
-            raise ProgrammingError(sql, params, Exception("permission denied"))
+            raise ProgrammingError(sql, params, _refusal(sqlstate))
         result = MagicMock()
         result.first.return_value = None
+        result.scalar.return_value = 0
         if "pg_try_advisory_lock" in sql:
             result.scalar.return_value = not locked
         elif "pg_extension" in sql:
@@ -98,8 +110,16 @@ def _connection(
     return connection
 
 
-def test_a_refused_extension_logs_how_to_enable_it_and_still_builds_full_text(caplog):
-    connection = _connection(refuse="CREATE EXTENSION")
+@pytest.mark.parametrize(
+    "sqlstate",
+    [
+        "42501",  # permission denied
+        "0A000",  # not available, since PostgreSQL 15
+        "58P01",  # no control file, before 15
+    ],
+)
+def test_a_refused_extension_logs_how_to_enable_it_and_still_builds_full_text(sqlstate, caplog):
+    connection = _connection(refuse="CREATE EXTENSION", sqlstate=sqlstate)
 
     with caplog.at_level(logging.INFO, logger=search_indexes.__name__):
         # Nothing left that another attempt could do.
@@ -111,6 +131,35 @@ def test_a_refused_extension_logs_how_to_enable_it_and_still_builds_full_text(ca
     assert all("USING gin (search_vector)" in sql for sql in built)
     assert search_indexes.ENABLE_HINT in caplog.text
     assert "pg_advisory_unlock" in connection.executed[-1]
+
+
+@pytest.mark.parametrize("sqlstate", ["55P03", "40P01", None])
+def test_a_transient_extension_failure_is_retried_not_taken_as_a_refusal(sqlstate, caplog):
+    """A lock timeout or deadlock says nothing about whether pg_trgm can be installed."""
+    connection = _connection(refuse="CREATE EXTENSION", sqlstate=sqlstate)
+
+    with caplog.at_level(logging.INFO, logger=search_indexes.__name__):
+        assert search_indexes._ensure(connection) is False
+
+    assert search_indexes.ENABLE_HINT not in caplog.text
+    assert "retried later" in caplog.text
+    built = [sql for sql in connection.executed if sql.startswith("CREATE INDEX")]
+    assert len(built) == len(SEARCH_COLUMNS)
+    assert "pg_advisory_unlock" in connection.executed[-1]
+
+
+def test_a_driver_failure_setting_up_the_extension_is_retried():
+    connection = _connection()
+    execute = connection.execute.side_effect
+
+    def timing_out(statement, params=None):
+        if "CREATE EXTENSION" in str(statement):
+            raise TimeoutError
+        return execute(statement, params)
+
+    connection.execute.side_effect = timing_out
+
+    assert search_indexes._ensure(connection) is False
 
 
 def test_the_operator_class_is_quoted_once():
