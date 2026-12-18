@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  useLocation,
+  useParams,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom';
 import { Box, Button, Chip, Typography } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -31,6 +36,7 @@ import ListPageHeader from 'src/components/ListPageHeader';
 import ListViewState from 'src/components/ListViewState';
 import RowMenu, { RowMenuAction } from 'src/components/RowMenu';
 import ConfirmDeleteDialog from 'src/components/ConfirmDeleteDialog';
+import { openIdFromState } from 'src/components/search/searchKinds';
 import ToolDetailDialog, {
   ToolViewData,
 } from 'src/components/ToolDetailDialog';
@@ -112,6 +118,19 @@ function ToolsetTools() {
   const [deleteTarget, setDeleteTarget] = useState<ToolItem | null>(null);
   const [detailItem, setDetailItem] = useState<ToolViewData | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // Search links here with the tool to open, as there is no page per tool.
+  const location = useLocation();
+  const requestedId = openIdFromState(location.state);
+  const requestedTool = requestedId
+    ? tools.find((t) => t.tool_id === requestedId)
+    : undefined;
+  const shownDetail =
+    detailItem ?? (requestedTool ? toolViewData(requestedTool) : null);
+  const closeDetail = () => {
+    setDetailItem(null);
+    if (requestedId)
+      navigate(location.pathname, { replace: true, state: null });
+  };
 
   const openCreate = () => navigate(`/app/toolsets/${toolsetId}/tools/new`);
 
@@ -430,9 +449,9 @@ function ToolsetTools() {
       </Box>
 
       <ToolDetailDialog
-        open={!!detailItem}
-        onClose={() => setDetailItem(null)}
-        data={detailItem}
+        open={!!shownDetail}
+        onClose={closeDetail}
+        data={shownDetail}
       />
 
       <ConfirmDeleteDialog

@@ -236,6 +236,11 @@ NEO4J_QUERY_TIMEOUT = int_env("NEO4J_QUERY_TIMEOUT", 30)
 # cost the database. 0 disables the limit.
 REPORT_SEARCH_TIMEOUT_SECONDS = float_env("REPORT_SEARCH_TIMEOUT_SECONDS", 5.0)
 
+# Longest one autocomplete request may run in PostgreSQL, in seconds. Typing
+# sends one after each pause, so keep it short: a suggestion that comes late is
+# no use. 0 disables the limit.
+SEARCH_SUGGEST_TIMEOUT_SECONDS = float_env("SEARCH_SUGGEST_TIMEOUT_SECONDS", 1.0)
+
 # Graph sync: copy metadata of selected Seizu records (public reports, spaces)
 # into Neo4j as Seizu*-labelled nodes, for joins with the rest of the graph. This
 # switch only makes the feature available; each dataset stays off until an

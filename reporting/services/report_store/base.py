@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -50,7 +51,13 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchResult
+from reporting.schema.search import (
+    ReportSearchResult,
+    ResourceKind,
+    ResourceSearchResult,
+    SearchSuggestion,
+    SuggestionKind,
+)
 from reporting.schema.space_config import (
     SPACE_MEMBER_MUST_BE_PUBLIC_DETAIL,
     SpaceConflictError,
@@ -386,6 +393,10 @@ class ReportStore(ABC):
         """Upgrade the PostgreSQL application schema."""
 
     @abstractmethod
+    async def maintain_search_indexes(self) -> None:
+        """Fill search vectors and build search indexes until done; for a background task (STO-021)."""
+
+    @abstractmethod
     async def list_reports(self, user_id: str | None = None) -> list[ReportListItem]:
         """Return lightweight metadata for reports visible to the user."""
 
@@ -509,6 +520,35 @@ class ReportStore(ABC):
 
         ``user_id=None`` searches every report. Results are best first, each with
         up to ``matches_per_report`` matching pieces.
+        """
+
+    @abstractmethod
+    async def search_resources(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[ResourceKind],
+        limit: int = 25,
+    ) -> list[ResourceSearchResult]:
+        """Full-text search over the names and descriptions of records other than reports.
+
+        Up to ``limit`` matches of each of ``kinds``, best first within each.
+        Scheduled chats are found only by their owner; ``user_id=None`` finds
+        every one.
+        """
+
+    @abstractmethod
+    async def suggest(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[SuggestionKind],
+        limit: int = 8,
+    ) -> list[SearchSuggestion]:
+        """Records of ``kinds`` whose names contain every word of ``query``, best first.
+
+        Applies the same access as search: drafts only for their owner,
+        scheduled chats only for theirs.
         """
 
     @abstractmethod

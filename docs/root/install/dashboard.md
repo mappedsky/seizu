@@ -160,10 +160,36 @@ Click **Save version** to commit your changes. Every save creates a new numbered
 
 Choose **Delete** from the ⋮ menu in the Reports list and confirm. This permanently removes the report and all its versions. If the report is pinned, unpin it first. If the report is currently set as the dashboard, set another public report as the dashboard before deleting it.
 
-### Searching reports
+### Searching
 
-`GET /api/v1/search/reports?query=<words>` (and the `reports__search` MCP tool, which the chat
-assistant can use) searches the current version of every report you can see: its name, row headings, panel
+The search box in the top bar finds reports, spaces and sub-spaces, workflows, toolsets and tools,
+agent plugins and skills, and your own scheduled chats. Each section is searched only if you have
+the permission its own page needs (`reports:read`, `spaces:read`, `workflows:read`,
+`toolsets:read` and `tools:read`, `plugins:read`, `chat:schedule`), so search never shows a name you
+could not open.
+
+Once you have typed a word of three or more letters or digits, the box suggests records whose names
+contain every word typed so far; choose one to go straight to it. Press Enter to open the **Search** page (`/app/search`), which has a tab for each
+section with its number of matches. The **All** tab shows the best few of each section, and a
+report's result shows where in the report it matched. The page keeps what you searched for out of
+its address, so a search cannot be bookmarked or shared as a link; Back and Forward still return to
+earlier searches.
+
+`POST /api/v1/search` with `{"query": "<words>", "limit": 25}` searches every section you may read and
+returns up to `limit` results in each, naming the sections searched and those with more matches.
+Records other than reports are matched on their names and descriptions (a scheduled chat's prompt),
+never on the Cypher, instructions or scripts they run; only the first 1,000 characters of a name and
+20,000 of a description are searched. A tool's toolset is named only to users with `toolsets:read`.
+`POST /api/v1/search/suggest` with `{"query": "<text>"}` returns the names the box suggests, and
+nothing for text without three letters or digits in a row. A suggestion request that runs longer than
+`SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1) is stopped with a 503, as is a search that fails in the
+database. Suggestions are fastest with PostgreSQL's `pg_trgm` extension; see
+[PostgreSQL configuration](backend.md#postgresql-configuration).
+
+#### Searching reports
+
+`POST /api/v1/search/reports` with `{"query": "<words>", "limit": 10}` (and the `reports__search` MCP
+tool, which the chat assistant can use) searches the current version of every report you can see: its name, row headings, panel
 captions, markdown and the Cypher it runs. Private reports are found only by their owner. It needs
 `reports:read`.
 
@@ -171,8 +197,13 @@ Quoted phrases, `OR` and `-word` (to exclude a word) are supported. Each word al
 words it begins (`cve` finds `CVEs` and `cve_id`), English words match their other forms (`balancer`
 finds `balancers`), and identifiers such as `CVE-2024-3094` or `LoadBalancerV2` match as written. A
 match in a report's name ranks above one in its headings and captions, which rank above prose, then
-Cypher. Each result includes the report and up to three matching pieces of text, best first;
+Cypher. Each result includes the report and up to three matching pieces of text, best first.
+Each piece's `snippet` is plain text; its `segments` split the same text into runs with `matched`
+set on the words the search found, for highlighting (the MCP tool returns only the snippet).
 `limit` (1–50, default 10) caps the number of reports. A query can be up to 500 characters.
+
+`GET /api/v1/search/reports?query=<words>&limit=10` does the same. Seizu leaves the words out of its
+own access log and traces, but a proxy in front of it may log the full URL, so prefer `POST`.
 
 A search that runs longer than `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5, set on the web service and
 the Temporal worker) is stopped and answered with a 503 asking for more specific words. A query

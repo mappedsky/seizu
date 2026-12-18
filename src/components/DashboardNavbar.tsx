@@ -25,6 +25,9 @@ import {
 } from 'src/components/dashboardLayoutConstants';
 import { getUserAvatarSeed, getUserDisplayName } from 'src/utils/userDisplay';
 import { Link as RouterLink } from 'react-router-dom';
+import NavbarSearch, {
+  SEARCH_PERMISSIONS,
+} from 'src/components/search/NavbarSearch';
 import Hidden from './Hidden';
 import Logo from './Logo';
 import UserAvatar from './UserAvatar';
@@ -63,6 +66,11 @@ function DashboardNavbar({
     window.location.assign(postLogoutUrl ?? '/logged-out');
   };
 
+  // Read off the user already loaded here rather than a second hook: the box
+  // is useless to someone with nothing to search.
+  const canSearch = SEARCH_PERMISSIONS.some((permission) =>
+    currentUser?.permissions?.includes(permission),
+  );
   const userName = getUserDisplayName(currentUser);
   const userAvatarSeed = getUserAvatarSeed(currentUser);
 
@@ -122,6 +130,7 @@ function DashboardNavbar({
             </Tooltip>
           </Hidden>
         )}
+        {canSearch && <NavbarSearch />}
         <Box sx={{ flexGrow: 1 }} />
         {currentUser && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 1 }}>

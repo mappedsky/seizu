@@ -729,12 +729,19 @@ async def test_reports_update_visibility_rejects_privatising_a_space_member():
 
 
 async def test_reports_search_searches_as_the_caller():
-    from reporting.schema.search import ReportSearchMatch, ReportSearchResult
+    from reporting.schema.search import ReportSearchMatch, ReportSearchResult, SearchSegment
 
     hit = ReportSearchResult(
         report=_report_list_item(name="Exposure"),
         score=0.5,
-        matches=[ReportSearchMatch(kind="markdown", heading="Ingress", snippet="load balancers")],
+        matches=[
+            ReportSearchMatch(
+                kind="markdown",
+                heading="Ingress",
+                snippet="load balancers",
+                segments=[SearchSegment(text="load balancers", matched=True)],
+            )
+        ],
     )
     with patch(
         "reporting.services.mcp_builtins.reports.report_store.search_reports",
@@ -751,6 +758,8 @@ async def test_reports_search_searches_as_the_caller():
     mock_search.assert_awaited_once_with("load balancers", "u1", limit=5)
     assert data["results"][0]["report"]["name"] == "Exposure"
     assert data["results"][0]["matches"][0]["heading"] == "Ingress"
+    # The display segments repeat the snippet; the agent gets the snippet once.
+    assert data["results"][0]["matches"][0] == {"kind": "markdown", "heading": "Ingress", "snippet": "load balancers"}
 
 
 async def test_reports_search_is_chat_safe():

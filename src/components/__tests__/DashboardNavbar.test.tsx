@@ -306,4 +306,31 @@ describe('DashboardNavbar', () => {
     );
     expect(screen.getByText('dev@example.com')).toBeInTheDocument();
   });
+
+  it('offers search only to a user with something to search', () => {
+    mockUseCurrentUser.mockReturnValue(CURRENT_USER);
+    const { unmount } = render(
+      <Wrapper>
+        <DashboardNavbar {...defaultProps} />
+      </Wrapper>,
+    );
+    expect(
+      screen.queryByRole('combobox', { name: 'Search' }),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // Any one readable section is enough; reports are not required.
+    mockUseCurrentUser.mockReturnValue({
+      ...CURRENT_USER,
+      permissions: ['workflows:read'],
+    });
+    render(
+      <Wrapper>
+        <DashboardNavbar {...defaultProps} />
+      </Wrapper>,
+    );
+    expect(
+      screen.getByRole('combobox', { name: 'Search' }),
+    ).toBeInTheDocument();
+  });
 });

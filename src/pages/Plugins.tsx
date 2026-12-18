@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import PageTitle from 'src/components/PageTitle';
 import {
   Alert,
@@ -36,6 +36,7 @@ import ListTable, {
 } from 'src/components/ListTable';
 import ListViewState from 'src/components/ListViewState';
 import PluginDetailDialog from 'src/components/PluginDetailDialog';
+import { openIdFromState } from 'src/components/search/searchKinds';
 import RowMenu, { RowMenuAction } from 'src/components/RowMenu';
 import UserDisplay from 'src/components/UserDisplay';
 import { usePermissions } from 'src/hooks/usePermissions';
@@ -225,6 +226,19 @@ export default function Plugins() {
   const [detailTarget, setDetailTarget] = useState<PluginListItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PluginListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // Search links here with the plugin to open, as there is no page per plugin.
+  const location = useLocation();
+  const requestedId = openIdFromState(location.state);
+  const shownDetail =
+    detailTarget ??
+    (requestedId
+      ? (plugins.find((p) => p.plugin_id === requestedId) ?? null)
+      : null);
+  const closeDetail = () => {
+    setDetailTarget(null);
+    if (requestedId)
+      navigate(location.pathname, { replace: true, state: null });
+  };
 
   const upload = async (file?: File) => {
     if (!file) return;
@@ -509,9 +523,9 @@ export default function Plugins() {
         onCreate={create}
       />
       <PluginDetailDialog
-        open={!!detailTarget}
-        plugin={detailTarget}
-        onClose={() => setDetailTarget(null)}
+        open={!!shownDetail}
+        plugin={shownDetail}
+        onClose={closeDetail}
       />
       <ConfirmDeleteDialog
         open={!!deleteTarget}

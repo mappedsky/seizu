@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Collection
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -30,8 +32,10 @@ from sqlalchemy import (
 )
 from sqlalchemy import select as sa_select
 from sqlalchemy.dialects.postgresql import TSQUERY
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlmodel import Field, SQLModel, col, select
 from uuid_utils import uuid7
 
@@ -89,7 +93,18 @@ from reporting.schema.report_config import (
     ScheduledQueryVersion,
     User,
 )
-from reporting.schema.search import ReportSearchMatch, ReportSearchResult, SearchTimeoutError
+from reporting.schema.search import (
+    ReportSearchMatch,
+    ReportSearchResult,
+    ResourceKind,
+    ResourceSearchResult,
+    SearchError,
+    SearchSegment,
+    SearchSuggestion,
+    SearchTimeoutError,
+    SearchUnavailableError,
+    SuggestionKind,
+)
 from reporting.schema.space_config import (
     FILING_PRIVATE_REPORT_DETAIL,
     PRIVATISING_SPACE_MEMBER_DETAIL,
@@ -970,10 +985,96 @@ def _rowcount(result: Result[Any]) -> int:
 #: queries must use the same one, so changing it needs a migration.
 REPORT_SEARCH_CONFIG = "english"
 _SNIPPET_WHOLE_CHARS = 300
-_SEARCH_HEADLINE_OPTIONS = 'MaxFragments=2, MaxWords=30, MinWords=12, StartSel="", StopSel=""'
+#: Private-use characters around each matched word, split into segments before
+#: anything leaves the store.
+_MATCH_START, _MATCH_END = "\ue000", "\ue001"
+_SEARCH_HEADLINE_OPTIONS = (
+    f'MaxFragments=2, MaxWords=30, MinWords=12, StartSel="{_MATCH_START}", StopSel="{_MATCH_END}"'
+)
+#: Short text is shown whole, with every match marked.
+_SEARCH_WHOLE_OPTIONS = f'HighlightAll=true, StartSel="{_MATCH_START}", StopSel="{_MATCH_END}"'
+
+
+def _snippet_segments(marked: str) -> tuple[str, list[SearchSegment]]:
+    """Split a marked snippet into its plain text and runs of matched and unmatched text."""
+    segments: list[SearchSegment] = []
+    for index, part in enumerate(re.split(f"[{_MATCH_START}{_MATCH_END}]", marked)):
+        if not part:
+            continue
+        matched = index % 2 == 1
+        if segments and segments[-1].matched == matched:
+            segments[-1] = SearchSegment(text=segments[-1].text + part, matched=matched)
+        else:
+            segments.append(SearchSegment(text=part, matched=matched))
+    return "".join(s.text for s in segments), segments
+
 
 #: ``(report_id, report_score, kind, heading, snippet)``, best report first.
 _SearchHit = tuple[str, float, str, str | None, str]
+
+
+def _search_config() -> ColumnElement[Any]:
+    return literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
+
+
+def _prefix_tsquery(config: ColumnElement[Any], query: str) -> ColumnElement[Any]:
+    """The web-search syntax of ``query`` as a tsquery in which every term matches as a prefix."""
+    # Every term matches as a prefix: the English stemmer leaves acronym plurals
+    # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
+    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and cast
+    # straight back to tsquery. Not to_tsquery(): parsing the lexemes again
+    # splits hyphenated words and breaks phrase positions ("read-only access").
+    parsed = func.websearch_to_tsquery(config, query).cast(Text)
+    return func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g").cast(TSQUERY)
+
+
+async def _start_search(session: AsyncSession, tsquery: ColumnElement[Any]) -> bool:
+    """Bound the session's statements by the search timeout; False when ``tsquery`` can match nothing.
+
+    A query with no indexable positive term ("-foo", only stop words) cannot
+    use a GIN index, and its matches would be a scan; it finds nothing.
+    """
+    tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
+    if tree in ("", "T"):
+        return False
+    timeout_ms = max(0, int(settings.REPORT_SEARCH_TIMEOUT_SECONDS * 1000))
+    if timeout_ms:
+        # SET takes no bind parameters; the value is an int from settings.
+        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+    return True
+
+
+def _marked_snippet(config: ColumnElement[Any], value: Any, tsquery: ColumnElement[Any]) -> ColumnElement[Any]:
+    """``value`` with its matches marked: whole when short, else the fragments around them."""
+    # Short text is shown whole; ts_headline would trim it to fragments.
+    return case(
+        (
+            func.length(value) <= _SNIPPET_WHOLE_CHARS,
+            func.ts_headline(config, value, tsquery, _SEARCH_WHOLE_OPTIONS),
+        ),
+        else_=func.ts_headline(config, value, tsquery, _SEARCH_HEADLINE_OPTIONS),
+    )
+
+
+_SEARCH_TIMEOUT_MESSAGE = "The search took too long and was stopped; try more specific words or a phrase."
+_SEARCH_UNAVAILABLE_MESSAGE = "Search is unavailable right now; try again shortly."
+
+
+def _search_failure(exc: DBAPIError) -> SearchError:
+    """The error to raise for a database failure of a search, logged without its text.
+
+    A database error can quote what it was given, which here is the search
+    terms. Callers raise the result outside their ``except`` block, so it
+    chains nothing either (STO-019).
+    """
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate == _QUERY_CANCELED:
+        return SearchTimeoutError(_SEARCH_TIMEOUT_MESSAGE)
+    logger.error(
+        "search failed in the database",
+        extra={"sqlstate": sqlstate, "error_class": type(exc.orig or exc).__name__},
+    )
+    return SearchUnavailableError(_SEARCH_UNAVAILABLE_MESSAGE)
 
 
 async def _search_report_chunks_postgres(
@@ -985,23 +1086,20 @@ async def _search_report_chunks_postgres(
     their best chunk, keep the top ``limit`` reports and their best
     ``matches_per_report`` chunks, then build snippets for those rows only.
     """
-    config: ColumnElement[Any] = literal_column(f"'{REPORT_SEARCH_CONFIG}'::regconfig")
-    # Every term matches as a prefix: the English stemmer leaves acronym plurals
-    # alone ("CVEs" stays "cves"), so "cve" would not find them otherwise. The
-    # parsed, stemmed query is rewritten lexeme by lexeme to 'lexeme':* and cast
-    # straight back to tsquery. Not to_tsquery(): parsing the lexemes again
-    # splits hyphenated words and breaks phrase positions ("read-only access").
-    parsed = func.websearch_to_tsquery(config, query).cast(Text)
-    tsquery = func.regexp_replace(parsed, _TSQUERY_LEXEME, r"'\1':*", "g").cast(TSQUERY)
-    # A query with no indexable positive term ("-foo", only stop words) cannot
-    # use the GIN index, and its matches would be a scan; it finds nothing.
-    tree = (await session.execute(sa_select(func.querytree(tsquery)))).scalar_one()
-    if tree in ("", "T"):
+    try:
+        return await _search_report_chunks_in(session, query, user_id, limit, matches_per_report)
+    except DBAPIError as exc:
+        failure = _search_failure(exc)
+    raise failure
+
+
+async def _search_report_chunks_in(
+    session: AsyncSession, query: str, user_id: str | None, limit: int, matches_per_report: int
+) -> list[_SearchHit]:
+    config = _search_config()
+    tsquery = _prefix_tsquery(config, query)
+    if not await _start_search(session, tsquery):
         return []
-    timeout_ms = max(0, int(settings.REPORT_SEARCH_TIMEOUT_SECONDS * 1000))
-    if timeout_ms:
-        # SET takes no bind parameters; the value is an int from settings.
-        await session.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
 
     vector: ColumnElement[Any] = literal_column("report_search_chunks.search_vector")
     chunk = ReportSearchChunkRecord
@@ -1043,29 +1141,18 @@ async def _search_report_chunks_postgres(
         .where(positioned.c.position <= limit)
         .order_by(positioned.c.position, positioned.c.rn)
     )
-    try:
-        ranked = (await session.execute(ranked_stmt)).all()
-        if not ranked:
-            return []
-        # A second statement by primary key: joined into the first, the planner
-        # cannot know only ``limit * matches_per_report`` rows survive and scans.
-        snippets_stmt = sa_select(
-            col(chunk.id),
-            col(chunk.kind),
-            col(chunk.heading),
-            # Short text is shown whole; ts_headline would trim it to fragments.
-            case(
-                (func.length(col(chunk.text)) <= _SNIPPET_WHOLE_CHARS, col(chunk.text)),
-                else_=func.ts_headline(config, col(chunk.text), tsquery, _SEARCH_HEADLINE_OPTIONS),
-            ),
-        ).where(col(chunk.id).in_([row[0] for row in ranked]))
-        snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
-    except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) == _QUERY_CANCELED:
-            raise SearchTimeoutError(
-                "The search took too long and was stopped; try more specific words or a phrase."
-            ) from exc
-        raise
+    ranked = (await session.execute(ranked_stmt)).all()
+    if not ranked:
+        return []
+    # A second statement by primary key: joined into the first, the planner
+    # cannot know only ``limit * matches_per_report`` rows survive and scans.
+    snippets_stmt = sa_select(
+        col(chunk.id),
+        col(chunk.kind),
+        col(chunk.heading),
+        _marked_snippet(config, col(chunk.text), tsquery),
+    ).where(col(chunk.id).in_([row[0] for row in ranked]))
+    snippets = {row[0]: row[1:] for row in (await session.execute(snippets_stmt)).all()}
     return [
         (report_id, float(score), *snippets[chunk_id]) for chunk_id, report_id, score in ranked if chunk_id in snippets
     ]
@@ -1436,22 +1523,32 @@ def _chat_session_from_sql_record(record: "ChatSessionRecord") -> ChatSessionIte
     )
 
 
+def _database_url() -> URL:
+    if not settings.SQL_DATABASE_URL.strip():
+        raise ValueError("SQL_DATABASE_URL is required and must be a PostgreSQL URL")
+    url = build_database_url(
+        settings.SQL_DATABASE_URL,
+        user=settings.SQL_DATABASE_USER,
+        password=settings.SQL_DATABASE_PASSWORD,
+    )
+    if url.get_backend_name() != "postgresql":
+        raise ValueError("SQL_DATABASE_URL must be a PostgreSQL URL")
+    return url.set(drivername="postgresql+asyncpg")
+
+
 def _get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
-        if not settings.SQL_DATABASE_URL.strip():
-            raise ValueError("SQL_DATABASE_URL is required and must be a PostgreSQL URL")
-        url = build_database_url(
-            settings.SQL_DATABASE_URL,
-            user=settings.SQL_DATABASE_USER,
-            password=settings.SQL_DATABASE_PASSWORD,
-        )
-        if url.get_backend_name() != "postgresql":
-            raise ValueError("SQL_DATABASE_URL must be a PostgreSQL URL")
-        url = url.set(drivername="postgresql+asyncpg")
         connect_args = {"command_timeout": settings.SQL_STATEMENT_TIMEOUT}
-        _engine = create_async_engine(url, connect_args=connect_args)
+        # Errors never quote bound values, which include search terms and
+        # secrets (STO-019).
+        _engine = create_async_engine(_database_url(), connect_args=connect_args, hide_parameters=True)
     return _engine
+
+
+def _maintenance_engine() -> AsyncEngine:
+    """An engine of its own for long maintenance: no command timeout, no pooled connections."""
+    return create_async_engine(_database_url(), poolclass=NullPool, hide_parameters=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2002,6 +2099,24 @@ class SQLModelReportStore(ReportStore):
         await self._reindex_report_search()
         logger.info("SQL report store tables initialised")
 
+    async def maintain_search_indexes(self) -> None:
+        from reporting.services.report_store.search_indexes import maintain_search_indexes
+
+        if _get_engine().dialect.name != "postgresql":
+            return
+        # Its own engine: a concurrent index build can outlast the store's
+        # command timeout, which would abandon it.
+        engine = _maintenance_engine()
+        try:
+            await maintain_search_indexes(engine)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A background task: nothing awaits it to see this.
+            logger.exception("Search index maintenance stopped; it resumes at the next start")
+        finally:
+            await engine.dispose()
+
     async def _reindex_report_search(self) -> None:
         """Index every report whose search rows are missing or from an older extractor.
 
@@ -2380,8 +2495,39 @@ class SQLModelReportStore(ReportStore):
                 results[report_id] = ReportSearchResult(
                     report=_report_list_item_from_record(record), score=score, matches=[]
                 )
-            results[report_id].matches.append(ReportSearchMatch(kind=kind, heading=heading, snippet=snippet))
+            plain, segments = _snippet_segments(snippet)
+            results[report_id].matches.append(
+                ReportSearchMatch(kind=kind, heading=heading, snippet=plain, segments=segments)
+            )
         return list(results.values())
+
+    async def search_resources(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[ResourceKind],
+        limit: int = 25,
+    ) -> list[ResourceSearchResult]:
+        # Imported here: the module reads this one's records and helpers.
+        from reporting.services.report_store import resource_search
+
+        engine = _get_engine()
+        async with AsyncSession(engine) as session:
+            return await resource_search.search_resources(
+                session, query, user_id, kinds, limit, postgres=engine.dialect.name == "postgresql"
+            )
+
+    async def suggest(
+        self,
+        query: str,
+        user_id: str | None,
+        kinds: Collection[SuggestionKind],
+        limit: int = 8,
+    ) -> list[SearchSuggestion]:
+        from reporting.services.report_store import resource_search
+
+        async with AsyncSession(_get_engine()) as session:
+            return await resource_search.suggest(session, query, user_id, kinds, limit)
 
     async def pin_report(
         self,

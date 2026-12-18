@@ -123,6 +123,28 @@ describe('Plugins', () => {
 
   afterEach(cleanup);
 
+  it('opens the plugin a search result links to, until it is closed', async () => {
+    render(
+      <MemoryRouter
+        initialEntries={[
+          { pathname: '/app/plugins', state: { openId: 'security_review' } },
+        ]}
+      >
+        <ThemeProvider theme={theme}>
+          <Routes>
+            <Route path="/app/plugins" element={<Plugins />} />
+          </Routes>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('security-review')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+  });
+
   it('uses the standard list table and overflow actions', () => {
     render(<Plugins />, { wrapper: Wrapper });
 

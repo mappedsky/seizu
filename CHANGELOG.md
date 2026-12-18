@@ -20,6 +20,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every relationship type, which the Remediations dataset needs, and the schema
   step now creates graph sync's relationship types
   ([WF-022](docs/root/dev/decisions/wf/wf-022.md)).
+- **Search across Seizu.** The top bar's search box suggests reports,
+  spaces, workflows, toolsets and tools, plugins and skills, and your own
+  scheduled chats by name while you type, and opens `/app/search` on Enter.
+  The page has a tab for each section with its count; the All tab shows the
+  best few of each. Report results are cards showing where each report
+  matched, with the matched words highlighted and queries trimmed to the
+  lines around their match; other records are matched on name and
+  description. Each section is searched only with the permission its own page
+  needs. New `POST /api/v1/search` and `POST /api/v1/search/suggest`; report
+  search results now carry `segments` marking the matched words. The UI keeps
+  search terms out of URLs, posting them in request bodies, and Seizu's access
+  log and traces redact the terms of a `GET /api/v1/search/reports`. Search is
+  indexed: migration `0022` adds a stored search vector per table, kept by a
+  trigger, and after startup a background task fills it for existing records
+  and builds the indexes concurrently, without blocking writes. Autocomplete
+  uses the `pg_trgm` extension when Seizu's database user can install it,
+  scanning names otherwise. Suggestions start at three letters or
+  digits and stop after `SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1). The store
+  no longer quotes bound values in database errors. See
+  [STO-019](docs/root/dev/decisions/sto/sto-019.md),
+  [STO-020](docs/root/dev/decisions/sto/sto-020.md) and
+  [STO-021](docs/root/dev/decisions/sto/sto-021.md).
 - **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
   MCP tool search the current version of every report the caller can see:
   names, row headings, captions, markdown and Cypher. Drafts are found only by

@@ -476,4 +476,23 @@ def test_instrument_fastapi_excludes_the_healthcheck(mocker):
 
     telemetry.instrument_fastapi(app)
 
-    instrument.assert_called_once_with(app, excluded_urls="healthcheck")
+    instrument.assert_called_once_with(
+        app, excluded_urls="healthcheck", server_request_hook=telemetry._redact_request_span
+    )
+
+
+async def test_search_terms_never_reach_the_access_log(access_records):
+    """Only the parameter names of a search are logged (STO-019)."""
+    scope = _http_scope(path="/api/v1/search/reports", query_string=b"query=secret%20project&limit=5")
+    await AccessLogMiddleware(_responder())(scope, _receive, _discard)
+    record = access_records[0]
+    assert record.target == "/api/v1/search/reports?query=REDACTED&limit=REDACTED"
+    assert "secret" not in record.getMessage()
+
+
+def test_other_query_strings_are_logged_as_sent():
+    from reporting.access_log import loggable_query_string
+
+    assert loggable_query_string("/api/v1/reports", "limit=10&q=x") == "limit=10&q=x"
+    assert loggable_query_string("/api/v1/search/reports/", "query=x") == "query=REDACTED"
+    assert loggable_query_string("/api/v1/search/reports", "") == ""
