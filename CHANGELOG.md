@@ -10,8 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Search page.** A search box in the top bar opens `/app/search`, which lists
   the reports matching a query and where each one matched, for users with
-  `reports:read`. The page keeps search terms out of its URL, title and history
-  (only in the tab's memory) and posts them to the new `POST /api/v1/search/reports`; Seizu's access log and traces redact
+  `reports:read`. The page keeps search terms out of its URL and posts them to
+  the new `POST /api/v1/search/reports`; Seizu's access log and traces redact
   the terms of a `GET` search. See [STO-019](docs/root/dev/decisions/sto/sto-019.md).
 - **Graph sync of workflows, toolsets, skills and remediations.** Four more
   datasets: workflow definitions (never their queries or settings), toolsets

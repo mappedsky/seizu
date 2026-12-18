@@ -3,10 +3,6 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
 import * as permissions from 'src/hooks/usePermissions';
-import {
-  searchLocationState,
-  searchQueryFromState,
-} from 'src/hooks/useReportSearch';
 import Search from 'src/pages/Search';
 
 const report = {
@@ -50,7 +46,7 @@ function Location() {
 function renderAt(query?: string) {
   const entry = {
     pathname: '/app/search',
-    state: query === undefined ? null : searchLocationState(query),
+    state: query === undefined ? null : { query },
   };
   return render(
     <MemoryRouter initialEntries={[entry]}>
@@ -131,40 +127,12 @@ describe('Search', () => {
       target: { value: '  werkzeug ' },
     });
     fireEvent.submit(screen.getByRole('search'));
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/app/search{"query":"werkzeug"}',
+    );
     expect(
       await screen.findByRole('link', { name: 'CVEs by repository' }),
     ).toBeInTheDocument();
-    // History holds an opaque key; the terms stay in this page's memory.
-    const shown = screen.getByTestId('location').textContent ?? '';
-    expect(shown).toMatch(/^\/app\/search\{"searchKey":"[0-9a-f-]{36}"\}$/);
-    expect(shown).not.toContain('werkzeug');
-    const state = JSON.parse(shown.slice('/app/search'.length)) as unknown;
-    expect(searchQueryFromState(state)).toBe('werkzeug');
-    // Nor in the title, which browsers keep in history.
-    expect(document.title).toBe('Search | Seizu');
-  });
-
-  it('shows an empty search for a history entry whose terms are gone', () => {
-    // As after a reload or a browser restart: the key outlives the memory.
-    render(
-      <MemoryRouter
-        initialEntries={[
-          { pathname: '/app/search', state: { searchKey: 'forgotten' } },
-        ]}
-      >
-        <AuthConfigContext
-          value={{ auth_required: true, oidc: null, loaded: true }}
-        >
-          <AuthContext value={{ accessToken: 'token', isLoading: false }}>
-            <Routes>
-              <Route path="/app/search" element={<Search />} />
-            </Routes>
-          </AuthContext>
-        </AuthConfigContext>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText(/Words match as prefixes/)).toBeInTheDocument();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('says so when nothing matches', async () => {
