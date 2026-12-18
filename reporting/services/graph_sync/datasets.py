@@ -38,6 +38,7 @@ REPORTS = DatasetDef(
         "Public reports only, current version only",
         "Report id, name, version number and when that version was saved",
         "Space and sub-space ids, linked to synced spaces",
+        "This installation's deployment id and public URL, on the SeizuInstance node every synced node links to",
     ),
     never_synced=(
         "Private reports (drafts), whoever owns them",
@@ -57,6 +58,7 @@ SPACES = DatasetDef(
         "Space id, name and description",
         "Sub-space id, name and the space it belongs to",
         "Links to synced reports filed in each",
+        "This installation's deployment id and public URL, on the SeizuInstance node every synced node links to",
     ),
     never_synced=(
         "Who created or edited a space",

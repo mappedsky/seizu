@@ -17,7 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   search. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
 - **Graph sync.** Copies metadata of selected Seizu records into Neo4j as
   `Seizu*` nodes, so they can be joined to cartography data; report contents
-  are never copied. Graph sync writes as its own Neo4j user
+  are never copied. Every node hangs from a `SeizuInstance` node and is keyed
+  by `SEIZU_DEPLOYMENT_ID` plus the record's own id (`report_id`, `space_id`,
+  `subspace_id`), so installations can share one graph. Graph sync writes as its own Neo4j user
   (`GRAPH_SYNC_NEO4J_USER`, worker only) so the query user can stay read-only,
   and can leave schema creation to an administrator
   (`GRAPH_SYNC_MANAGE_SCHEMA=false`). Available with `GRAPH_SYNC_ENABLED=true` on the web service and the

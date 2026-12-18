@@ -165,6 +165,7 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
     definition = DATASETS[dataset]
     try:
         if enabled:
+            await graph.upsert_instance()
             count = await _DATASET_RECONCILE[dataset]()
             repaired = await graph.repair_links()
             if repaired:
@@ -173,6 +174,7 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
             count = 0
             for label in definition.labels:
                 await graph.purge(label, dataset)
+            await graph.delete_instance_if_empty()
     except GRAPH_UNAVAILABLE:
         raise
     except Exception as exc:

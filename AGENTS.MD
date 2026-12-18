@@ -350,7 +350,7 @@ Docs: `docs/root/install/spaces.md`.
 
 Copies metadata of admin-enabled datasets (public reports, spaces) into Neo4j
 as `Seizu*` nodes, never report contents (WF-018), gated by `GRAPH_SYNC_ENABLED`
-and `graph_sync:*`. **Read [`WF-015` – `WF-018`](docs/root/dev/decisions/workflows.md)
+and `graph_sync:*`. **Read [`WF-015` – `WF-020`](docs/root/dev/decisions/workflows.md)
 before changing what is synced or how.**
 
 - **Every report/space write calls `_enqueue_graph_sync` inside its transaction**; a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015).
@@ -358,6 +358,7 @@ before changing what is synced or how.**
 - Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; `graph_test.py` reads the Cypher to hold this (WF-017).
 - All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019).
+- Every node is keyed by `deployment_id` plus a named record id (never `id`), hangs from a `SeizuInstance` node by `SEIZU_RESOURCE`, and every statement matches on `$deployment_id`; `graph_test.py` holds this (WF-020).
 
 Docs: `docs/root/install/graph-sync.md`.
 

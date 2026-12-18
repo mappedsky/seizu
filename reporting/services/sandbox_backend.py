@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from reporting.services.deployment import deployment_id
+
 logger = logging.getLogger(__name__)
 
 #: Metadata key stamped on every sandbox Seizu creates. Its value is the
@@ -35,10 +37,6 @@ PURPOSE_METADATA_KEY = "seizu_purpose"
 #: reaper distinguish a sandbox with a live session from an orphan.
 THREAD_METADATA_KEY = "seizu_thread"
 
-#: Deployment id written when ``SEIZU_DEPLOYMENT_ID`` is unset. Deployments that
-#: leave it unset share this bucket and can reap each other; the setting exists
-#: to be set whenever the provider credentials are shared.
-DEFAULT_DEPLOYMENT_ID = "default"
 
 #: Pages a single listing will walk before giving up. A provider that keeps
 #: handing out a next-token would otherwise spin here forever; at the default
@@ -333,13 +331,6 @@ def workspace_note() -> str:
             "memory (or under /tmp, which does not persist) and write the finished file."
         )
     return ""
-
-
-def deployment_id() -> str:
-    """This installation's identity in sandbox metadata."""
-    from reporting import settings as _settings
-
-    return _settings.SEIZU_DEPLOYMENT_ID or DEFAULT_DEPLOYMENT_ID
 
 
 @dataclass(frozen=True)

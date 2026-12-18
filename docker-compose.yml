@@ -639,6 +639,8 @@ services:
       - GRAPH_SYNC_NEO4J_USER
       - GRAPH_SYNC_NEO4J_PASSWORD
       - GRAPH_SYNC_NEO4J_NO_AUTH
+      # Written onto the SeizuInstance node graph sync links every node to.
+      - SEIZU_PUBLIC_URL
       - GRAPH_SYNC_MANAGE_SCHEMA
       # CVE dependency remediation — the cve_dependency_remediation activity
       # drives the sandbox directly from this worker; the coding agent phase

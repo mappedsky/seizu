@@ -33,6 +33,7 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-017](wf/wf-017.md) | Graph sync owns only `Seizu*` labels and `SEIZU_` relationships |
 | [WF-018](wf/wf-018.md) | The graph gets metadata; report text stays in PostgreSQL |
 | [WF-019](wf/wf-019.md) | Graph sync writes with its own Neo4j identity |
+| [WF-020](wf/wf-020.md) | Graph sync nodes belong to an installation |
 <!-- /decision-index -->
 
 ```{toctree}

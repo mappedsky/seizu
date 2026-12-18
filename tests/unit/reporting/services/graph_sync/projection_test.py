@@ -33,7 +33,7 @@ def test_a_public_report_projects_metadata_only():
     projection = project_report(_report())
     assert projection is not None
     assert projection.props == {
-        "id": "r1",
+        "report_id": "r1",
         "name": "CVE overview",
         "version": 3,
         "version_saved_at": _NOW,
@@ -82,5 +82,10 @@ def test_spaces_and_subspaces_project_without_identities():
     )
     sub = project_subspace(subspace)
     assert sub is not None
-    assert sub.props == {**sub.props, "id": "ss1", "space_id": "s1", "seizu_dataset": "spaces"}
+    assert sub.props == {**sub.props, "subspace_id": "ss1", "space_id": "s1", "seizu_dataset": "spaces"}
+    # Keyed by named ids, never a bare `id`, which reads as Neo4j's own.
+    assert projection.props["space_id"] == "s1"
+    report = project_report(_report())
+    assert report is not None and report.props["report_id"] == report.node_id
+    assert all("id" not in p.props for p in (projection, sub, report))
     assert project_space(None) is None and project_subspace(None) is None

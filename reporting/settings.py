@@ -1375,6 +1375,7 @@ CHAT_TURN_TIMEOUT_SECONDS = int_env("CHAT_TURN_TIMEOUT_SECONDS", 900)
 
 # Optional public browser origin used when MCP clients need to show a user an
 # approval URL. When unset, Seizu derives the origin from MCP_RESOURCE_URL.
+# Graph sync also writes it, as set, onto its SeizuInstance node (Temporal worker).
 SEIZU_PUBLIC_URL = str_env("SEIZU_PUBLIC_URL", "")
 
 # The JWT claim that contains the user's Seizu role name.
@@ -1475,7 +1476,9 @@ MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS = int_env("MCP_EXTERNAL_RATE_LIMIT_
 # is the only ownership claim the reaper acts on. Set it whenever the sandbox
 # credentials are shared with another Seizu installation (production and
 # staging on one E2B account, say) -- deployments that leave it unset share one
-# bucket and can therefore collect each other's sandboxes.
+# bucket and can therefore collect each other's sandboxes. Graph sync keys every
+# node it writes by it too, so set it whenever installations share a Neo4j
+# graph; changing it leaves the nodes written under the old id in the graph.
 SEIZU_DEPLOYMENT_ID = str_env("SEIZU_DEPLOYMENT_ID", "")
 
 # Set to true to enable the sandbox__delegate tool in the chat agent.

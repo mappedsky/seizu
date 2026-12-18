@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from reporting.services import sandbox_backend
+from reporting.services import deployment, sandbox_backend
 from reporting.services.sandbox_backend import (
     MANAGED_METADATA_KEY,
     PURPOSE_METADATA_KEY,
@@ -109,7 +109,7 @@ async def test_an_unset_deployment_id_still_produces_an_owner() -> None:
         async with open_backend(api_key="k", domain=""):
             pass
 
-    assert created["metadata"][MANAGED_METADATA_KEY] == sandbox_backend.DEFAULT_DEPLOYMENT_ID
+    assert created["metadata"][MANAGED_METADATA_KEY] == deployment.DEFAULT_DEPLOYMENT_ID
 
 
 async def test_listing_filters_to_this_deployment_provider_side() -> None:

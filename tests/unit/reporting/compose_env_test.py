@@ -135,6 +135,9 @@ def test_both_services_agree_on_graph_sync() -> None:
         "GRAPH_SYNC_NEO4J_PASSWORD",
         "GRAPH_SYNC_NEO4J_NO_AUTH",
         "GRAPH_SYNC_MANAGE_SCHEMA",
+        # Graph sync scopes every node to the installation and names it on the instance node.
+        "SEIZU_DEPLOYMENT_ID",
+        "SEIZU_PUBLIC_URL",
     } <= worker
     # Graph sync's write credentials stay off the web service, which never writes to the graph.
     assert not {"GRAPH_SYNC_NEO4J_USER", "GRAPH_SYNC_NEO4J_PASSWORD"} & _service_environment("seizu")

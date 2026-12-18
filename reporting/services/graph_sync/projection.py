@@ -47,7 +47,7 @@ def project_report(report: ReportGraphMetadata | None) -> NodeProjection | None:
     return _hashed(
         report.report_id,
         {
-            "id": report.report_id,
+            "report_id": report.report_id,
             "name": report.name,
             "version": report.version,
             "version_saved_at": report.version_saved_at,
@@ -64,7 +64,7 @@ def project_space(space: SpaceListItem | None) -> NodeProjection | None:
     return _hashed(
         space.space_id,
         {
-            "id": space.space_id,
+            "space_id": space.space_id,
             "name": space.name,
             "description": space.description,
             "seizu_dataset": SPACES.name,
@@ -78,7 +78,7 @@ def project_subspace(subspace: SubspaceItem | None) -> NodeProjection | None:
     return _hashed(
         subspace.subspace_id,
         {
-            "id": subspace.subspace_id,
+            "subspace_id": subspace.subspace_id,
             "name": subspace.name,
             "space_id": subspace.space_id,
             "seizu_dataset": SPACES.name,

@@ -35,6 +35,43 @@ one of those roles may read its data. Seizu records who confirmed it and when.
 | Reports | `SeizuReport` | Public reports' id, name, current version number and when it was saved, linked to their space and sub-space |
 | Spaces | `SeizuSpace`, `SeizuSubspace` | Space and sub-space names and descriptions, linked to synced reports |
 
+## Querying synced nodes
+
+Every synced node belongs to one Seizu installation, represented by a `SeizuInstance` node with a
+`SEIZU_RESOURCE` relationship to each of them. Each node is keyed by the installation's
+`deployment_id` together with the id Seizu uses for the record, under the record's own name. No node
+has a plain `id` property, so a key is never confused with Neo4j's internal element id.
+
+| Label | Key | Other properties | Relationships |
+|-------|-----|------------------|---------------|
+| `SeizuInstance` | `deployment_id` | `public_url` | `SEIZU_RESOURCE` to every node below |
+| `SeizuReport` | `deployment_id`, `report_id` | `name`, `version`, `version_saved_at`, `space_id`, `subspace_id` | `SEIZU_IN_SPACE` to `SeizuSpace`, `SEIZU_IN_SUBSPACE` to `SeizuSubspace` |
+| `SeizuSpace` | `deployment_id`, `space_id` | `name`, `description` | |
+| `SeizuSubspace` | `deployment_id`, `subspace_id` | `name`, `space_id` | `SEIZU_PART_OF` to `SeizuSpace` |
+
+Every node except the instance also carries `seizu_dataset`, `seizu_content_hash` and
+`seizu_synced_at`, which graph sync uses to reconcile. For example, the public reports in each space
+of the production installation:
+
+```cypher
+MATCH (:SeizuInstance {deployment_id: 'prod'})-[:SEIZU_RESOURCE]->(r:SeizuReport)
+MATCH (r)-[:SEIZU_IN_SPACE]->(s:SeizuSpace)
+RETURN s.name AS space, collect(r.name) AS reports
+```
+
+### Several installations in one graph
+
+`deployment_id` is `SEIZU_DEPLOYMENT_ID`, or `default` when that is unset. Graph sync reads, links and
+deletes only its own installation's nodes, so installations that share a Neo4j graph, such as
+production and a staging copy restored from its database, must each set a different
+`SEIZU_DEPLOYMENT_ID` on the Temporal worker. Installations that leave it unset count as one and
+delete each other's nodes. `SEIZU_PUBLIC_URL`, when set on the worker, is written to the instance
+node's `public_url`.
+
+Changing `SEIZU_DEPLOYMENT_ID` starts a new installation in the graph: the nodes written under the old
+id stay. To remove them, disable every dataset and wait for the purge before changing it. The
+`SeizuInstance` node is removed once a purge leaves nothing linked to it.
+
 ## Enabling it
 
 Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
@@ -56,8 +93,8 @@ the database no longer backs up Seizu's query validation.
 On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_PASSWORD`, and
 `GRAPH_SYNC_NEO4J_URI` if it differs from `NEO4J_URI`. The user needs:
 
-- read and write access to nodes labelled `SeizuReport`, `SeizuSpace` and `SeizuSubspace`, and to
-  `SEIZU_*` relationships;
+- read and write access to nodes labelled `SeizuInstance`, `SeizuReport`, `SeizuSpace` and
+  `SeizuSubspace`, and to `SEIZU_*` relationships;
 - the right to create constraints and indexes, unless an administrator creates them (see below).
 
 If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to

@@ -67,6 +67,8 @@ class _Fixture:
             "upsert_subspace",
             "delete_subspace",
             "purge",
+            "upsert_instance",
+            "delete_instance_if_empty",
         ):
             self.graph[name] = stack.enter_context(patch.object(sync.graph, name, AsyncMock()))
         self.graph["repair_links"] = stack.enter_context(
@@ -172,6 +174,9 @@ async def test_disabling_a_dataset_purges_every_label_it_owns(harness):
         ("SeizuSubspace", "spaces"),
     }
     assert fx.store["record_graph_sync_reconcile"].await_args.args[2] == 0
+    # The instance node goes only once the purge has left nothing hanging from it.
+    fx.graph["delete_instance_if_empty"].assert_awaited_once()
+    fx.graph["upsert_instance"].assert_not_awaited()
 
 
 async def test_an_unreachable_graph_ends_the_pass_without_spending_attempts(harness):
@@ -252,6 +257,9 @@ async def test_a_reconcile_repairs_edges_even_when_every_node_is_current(harness
     await sync.run_pass()
     fx.graph["repair_links"].assert_awaited_once()
     fx.graph["upsert_space"].assert_not_awaited()
+    # The repairs link nodes to the instance, so it must exist first.
+    fx.graph["upsert_instance"].assert_awaited_once()
+    fx.graph["delete_instance_if_empty"].assert_not_awaited()
 
 
 async def test_a_purge_does_not_repair_edges(harness):
