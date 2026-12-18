@@ -127,11 +127,25 @@ Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
 3. Choose **Enable** on a dataset, review who can read the graph, and confirm. The next sync pass
    copies the dataset's records into the graph.
 
-### Neo4j identity
+### Neo4j user and schema
 
-Give graph sync its own Neo4j user, so the user in `NEO4J_USER` can stay read-only. `NEO4J_USER` runs
-the Cypher that users, report panels, tools and the chat assistant send. If that user can also write,
-the database no longer backs up Seizu's query validation.
+Nothing in this section is needed to start syncing. By default:
+
+- Graph sync writes as `NEO4J_USER`, which must then be allowed to write. The worker logs a warning
+  when it starts syncing.
+- Graph sync creates its own constraints and indexes in Neo4j (`GRAPH_SYNC_MANAGE_SCHEMA=true`),
+  before its first write and again every `GRAPH_SYNC_RECONCILE_INTERVAL_SECONDS`, so a graph that
+  was wiped gets them back. There is no schema to create by hand.
+
+The rest of this section is optional hardening for Neo4j Enterprise Edition. Neo4j Community
+Edition has no role-based access control: every user can write, and the separation below is not
+available.
+
+#### A dedicated user for graph sync (recommended on Enterprise)
+
+`NEO4J_USER` runs the Cypher that users, report panels, tools and the chat assistant send. If that
+user can also write, the database no longer backs up Seizu's query validation. Giving graph sync its
+own user lets `NEO4J_USER` stay read-only.
 
 On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_PASSWORD`, and
 `GRAPH_SYNC_NEO4J_URI` if it differs from `NEO4J_URI`. The user needs:
@@ -148,7 +162,7 @@ belongs to no other repository, which graph sync checks by following the finding
 (such as `FOUND_IN`) to a `CodeRepository`. A relationship the user cannot traverse is invisible to
 it, so without the grant a remediation is linked to other repositories' findings too.
 
-On Neo4j Enterprise Edition, for a database named `neo4j`, as an administrator:
+As an administrator, create a role with those privileges. For a database named `neo4j`:
 
 <!-- graph-sync-grants: start -->
 ```cypher
@@ -179,15 +193,16 @@ Then grant the role to the user (`GRANT ROLE seizu_graph_sync TO <user>`). Graph
 must not be narrowed by a `DENY` elsewhere, such as one on `CVE` properties or relationship types for
 a role the same user also holds.
 
-If `GRAPH_SYNC_NEO4J_USER` is not set, graph sync uses `NEO4J_USER`, which must then be allowed to
-write, and the worker logs a warning when it starts syncing. It does this only when connecting to
-`NEO4J_URI` itself: if `GRAPH_SYNC_NEO4J_URI` names another server, set `GRAPH_SYNC_NEO4J_USER`, or
+`GRAPH_SYNC_NEO4J_USER` falls back to `NEO4J_USER` only when graph sync connects to `NEO4J_URI`
+itself. If `GRAPH_SYNC_NEO4J_URI` names another server, set `GRAPH_SYNC_NEO4J_USER`, or
 `GRAPH_SYNC_NEO4J_NO_AUTH=true` if that server needs no credentials. Otherwise graph sync does not
-run, and the worker logs why at startup. Neo4j Community Edition has no role-based
-access control, so there every user can write and this separation is not available.
+run, and the worker logs why at startup.
 
-To keep schema privileges away from graph sync too, set `GRAPH_SYNC_MANAGE_SCHEMA=false` and create
-the constraints and indexes as an administrator, after installing and after each upgrade:
+#### Creating the schema as an administrator (optional)
+
+To keep schema privileges away from graph sync's user too, set `GRAPH_SYNC_MANAGE_SCHEMA=false`
+and drop the last two grants above. Graph sync then creates no constraints or indexes, so an
+administrator must create them after installing and after each upgrade:
 
 ```bash
 python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <password>
