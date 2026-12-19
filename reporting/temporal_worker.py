@@ -8,7 +8,6 @@ polling the task queue.
 import asyncio
 import logging
 
-from temporalio.client import Client
 from temporalio.worker import Worker
 
 from reporting import (
@@ -70,7 +69,7 @@ from reporting.temporal_workflows.graph_sync import GraphSyncWorkflow
 from reporting.temporal_workflows.remediation_reconcile import RemediationReconcileWorkflow
 from reporting.temporal_workflows.scheduled_chat import ScheduledChatWatchPoll, ScheduledChatWorkflow
 from reporting.temporal_workflows.session_reap import SessionReapWorkflow
-from reporting.worker_bootstrap import chat_worker_resources, install_shutdown_handlers
+from reporting.worker_bootstrap import chat_worker_resources, connect_temporal, install_shutdown_handlers
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +88,15 @@ async def _run_worker() -> None:
         # session purpose.
         await encryption.check_kms(session=False, delegated_token=True)
         telemetry.configure()
-        client = await Client.connect(
-            settings.TEMPORAL_ADDRESS,
+        client = await connect_temporal(
+            _shutdown_event,
+            logger,
+            address=settings.TEMPORAL_ADDRESS,
             namespace=settings.TEMPORAL_NAMESPACE,
             interceptors=telemetry.temporal_interceptors(),
         )
+        if client is None:
+            return
         worker = Worker(
             client,
             task_queue=settings.TEMPORAL_TASK_QUEUE,

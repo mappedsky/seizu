@@ -13,6 +13,8 @@ OTEL_PROFILE := $(shell grep -q '^OTEL_COLLECTOR_ENABLED=true' .env 2>/dev/null 
 # Automatically include the local KMS emulator when `make kms_enable` has run.
 KMS_PROFILE := $(shell grep -q '^KMS_EMULATOR_ENABLED=true' .env 2>/dev/null && echo '--profile kms' || echo '')
 COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE) $(KMS_PROFILE)
+# Every profile a toggle above can turn on.
+OPTIONAL_PROFILES := --profile auth --profile external-mcp --profile tracing --profile kms
 
 # The environment lives in the image, so a dependency change is a rebuild. A
 # `uv sync` in `docker compose run --rm` is discarded with the container it ran
@@ -210,8 +212,22 @@ check_legacy_persistence_config:
 		exit 1; \
 	fi
 
+# Removes the containers of optional services whose toggle is now off, so
+# disabling one takes effect on the next `make up` without a `make down`, and a
+# Docker restart cannot bring it back under its restart policy.
+.PHONY: remove_disabled_services
+remove_disabled_services: config_setup
+	@disabled=$$(comm -12 \
+		<(comm -23 <(docker compose $(OPTIONAL_PROFILES) config --services | sort) \
+			<(docker compose $(COMPOSE_PROFILES) config --services | sort)) \
+		<(docker compose $(OPTIONAL_PROFILES) ps -a --services | sort)); \
+	if [ -n "$$disabled" ]; then \
+		echo "Removing disabled services:" $$disabled; \
+		docker compose $(OPTIONAL_PROFILES) rm --stop --force $$disabled; \
+	fi
+
 .PHONY: up
-up: config_setup check_legacy_persistence_config
+up: config_setup check_legacy_persistence_config remove_disabled_services
 	docker compose $(COMPOSE_PROFILES) up $(call args)
 
 .PHONY: down
@@ -254,6 +270,11 @@ auth_enable_bootstrap:
 .PHONY: auth_disable
 auth_disable:
 	@perl -pi -e 's/DEVELOPMENT_ONLY_REQUIRE_AUTH=true/DEVELOPMENT_ONLY_REQUIRE_AUTH=false/' .env
+	@# The external MCP gateway signs users in through Authentik, so it would keep the auth profile running.
+	@if grep -q '^MCP_EXTERNAL_ENABLED=true' .env 2>/dev/null; then \
+		python3 scripts/dev_external_mcp.py disable; \
+		echo "External MCP disabled too: its gateway signs users in through Authentik. 'make external_mcp_enable' turns it back on."; \
+	fi
 	@echo "Auth disabled in .env. Run 'make down && make up' to apply."
 
 .PHONY: otel_enable

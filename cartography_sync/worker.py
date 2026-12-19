@@ -25,6 +25,7 @@ import os
 import signal
 
 from temporalio.client import Client
+from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from cartography_sync.activities import run_cartography_module
@@ -43,6 +44,29 @@ def _install_shutdown_handlers(shutdown_event: asyncio.Event) -> None:
         loop.add_signal_handler(sig, _request_shutdown, sig)
 
 
+CONNECT_INITIAL_DELAY_SECONDS = 1.0
+CONNECT_MAX_DELAY_SECONDS = 10.0
+
+
+async def _connect(address: str, namespace: str, shutdown_event: asyncio.Event) -> Client | None:
+    """Connect to Temporal, retrying with capped backoff until it answers.
+
+    An unreachable server is waited for rather than fatal (WF-023). Returns
+    ``None`` if shutdown is requested before a connection is made.
+    """
+    delay = CONNECT_INITIAL_DELAY_SECONDS
+    while True:
+        try:
+            return await Client.connect(address, namespace=namespace)
+        except (RuntimeError, RPCError) as exc:
+            logger.warning("Temporal at %s is not reachable yet; retrying in %.0fs: %s", address, delay, exc)
+        try:
+            await asyncio.wait_for(shutdown_event.wait(), timeout=delay)
+            return None
+        except TimeoutError:
+            delay = min(delay * 2, CONNECT_MAX_DELAY_SECONDS)
+
+
 async def _run_worker() -> None:
     if not os.environ.get("CARTOGRAPHY_NEO4J_URI"):
         raise SystemExit("CARTOGRAPHY_NEO4J_URI must be set")
@@ -51,7 +75,9 @@ async def _run_worker() -> None:
     address = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
     namespace = os.environ.get("TEMPORAL_NAMESPACE", "default")
     task_queue = os.environ.get("CARTOGRAPHY_TASK_QUEUE", "seizu-cartography")
-    client = await Client.connect(address, namespace=namespace)
+    client = await _connect(address, namespace, shutdown_event)
+    if client is None:
+        return
     worker = Worker(client, task_queue=task_queue, activities=[run_cartography_module])
     logger.info(
         "Cartography sync worker started: address=%s namespace=%s task_queue=%s enabled_modules=%s",

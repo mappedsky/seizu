@@ -11,7 +11,7 @@ async def test_run_worker_starts_and_exits_on_shutdown(mocker):
 
     mocker.patch("reporting.temporal_worker._bootstrap")
     mocker.patch("reporting.temporal_worker.chat_worker_resources", _noop_resources)
-    mocker.patch("reporting.temporal_worker.Client.connect", AsyncMock(return_value=MagicMock()))
+    mocker.patch("reporting.worker_bootstrap.Client.connect", AsyncMock(return_value=MagicMock()))
     mocker.patch("reporting.temporal_worker.session_reaper_schedule.reconcile", AsyncMock())
     mocker.patch("reporting.temporal_worker.remediation_reconcile_schedule.reconcile", AsyncMock())
     mocker.patch("reporting.temporal_worker.graph_sync_schedule.reconcile", AsyncMock())
@@ -70,7 +70,7 @@ async def test_the_worker_reconciles_the_session_reap_schedule(mocker):
 
     mocker.patch("reporting.temporal_worker._bootstrap")
     mocker.patch("reporting.temporal_worker.chat_worker_resources", _noop_resources)
-    mocker.patch("reporting.temporal_worker.Client.connect", AsyncMock(return_value=MagicMock()))
+    mocker.patch("reporting.worker_bootstrap.Client.connect", AsyncMock(return_value=MagicMock()))
     mocker.patch("reporting.temporal_worker.Worker", return_value=AsyncMock())
     reconcile = mocker.patch("reporting.temporal_worker.session_reaper_schedule.reconcile", AsyncMock())
     remediation = mocker.patch("reporting.temporal_worker.remediation_reconcile_schedule.reconcile", AsyncMock())
@@ -98,3 +98,24 @@ async def test_bootstrap_installs_handlers(mocker):
     _bootstrap()
 
     installed.assert_called_once()
+
+
+async def test_run_worker_exits_without_polling_when_temporal_never_answers(mocker):
+    """Shutdown during the Temporal connect retry ends the run before any worker starts."""
+
+    @asynccontextmanager
+    async def _noop_resources():
+        yield
+
+    mocker.patch("reporting.temporal_worker._bootstrap")
+    mocker.patch("reporting.temporal_worker.chat_worker_resources", _noop_resources)
+    mocker.patch("reporting.temporal_worker.connect_temporal", AsyncMock(return_value=None))
+    worker_cls = mocker.patch("reporting.temporal_worker.Worker")
+    reconcile = mocker.patch("reporting.temporal_worker.session_reaper_schedule.reconcile", AsyncMock())
+
+    from reporting.temporal_worker import _run_worker
+
+    await _run_worker()
+
+    worker_cls.assert_not_called()
+    reconcile.assert_not_awaited()
