@@ -165,9 +165,10 @@ computed during render, not copied into state by an effect;
 
 ### Backend (`reporting/`)
 
-FastAPI on Python 3.12; all I/O is async (neo4j async driver, async SQLAlchemy
-over asyncpg). A sync Neo4j driver exists only for CyVer validators, via
-`asyncio.to_thread`.
+FastAPI on Python 3.14 (`.python-version`, matching the image). The published
+packages support 3.12, so mypy targets 3.12 and CI also runs the unit suite on
+it. All I/O is async (neo4j async driver, async SQLAlchemy over asyncpg). A sync
+Neo4j driver exists only for CyVer validators, via `asyncio.to_thread`.
 
 - `app.py` — `create_app()`; routers, security headers, SPA fallback, and the pure-ASGI MCP/auth/CSRF middlewares.
 - `settings.py` — all configuration, from env, each setting documented inline.
