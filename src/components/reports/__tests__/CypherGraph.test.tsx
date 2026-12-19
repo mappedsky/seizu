@@ -243,6 +243,47 @@ describe('extractGraphData', () => {
     ]);
   });
 
+  it('links element-id strings as either engine returns them', () => {
+    // ArcadeDB's element ids; its numeric ids exceed what a number holds exactly.
+    const node = (id: string, label: string) => ({
+      id,
+      labels: [label],
+      properties: {},
+    });
+    const result = extractGraphData(
+      [
+        {
+          p: {
+            nodes: [node('#1:0', 'GitHubRepository'), node('#8:12', 'CVE')],
+            relationships: [
+              {
+                id: '#15:3',
+                type: 'AFFECTS',
+                start_node_id: '#8:12',
+                end_node_id: '#1:0',
+                properties: {},
+              },
+              {
+                id: '#15:4',
+                type: 'AFFECTS',
+                start_node_id: '#8:12',
+                end_node_id: '#1:0',
+                properties: {},
+              },
+            ],
+          },
+        },
+      ],
+      'name',
+    );
+
+    expect(result?.nodes.map((n) => n.id)).toEqual(['#1:0', '#8:12']);
+    expect(result?.links.map((l) => [l.neo4j_id, l.source, l.target])).toEqual([
+      ['#15:3', '#8:12', '#1:0'],
+      ['#15:4', '#8:12', '#1:0'],
+    ]);
+  });
+
   it('falls back to Neo4j internal id when a path node has no id property', () => {
     const result = extractGraphData(
       [

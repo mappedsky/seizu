@@ -329,3 +329,14 @@ async def test_generation_uses_the_query_console_choice_and_reports_it(mocker, r
     resolve.assert_awaited_once_with("p1", "high")
     assert build.call_args.args[0].model_id == "openai/fast"
     assert (result.model_id, result.reasoning_effort, result.profile_name) == ("openai/fast", "low", "Fast")
+
+
+def test_the_prompt_names_arcadedb_dialect_only_on_arcadedb(mocker):
+    from reporting.services import query_generation
+
+    neo4j_prompt = query_generation._initial_messages("q", "", "{}")[0].content
+    assert neo4j_prompt == query_generation._SYSTEM_PROMPT
+    mocker.patch("reporting.settings.GRAPH_DB_ENGINE", "arcadedb")
+    arcadedb_prompt = query_generation._initial_messages("q", "", "{}")[0].content
+    assert arcadedb_prompt.startswith(query_generation._SYSTEM_PROMPT)
+    assert "meta.nodetypeproperties" in arcadedb_prompt

@@ -12,6 +12,7 @@ import neo4j
 from neo4j import AsyncGraphDatabase, Query, Record
 
 from reporting import settings
+from reporting.services import graph_engine
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,13 @@ def resolve_auth() -> tuple[str, str] | None:
     return None
 
 
+async def _verified_driver() -> neo4j.AsyncDriver:
+    """The driver, once its server is known to be the configured engine."""
+    driver = _driver()
+    await graph_engine.ensure_verified(driver, _uri())
+    return driver
+
+
 def _driver() -> neo4j.AsyncDriver:
     global _DRIVER
     if _DRIVER is None:
@@ -87,12 +95,14 @@ async def run_write(statements: list[tuple[str, dict[str, Any]]]) -> list[list[R
             results.append([record async for record in result])
         return results
 
-    async with _driver().session() as session:
+    driver = await _verified_driver()
+    async with driver.session() as session:
         return await session.execute_write(work)
 
 
 async def run_read(cypher: str, parameters: dict[str, Any]) -> list[Record]:
     """Read back what graph sync wrote, as the same identity."""
-    async with _driver().session(default_access_mode=neo4j.READ_ACCESS) as session:
+    driver = await _verified_driver()
+    async with driver.session(default_access_mode=neo4j.READ_ACCESS) as session:
         result = await session.run(Query(cypher, timeout=settings.NEO4J_QUERY_TIMEOUT), parameters)
         return [record async for record in result]

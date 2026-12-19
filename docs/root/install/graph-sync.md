@@ -127,7 +127,7 @@ Graph sync runs on a Temporal Schedule, so it needs the Temporal worker.
 3. Choose **Enable** on a dataset, review who can read the graph, and confirm. The next sync pass
    copies the dataset's records into the graph.
 
-### Neo4j user and schema
+### Graph database user and schema
 
 Nothing in this section is needed to start syncing. By default:
 
@@ -209,7 +209,24 @@ python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <pas
 ```
 
 The output also creates graph sync's relationship types, which Neo4j Enterprise needs to exist before
-a role can write them. Every statement is idempotent, so running it again is safe.
+a role can write them. Every statement is idempotent, so running it again is safe. The statements
+are for `GRAPH_DB_ENGINE`; `--engine neo4j` or `--engine arcadedb` prints the other engine's.
+
+#### ArcadeDB
+
+On [ArcadeDB](graph-engines.md), give graph sync its own user in a group of its own on the graph's
+database. The group in the dev stack's `.config/dev/arcadedb/server-groups.json` is the reference:
+
+- `updateSchema` on the database, unless `GRAPH_SYNC_MANAGE_SCHEMA=false`;
+- create, read, update and delete on each `Seizu*` type and `SEIZU_` relationship type, as listed
+  in the grants above;
+- create, read and update, but not delete, on every other type (`"*"`).
+
+ArcadeDB cannot hold graph sync as closely as the Neo4j role does. Linking a remediation to a `CVE`
+node writes to that node's own records, and cartography's nodes with several labels each have a
+type of their own, such as `CVE~Risk`, which no grant on single labels covers. So graph sync's user
+can set properties on cartography's nodes, though not delete them. ArcadeDB creates relationship
+types as they are first written, so there are none to create up front.
 
 ## How changes reach the graph
 

@@ -1,66 +1,65 @@
 """Built-in ``graph__*`` tools — schema discovery and ad-hoc Cypher."""
 
+import logging
+import re
 from typing import Any
 
 from reporting import settings
 from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import Permission
 from reporting.routes.query import _serialize_neo4j_value
-from reporting.services import reporting_neo4j
+from reporting.services import graph_engine, reporting_neo4j
+from reporting.services.graph_engine import PlanOperator
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
 from reporting.services.query_validator import validate_query
 from reporting.services.result_limits import current_result_limits, stream_truncation
 
+logger = logging.getLogger(__name__)
+
 GROUP = "graph"
 
 
+def _plan_operators(plan: dict[str, Any]) -> list[PlanOperator]:
+    return graph_engine.plan_operators(plan, graph_engine.configured_engine())
+
+
 def _unindexed_scans(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return non-index scan operators from a serialized Neo4j plan."""
-    found: list[dict[str, Any]] = []
-
-    def visit(operator: Any) -> None:
-        if not isinstance(operator, dict):
-            return
-        raw_type = str(operator.get("operatorType") or "")
-        operator_type = raw_type.split("@", 1)[0]
-        # NodeIndexScan and its partitioned variants are index-backed. Other
-        # *Scan operators enumerate nodes or relationships before filtering.
-        if operator_type.endswith("Scan") and "Index" not in operator_type:
-            raw_args = operator.get("args")
-            args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
-            found.append(
-                {
-                    "operator_type": operator_type,
-                    "details": args.get("Details"),
-                    "estimated_rows": args.get("EstimatedRows"),
-                }
-            )
-        for child in operator.get("children") or []:
-            visit(child)
-
-    visit(plan)
-    return found
+    """Operators in a serialized plan that enumerate nodes or relationships rather than seek an index."""
+    return [operator.as_dict() for operator in _plan_operators(plan) if operator.is_unindexed_scan]
 
 
 def _max_estimated_rows(plan: dict[str, Any]) -> float:
-    """Return the largest cardinality estimate in a serialized Neo4j plan."""
-    maximum = 0.0
+    """The largest cardinality estimate in a serialized plan; 0 when it has none."""
+    return max((operator.estimated_rows or 0.0 for operator in _plan_operators(plan)), default=0.0)
 
-    def visit(operator: Any) -> None:
-        nonlocal maximum
-        if not isinstance(operator, dict):
-            return
-        raw_args = operator.get("args")
-        args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+
+# The first label of a scanned pattern such as `n:Label` or `n:`A Label`:Other`.
+_SCANNED_LABEL = re.compile(r":\s*(?:`((?:[^`]|``)+)`|([A-Za-z_]\w*))")
+
+
+def _label_name(match: re.Match[str]) -> str:
+    quoted, bare = match.groups()
+    return quoted.replace("``", "`") if quoted is not None else bare
+
+
+async def _fill_scan_estimates(scans: list[dict[str, Any]]) -> None:
+    """Give each scan the engine left unestimated the size of what it scans.
+
+    ArcadeDB's fallback executor plans without estimates. A scan of every node
+    is as large as the graph, and one of a label as large as that label; when
+    neither can be counted the scan stays unestimated, which the guard treats
+    as too large.
+    """
+    for scan in scans:
+        if scan["estimated_rows"] is not None:
+            continue
+        # The pattern before any property map: `n:Label {key: value}`.
+        pattern = str(scan.get("details") or "").split("{", 1)[0]
+        label = _SCANNED_LABEL.search(pattern) if scan["operator_type"] != "AllNodesScan" else None
         try:
-            maximum = max(maximum, float(args.get("EstimatedRows") or 0))
-        except (TypeError, ValueError):
-            pass
-        for child in operator.get("children") or []:
-            visit(child)
-
-    visit(plan)
-    return maximum
+            scan["estimated_rows"] = float(await reporting_neo4j.count_nodes(_label_name(label) if label else None))
+        except Exception:
+            logger.warning("graph__query: could not count the nodes an unestimated scan reads", exc_info=True)
 
 
 async def _handle_schema(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
@@ -75,10 +74,15 @@ async def _handle_query(args: dict[str, Any], current_user: CurrentUser | None) 
     if validation.has_errors:
         return {"errors": validation.errors, "warnings": validation.warnings}
     unindexed_scans = _unindexed_scans(validation.plan)
-    max_estimated_rows = _max_estimated_rows(validation.plan)
+    if settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED:
+        await _fill_scan_estimates(unindexed_scans)
+    max_estimated_rows = max(
+        [_max_estimated_rows(validation.plan), *(scan["estimated_rows"] or 0.0 for scan in unindexed_scans)]
+    )
     unindexed_plan_too_large = bool(unindexed_scans) and (
         settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS <= 0
         or max_estimated_rows > settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS
+        or any(scan["estimated_rows"] is None for scan in unindexed_scans)
     )
     if settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED and (validation.performance_warnings or unindexed_plan_too_large):
         return {
@@ -131,7 +135,12 @@ async def _handle_explain(args: dict[str, Any], current_user: CurrentUser | None
     validation = await validate_query(cypher)
     if validation.has_errors:
         return {"errors": validation.errors, "warnings": validation.warnings}
-    return {"plan": validation.plan, "warnings": validation.warnings}
+    return {
+        "plan": validation.plan,
+        # The same operators and estimates from either engine's plan shape.
+        "operators": [operator.as_dict() for operator in _plan_operators(validation.plan)],
+        "warnings": validation.warnings,
+    }
 
 
 GROUP_DEF = BuiltinGroup(
@@ -142,7 +151,8 @@ GROUP_DEF = BuiltinGroup(
             group=GROUP,
             description=(
                 "Returns the available node labels, relationship types, property keys, and indexes "
-                "(name, type, entity type, labels/types, properties, state) in the Neo4j graph database. "
+                "(name, type, entity type, labels/types, properties, state) in the graph database, and which "
+                "engine it is (neo4j or arcadedb), with a note on its Cypher dialect when it is not Neo4j. "
                 "Use the indexes to write queries that match on indexed labels/properties instead of "
                 "scanning the whole graph."
             ),
@@ -154,7 +164,7 @@ GROUP_DEF = BuiltinGroup(
             name="graph__query",
             group=GROUP,
             description=(
-                "Execute an ad-hoc read-only Cypher query against the Neo4j "
+                "Execute an ad-hoc read-only Cypher query against the "
                 "graph database. The query is validated and planned before execution — "
                 "write operations are not permitted, and risky unindexed plans are rejected by default. "
                 "A rejected unindexed query returns its EXPLAIN plan so it can be rewritten."
@@ -200,10 +210,11 @@ GROUP_DEF = BuiltinGroup(
             name="graph__explain",
             group=GROUP,
             description=(
-                "Return Neo4j's execution plan for a read-only Cypher query without running it. "
+                "Return the graph database's execution plan for a read-only Cypher query without running it. "
                 "The query is validated with the same EXPLAIN used by graph__query (writes and disallowed "
                 "procedures are rejected), and the retained planner result is returned as "
-                "{plan, warnings}. Use the plan (operator types, estimated rows, index usage) to check "
+                "{plan, operators, warnings}, where operators lists each plan operator with its estimated rows in one "
+                "shape for either engine. Use the plan (operator types, estimated rows, index usage) to check "
                 "that a query hits indexes and avoids full scans before saving or running it."
             ),
             input_schema={

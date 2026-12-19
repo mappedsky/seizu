@@ -7,30 +7,18 @@ from CyVer import PropertiesValidator, SchemaValidator
 
 from reporting import settings
 from reporting.schema.mcp_config import ToolParamDef, undeclared_cypher_parameters
+from reporting.services import graph_engine
 from reporting.services.reporting_neo4j import _get_async_neo4j_client, _get_sync_neo4j_client
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
-# Built-in Neo4j procedures that are read-only, side-effect-free, and perform no
-# network or filesystem I/O. These are the only procedures permitted by default.
-# Operators can allow more CALL procedures (apoc.*, gds.*, custom plugins) via
-# the QUERY_VALIDATOR_ALLOWED_PROCEDURES setting. Names are normalized lowercase.
-#
 # Procedure guarding is an allowlist rather than a denylist: any installed
-# plugin procedure that Neo4j classifies as read-only but performs I/O (e.g.
-# neosemantics `n10s.rdf.import.fetch`, custom HTTP procedures) would otherwise
-# bypass both the EXPLAIN write check and the SSRF regex.
-_DEFAULT_ALLOWED_PROCEDURES = frozenset(
-    {
-        "db.labels",
-        "db.relationshiptypes",
-        "db.propertykeys",
-        "db.schema.visualization",
-        "db.schema.nodetypeproperties",
-        "db.schema.reltypeproperties",
-        "db.ping",
-    }
-)
+# plugin procedure that the engine classifies as read-only but performs I/O
+# (e.g. neosemantics `n10s.rdf.import.fetch`, custom HTTP procedures) would
+# otherwise bypass both the EXPLAIN write check and the SSRF regex. Each engine
+# has its own default list (graph_engine.default_allowed_procedures); operators
+# can allow more (apoc.*, gds.*, custom plugins) via
+# QUERY_VALIDATOR_ALLOWED_PROCEDURES. Names are normalized lowercase.
 
 # A procedure invocation: the CALL keyword followed by a dotted procedure name.
 # Each segment is a bare identifier or a backtick-quoted segment, with optional
@@ -220,14 +208,14 @@ def _normalize_procedure(raw_name: str) -> str:
 
 
 def _resolve_allowed_procedures() -> tuple[frozenset[str], tuple[str, ...]]:
-    """Combine the default safe procedures with the configured extras.
+    """Combine the engine's default safe procedures with the configured extras.
 
     Returns (exact_names, namespace_prefixes). A configured entry ending in `.`
     is treated as a namespace prefix (e.g. `apoc.` allows every apoc procedure);
     any other entry is an exact procedure name.
     """
 
-    exact = set(_DEFAULT_ALLOWED_PROCEDURES)
+    exact = set(graph_engine.default_allowed_procedures(graph_engine.configured_engine()))
     prefixes: list[str] = []
     for entry in settings.QUERY_VALIDATOR_ALLOWED_PROCEDURES:
         normalized = _normalize_procedure(entry)
@@ -312,6 +300,10 @@ class ValidationResult:
         return bool(self.errors)
 
 
+# Neo4j's GQL status for a ``$parameter`` the query uses and was not given.
+_GQL_PARAMETER_MISSING = "01N60"
+
+
 def _summary_notifications(summary: Any) -> list[dict[str, str]]:
     """Normalize current GQL status objects and legacy Neo4j notifications."""
     statuses = getattr(summary, "gql_status_objects", None)
@@ -338,6 +330,7 @@ def _summary_notifications(summary: Any) -> list[dict[str, str]]:
 
 async def validate_query(query: str, params: dict[str, Any] | None = None) -> ValidationResult:
     result = ValidationResult()
+    engine = graph_engine.configured_engine()
     driver = _get_async_neo4j_client()
 
     # Syntax validation and write detection via EXPLAIN.
@@ -346,6 +339,9 @@ async def validate_query(query: str, params: dict[str, Any] | None = None) -> Va
     # (schema).  We only permit 'r'.  Params are forwarded so Neo4j can plan
     # parameterized queries correctly, avoiding false ParameterNotProvided errors.
     try:
+        # A server of the other engine, like an unreachable one, fails the
+        # query here with the reason as its error.
+        await graph_engine.ensure_verified(driver, settings.NEO4J_URI)
         _, summary, _ = await driver.execute_query(
             f"EXPLAIN {query}",
             parameters_=params or {},
@@ -362,7 +358,7 @@ async def validate_query(query: str, params: dict[str, Any] | None = None) -> Va
                 if str(notification.get("category", "")).upper() == "PERFORMANCE":
                     result.performance_warnings.append(description)
                     result.warnings.append(description)
-                elif code == "Neo.ClientNotification.Statement.ParameterNotProvided":
+                elif code in ("Neo.ClientNotification.Statement.ParameterNotProvided", _GQL_PARAMETER_MISSING):
                     # When params are omitted (e.g. /api/v1/validate called
                     # without params), surface as a warning rather than
                     # blocking the caller.
@@ -375,6 +371,13 @@ async def validate_query(query: str, params: dict[str, Any] | None = None) -> Va
                     "Neo.ClientNotification.Statement.UnsatisfiableRelationshipTypeExpression",
                 ):
                     result.errors.append(description)
+        # Warnings read from the plan where the server sends none (GE-003).
+        derived_performance = graph_engine.plan_performance_warnings(
+            graph_engine.plan_operators(result.plan, engine), result.performance_warnings
+        )
+        result.performance_warnings.extend(derived_performance)
+        result.warnings.extend(derived_performance)
+        result.warnings.extend(graph_engine.missing_parameter_warnings(query, params, engine))
     except Exception as e:
         error_msg = getattr(e, "message", str(e))
         if "EXPLAIN" in error_msg:

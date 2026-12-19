@@ -1,6 +1,6 @@
 #!/bin/bash
 
-mkdir -p ./.compose/aws ./.compose/telegraf ./.compose/elasticmq ./.compose/neo4j ./.compose/seizu ./.compose/authentik/blueprints ./.compose/otel ./.compose/external-mcp-gateway \
+mkdir -p ./.compose/aws ./.compose/telegraf ./.compose/elasticmq ./.compose/neo4j ./.compose/arcadedb/config ./.compose/seizu ./.compose/authentik/blueprints ./.compose/otel ./.compose/external-mcp-gateway \
   ./.compose/cartography/analysis \
   ./.compose/cartography/reports/aibom \
   ./.compose/cartography/reports/docker-scout \
@@ -52,6 +52,20 @@ fi
 if [ ! -f ./.compose/neo4j/neo4j.conf ]
 then
   cp ./.config/dev/neo4j/neo4j.conf ./.compose/neo4j/neo4j.conf
+fi
+
+for arcadedb_config in server-groups.json mcp-config.json
+do
+  copy_config_if_missing \
+    "./.config/dev/arcadedb/$arcadedb_config" \
+    "./.compose/arcadedb/config/$arcadedb_config"
+done
+
+# ArcadeDB's users are generated from the passwords in .env by
+# `make arcadedb`; regenerate them if the stack uses ArcadeDB and they are gone.
+if grep -q '^COMPOSE_FILE=.*docker-compose.arcadedb.yml' ./.env && [ ! -f ./.compose/arcadedb/config/server-users.jsonl ]
+then
+  python3 ./scripts/dev_graph_engine.py arcadedb
 fi
 
 if [ ! -f ./.compose/seizu/reporting-dashboard.yaml ]

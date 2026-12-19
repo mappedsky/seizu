@@ -16,6 +16,17 @@ COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE) $(KM
 # Every profile a toggle above can turn on.
 OPTIONAL_PROFILES := --profile auth --profile external-mcp --profile tracing --profile kms
 
+# Graph credentials from .env, which `make arcadedb` fills in. Neo4j runs without
+# authentication in dev and ignores them.
+env_value = $(shell sed -n 's/^$(1)=//p' .env 2>/dev/null | tail -n 1)
+# The writer identities, for the integration tests that check what each may do.
+# Exported to the recipe and passed by name, so no password is on a command line.
+GRAPH_WRITER_IDENTITIES := GRAPH_SYNC_NEO4J_USER GRAPH_SYNC_NEO4J_PASSWORD CARTOGRAPHY_NEO4J_USER CARTOGRAPHY_NEO4J_PASSWORD
+GRAPH_IDENTITY_ENV := $(foreach key,$(GRAPH_WRITER_IDENTITIES),-e $(key))
+CARTOGRAPHY_NEO4J_USER := $(call env_value,CARTOGRAPHY_NEO4J_USER)
+# Manual cartography runs sign in as cartography's identity when one is set.
+CARTOGRAPHY_AUTH_ARGS := $(if $(CARTOGRAPHY_NEO4J_USER),--neo4j-user=$(CARTOGRAPHY_NEO4J_USER) --neo4j-password-env-var=NEO4J_PASSWORD,)
+
 # The environment lives in the image, so a dependency change is a rebuild. A
 # `uv sync` in `docker compose run --rm` is discarded with the container it ran
 # in, and the test container that follows never sees it. Cached when
@@ -47,13 +58,25 @@ test_critical_branches: junit build
 test_mutations: build
 	docker compose run --rm --no-deps seizu scripts/test_mutations.sh
 
+# Against whichever graph database the dev stack runs (make neo4j_current,
+# neo4j_latest or arcadedb).
 .PHONY: test_integration
-test_integration:
-	docker compose run --rm -e TEST_POSTGRES_URL=postgresql://seizu:seizu@postgres:5432/seizu seizu uv run --frozen --no-sync pytest tests/integration -v
+test_integration test_query_validator_live test_graph_live: export GRAPH_SYNC_NEO4J_USER = $(call env_value,GRAPH_SYNC_NEO4J_USER)
+test_integration test_query_validator_live test_graph_live: export GRAPH_SYNC_NEO4J_PASSWORD = $(call env_value,GRAPH_SYNC_NEO4J_PASSWORD)
+test_integration test_query_validator_live test_graph_live: export CARTOGRAPHY_NEO4J_USER = $(call env_value,CARTOGRAPHY_NEO4J_USER)
+test_integration test_query_validator_live test_graph_live: export CARTOGRAPHY_NEO4J_PASSWORD = $(call env_value,CARTOGRAPHY_NEO4J_PASSWORD)
+test_integration: config_setup
+	docker compose run --rm -e TEST_POSTGRES_URL=postgresql://seizu:seizu@postgres:5432/seizu $(GRAPH_IDENTITY_ENV) seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration -v
 
 .PHONY: test_query_validator_live
 test_query_validator_live: config_setup
-	docker compose run --rm -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py -v
+	docker compose run --rm $(GRAPH_IDENTITY_ENV) -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py -v
+
+# The validator and per-engine tests, against whichever graph database
+# `make neo4j_current|neo4j_latest|arcadedb` selected.
+.PHONY: test_graph_live
+test_graph_live: config_setup
+	docker compose run --rm $(GRAPH_IDENTITY_ENV) -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py tests/integration/reporting/services/graph_engine_test.py -v
 
 # Verifies every cartography_sync registry flag exists in the pinned image's
 # CLI — run after bumping the Dockerfile.cartography pin.
@@ -235,23 +258,23 @@ down:
 	# Stop optional services even after their startup toggles have been disabled.
 	docker compose --profile '*' down
 
+# The graph database the dev stack runs as its `neo4j` service. Each switch
+# writes COMPOSE_FILE and GRAPH_DB_ENGINE to .env; see scripts/dev_graph_engine.py.
 .PHONY: neo4j_current
 neo4j_current: config_setup
-	@grep -q '^COMPOSE_FILE=' .env 2>/dev/null \
-		&& perl -pi -e 's|^COMPOSE_FILE=.*|COMPOSE_FILE=docker-compose.yml|' .env \
-		|| echo 'COMPOSE_FILE=docker-compose.yml' >> .env
+	@python3 scripts/dev_graph_engine.py neo4j_current
 	@echo "Neo4j current dev database selected (neo4j:5.26, volume neo4j_data). Run 'make down && make up' to apply."
 
 .PHONY: neo4j_latest
 neo4j_latest: config_setup
 	@mkdir -p ./.compose/neo4j-latest/logs ./.compose/neo4j-latest/plugins
-	@grep -q '^COMPOSE_FILE=' .env 2>/dev/null \
-		&& perl -pi -e 's|^COMPOSE_FILE=.*|COMPOSE_FILE=docker-compose.yml:docker-compose.neo4j-latest.yml|' .env \
-		|| echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.neo4j-latest.yml' >> .env
-	@grep -q '^NEO4J_LATEST_IMAGE_TAG=' .env 2>/dev/null \
-		&& perl -pi -e 's|^NEO4J_LATEST_IMAGE_TAG=.*|NEO4J_LATEST_IMAGE_TAG=2026.04.0|' .env \
-		|| echo 'NEO4J_LATEST_IMAGE_TAG=2026.04.0' >> .env
-	@echo "Neo4j latest database selected (neo4j:2026.04.0, volume neo4j_latest_data). Run 'make down && make up' to apply."
+	@python3 scripts/dev_graph_engine.py neo4j_latest
+	@echo "Neo4j latest database selected (volume neo4j_latest_data). Run 'make down && make up' to apply."
+
+.PHONY: arcadedb
+arcadedb: config_setup
+	@python3 scripts/dev_graph_engine.py arcadedb
+	@echo "ArcadeDB selected (volume arcadedb_data), with a user per service. Run 'make down && make up' to apply."
 
 .PHONY: auth_enable
 auth_enable:
@@ -350,27 +373,27 @@ logs:
 
 .PHONY: sync_aws
 sync_aws:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,aws,analysis --aws-sync-all-profiles --permission-relationships-file=/etc/cartography/permission_relationships.yaml
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,aws,analysis --aws-sync-all-profiles --permission-relationships-file=/etc/cartography/permission_relationships.yaml
 
 .PHONY: sync_k8s
 sync_k8s:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,kubernetes,analysis --k8s-kubeconfig=/etc/cartography/kube.config
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,kubernetes,analysis --k8s-kubeconfig=/etc/cartography/kube.config
 
 .PHONY: sync_crowdstrike
 sync_crowdstrike:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,crowdstrike,analysis --crowdstrike-client-id-env-var=CARTOGRAPHY_CROWDSTRIKE_CLIENT_ID --crowdstrike-client-secret-env-var=CARTOGRAPHY_CROWDSTRIKE_CLIENT_SECRET
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,crowdstrike,analysis --crowdstrike-client-id-env-var=CARTOGRAPHY_CROWDSTRIKE_CLIENT_ID --crowdstrike-client-secret-env-var=CARTOGRAPHY_CROWDSTRIKE_CLIENT_SECRET
 
 .PHONY: sync_github
 sync_github:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,github,analysis --github-config-env-var=CARTOGRAPHY_GITHUB_CONFIG
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,github,analysis --github-config-env-var=CARTOGRAPHY_GITHUB_CONFIG
 
 .PHONY: sync_cve
 sync_cve:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,cve,analysis --cve-enabled
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,cve,analysis --cve-enabled
 
 .PHONY: sync_cve_metadata
 sync_cve_metadata:
-	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 --selected-modules=create-indexes,cve_metadata,analysis --cve-metadata-nist-api-key-env-var=CARTOGRAPHY_NIST_NVD_TOKEN
+	docker compose run cartography --neo4j-uri=bolt://neo4j:7687 $(CARTOGRAPHY_AUTH_ARGS) --selected-modules=create-indexes,cve_metadata,analysis --cve-metadata-nist-api-key-env-var=CARTOGRAPHY_NIST_NVD_TOKEN
 
 .PHONY: walkthroughs
 walkthroughs:

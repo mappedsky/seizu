@@ -787,6 +787,83 @@ async def test_call_tool_query_rejects_neo4j_performance_warning():
     execute.assert_not_awaited()
 
 
+_ARCADEDB_ALL_NODES_PLAN = {
+    "operatorType": "ArcadeDB.OpenCypher.Plan",
+    "args": {"string-representation": "Execution Plan:\n+ MATCH NODE (n)\n+ PROJECT RETURN n\n"},
+    "children": [],
+}
+_ARCADEDB_LABEL_SCAN_PLAN = {
+    "operatorType": "ArcadeDB.OpenCypher.Plan",
+    "args": {"string-representation": "Execution Plan:\n+ MATCH NODE (c:`CVE`) [filter: c.x = 1]\n"},
+    "children": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("plan", "counted", "count", "rejected"),
+    [
+        (_ARCADEDB_ALL_NODES_PLAN, None, 200_000, True),
+        (_ARCADEDB_ALL_NODES_PLAN, None, 50, False),
+        (_ARCADEDB_LABEL_SCAN_PLAN, "CVE", 50, False),
+        (_ARCADEDB_LABEL_SCAN_PLAN, "CVE", 200_000, True),
+    ],
+)
+async def test_call_tool_query_sizes_an_unestimated_arcadedb_scan_by_counting(plan, counted, count, rejected):
+    """ArcadeDB's fallback plans carry no estimates; the scan is as large as what it reads."""
+    from reporting.services.query_validator import ValidationResult
+
+    count_nodes = AsyncMock(return_value=count)
+    execute = AsyncMock(return_value=([], ""))
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=plan),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes", count_nodes),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (n) RETURN n"})
+        data = json.loads(result[0].text)
+
+    count_nodes.assert_awaited_once_with(counted)
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    if rejected:
+        assert data["unindexed_operators"][0]["estimated_rows"] == count
+        execute.assert_not_awaited()
+
+
+async def test_call_tool_query_rejects_an_arcadedb_scan_it_cannot_size():
+    from reporting.services.query_validator import ValidationResult
+
+    execute = AsyncMock()
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=_ARCADEDB_ALL_NODES_PLAN),
+        ),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes",
+            AsyncMock(side_effect=RuntimeError("timed out")),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (n) RETURN n"})
+        data = json.loads(result[0].text)
+
+    assert data["code"] == "query_plan_rejected"
+    assert data["unindexed_operators"] == [{"operator_type": "AllNodesScan", "details": "n", "estimated_rows": None}]
+    execute.assert_not_awaited()
+
+
 async def test_call_tool_query_can_allow_a_risky_plan_by_configuration():
     from reporting.services.query_validator import ValidationResult
 
@@ -908,6 +985,7 @@ async def test_call_tool_explain_returns_plan():
         data = json.loads(result[0].text)
         assert data["plan"] == plan
         assert data["warnings"] == ["unindexed scan"]
+        assert data["operators"] == [{"operator_type": "NodeByLabelScan", "details": None, "estimated_rows": None}]
 
 
 async def test_call_tool_explain_blocks_invalid_query_before_planning():

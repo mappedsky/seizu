@@ -27,6 +27,28 @@ For every production upgrade:
 
 ## Unreleased
 
+### Query results identify nodes by element id
+
+Applies if anything outside Seizu's own UI reads `POST /api/v1/query` results. A node's or
+relationship's `id`, and a relationship's `start_node_id` and `end_node_id`, are now the graph's
+element id strings (`4:<database uuid>:12` on Neo4j) rather than integers. Use them as opaque
+strings: Cypher's `elementId(n) = $id` finds the node again.
+
+### `GRAPH_DB_ENGINE`
+
+Nothing to do on Neo4j: `GRAPH_DB_ENGINE` defaults to `neo4j`. To run on ArcadeDB, see
+[graph engines](graph-engines.md). Seizu now checks at startup that the graph server is the engine
+configured, and refuses to query one that is not.
+
+### The MCP graph query rejects cartesian products on Neo4j
+
+Applies if `MCP_GRAPH_QUERY_REJECT_UNINDEXED=true` (the default). Neo4j reports a cartesian product
+below the notification severity Seizu asks for, so `graph__query` ran such queries even though it is
+meant to reject them. Seizu now reads them from the plan, so `graph__query` returns the plan instead
+of running a query that joins disconnected patterns, as it already did for large scans. Report
+panels and the query console are unaffected. Validation also now warns on Neo4j when a query uses a
+`$parameter` that was not given.
+
 ### E2B templates for CVE remediation
 
 Applies if you run CVE remediation on E2B cloud. A run is refused until this is

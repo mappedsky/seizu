@@ -60,7 +60,11 @@ for _kms_setting in (
 ):
     os.environ.pop(_kms_setting, None)
 
-from reporting.services import reporting_neo4j, token_vault  # noqa: E402
+# `make arcadedb` sets GRAPH_DB_ENGINE in `.env`, which Compose passes in. The
+# suite tests Neo4j behaviour by default; tests of ArcadeDB's patch the setting.
+os.environ["GRAPH_DB_ENGINE"] = "neo4j"
+
+from reporting.services import graph_engine, reporting_neo4j, token_vault  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -137,6 +141,29 @@ def _reset_graph_schema_cache():
     reporting_neo4j.reset_graph_schema_cache()
     yield
     reporting_neo4j.reset_graph_schema_cache()
+
+
+@pytest.fixture(autouse=True)
+def _graph_engine_verified(monkeypatch, request):
+    """Skip the check that the graph server is the configured engine.
+
+    Every query path asks the server what it is before its first query, which a
+    mocked driver cannot answer, and the app's startup would build a real
+    driver to ask it. Tests of the check itself are marked
+    ``real_graph_engine_check``.
+    """
+    graph_engine.reset_verification()
+    if request.node.get_closest_marker("real_graph_engine_check"):
+        return
+
+    async def verified(driver, uri):
+        return None
+
+    async def checked_at_startup():
+        graph_engine.configured_engine()
+
+    monkeypatch.setattr(graph_engine, "ensure_verified", verified)
+    monkeypatch.setattr(reporting_neo4j, "check_engine_at_startup", checked_at_startup)
 
 
 class NetworkAccessAttempted(BaseException):

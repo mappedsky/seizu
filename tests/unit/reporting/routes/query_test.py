@@ -293,7 +293,7 @@ async def test_query_serialize_node(mocker):
     from neo4j.graph import Node
 
     mock_node = MagicMock(spec=Node)
-    mock_node.id = 123
+    mock_node.element_id = "4:db:123"
     mock_node.labels = frozenset(["Person"])
     mock_node.items.return_value = [("name", "Alice")]
 
@@ -313,7 +313,7 @@ async def test_query_serialize_node(mocker):
         )
     assert ret.status_code == 200
     result = ret.json()["results"][0]["n"]
-    assert result["id"] == 123
+    assert result["id"] == "4:db:123"
     assert result["labels"] == ["Person"]
     assert result["properties"]["name"] == "Alice"
 
@@ -324,12 +324,12 @@ async def test_query_serialize_relationship(mocker):
     from neo4j.graph import Node, Relationship
 
     mock_start = MagicMock(spec=Node)
-    mock_start.id = 1
+    mock_start.element_id = "#1:0"
     mock_end = MagicMock(spec=Node)
-    mock_end.id = 2
+    mock_end.element_id = "#1:1"
 
     mock_rel = MagicMock(spec=Relationship)
-    mock_rel.id = 456
+    mock_rel.element_id = "#15:456"
     mock_rel.type = "KNOWS"
     mock_rel.start_node = mock_start
     mock_rel.end_node = mock_end
@@ -351,10 +351,10 @@ async def test_query_serialize_relationship(mocker):
         )
     assert ret.status_code == 200
     result = ret.json()["results"][0]["r"]
-    assert result["id"] == 456
+    assert result["id"] == "#15:456"
     assert result["type"] == "KNOWS"
-    assert result["start_node_id"] == 1
-    assert result["end_node_id"] == 2
+    assert result["start_node_id"] == "#1:0"
+    assert result["end_node_id"] == "#1:1"
     assert result["properties"]["since"] == 2020
 
 
@@ -364,17 +364,17 @@ async def test_query_serialize_path(mocker):
     from neo4j.graph import Node, Path, Relationship
 
     mock_node1 = MagicMock(spec=Node)
-    mock_node1.id = 1
+    mock_node1.element_id = "4:db:1"
     mock_node1.labels = frozenset(["Person"])
     mock_node1.items.return_value = [("name", "Alice")]
 
     mock_node2 = MagicMock(spec=Node)
-    mock_node2.id = 2
+    mock_node2.element_id = "4:db:2"
     mock_node2.labels = frozenset(["Person"])
     mock_node2.items.return_value = [("name", "Bob")]
 
     mock_rel = MagicMock(spec=Relationship)
-    mock_rel.id = 10
+    mock_rel.element_id = "5:db:10"
     mock_rel.type = "KNOWS"
     mock_rel.start_node = mock_node1
     mock_rel.end_node = mock_node2
@@ -403,6 +403,9 @@ async def test_query_serialize_path(mocker):
     assert len(result["nodes"]) == 2
     assert len(result["relationships"]) == 1
     assert result["nodes"][0]["properties"]["name"] == "Alice"
+    # Links are drawn by matching these, so they must be the same strings.
+    assert result["relationships"][0]["start_node_id"] == result["nodes"][0]["id"] == "4:db:1"
+    assert result["relationships"][0]["end_node_id"] == result["nodes"][1]["id"] == "4:db:2"
 
 
 async def test_query_saves_history_for_adhoc_requests(mocker):

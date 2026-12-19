@@ -69,11 +69,11 @@ function DetailValue({ value }: { value: unknown }) {
 function displayKey(key: string): string {
   switch (key) {
     case 'neo4j_id':
-      return 'Neo4j ID';
+      return 'Element ID';
     case 'start_node_id':
-      return 'Source Neo4j ID';
+      return 'Source element ID';
     case 'end_node_id':
-      return 'Target Neo4j ID';
+      return 'Target element ID';
     default:
       return key;
   }
