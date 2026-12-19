@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - name: Run unit tests
         run: |
@@ -28,6 +28,26 @@ jobs:
           scripts/check_unit_coverage.py
       - name: Check critical branch coverage
         run: scripts/test_critical_branches.sh
+  # The published packages support Python 3.12 (requires-python); everything
+  # else runs the version in .python-version.
+  unit-python-312:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read  # for actions/checkout
+    env:
+      # Overrides .python-version for every uv command in this job.
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+      - name: Run unit tests
+        run: |
+          uv sync --frozen --all-groups --all-packages --no-install-workspace
+          uv run --frozen --no-sync python -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version"
+          uv run --frozen --no-sync pytest --strict tests/unit
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -83,7 +103,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - name: Run live dependency contracts
         env:
@@ -100,7 +120,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1
       - name: Build frontend
@@ -126,7 +146,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: "3.12"
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
         with:
           # The mypy hook runs `uv run --frozen`, which builds the project
