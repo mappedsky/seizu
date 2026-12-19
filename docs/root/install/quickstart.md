@@ -292,3 +292,9 @@ To disable auth and return to the default unauthenticated mode:
 ```bash
 make auth_disable && make down && make up
 ```
+
+The local external MCP gateway signs users in through Authentik, so
+`auth_disable` turns it off too when it is enabled; `make external_mcp_enable`
+turns it back on, along with Authentik. `make up` removes the containers of any
+optional service whose toggle is off, so Authentik does not keep running, or
+come back when Docker restarts, after auth is disabled.
