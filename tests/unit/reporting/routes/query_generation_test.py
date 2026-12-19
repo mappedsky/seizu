@@ -3,12 +3,12 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.model_profiles import QueryConsoleModelOption, QueryConsoleModelOptions
 from reporting.schema.report_config import QueryHistoryItem, User
 from reporting.services.query_generation import QueryGeneration, QueryGenerationTimeout, QueryGenerationUnavailable
+from tests.unit.cached_app import cached_app
 
 _USER = User(
     user_id="test-user-id",
@@ -27,7 +27,7 @@ def _chat_enabled(mocker):
 
 
 def _client(current: CurrentUser = _CURRENT) -> AsyncClient:
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 

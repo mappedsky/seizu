@@ -36,11 +36,11 @@ make test_unit
 Run a narrower backend test path through the `seizu` container:
 
 ```bash
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit/reporting/routes/query_test.py -v
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit/seizu_cli -v
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/reporting/routes/query_test.py -v
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/seizu_cli -v
 ```
 
-Always use `uv run --frozen --no-sync` in the container so tests use the already-synced Docker environment and the checked-in `uv.lock`.
+Always use `uv run --frozen --no-sync` in the container so tests use the already-synced Docker environment and the checked-in `uv.lock`. `--no-deps` keeps Compose from starting Postgres, Neo4j and Temporal, which unit tests never connect to.
 
 ## Backend Integration Tests
 

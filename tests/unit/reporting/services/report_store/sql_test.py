@@ -17,7 +17,6 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel
 
 from reporting import settings
 from reporting.schema.chat import CHAT_TURN_MAX_BATCH_BYTES, ChatTurnCommand
@@ -90,18 +89,14 @@ def reset_engine():
 
 
 @pytest.fixture()
-async def test_engine():
-    """In-memory async SQLite engine shared across all sessions in a test."""
-    engine = create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
+async def test_engine(sqlite_schema_engine):
+    """Async SQLite engine with one connection shared across all sessions in a test."""
+    engine = sqlite_schema_engine(
+        "store.db",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
     yield engine
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.drop_all)
     await engine.dispose()
 
 
@@ -731,7 +726,7 @@ async def test_finishing_a_missing_turn_is_still_none(store):
     assert await store.finish_chat_turn("turn-nope", "completed", 1) is None
 
 
-async def test_two_concurrent_finishes_cannot_both_win(store, tmp_path):
+async def test_two_concurrent_finishes_cannot_both_win(store, sqlite_schema_engine):
     """The database settles this, not a read above the write.
 
     Its own file-backed engine for the reason given below: under StaticPool the
@@ -739,9 +734,7 @@ async def test_two_concurrent_finishes_cannot_both_win(store, tmp_path):
     both callers reporting success.
     """
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/finish.db")
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    engine = sqlite_schema_engine("finish.db")
     try:
         with patch("reporting.services.report_store.sql._get_engine", return_value=engine):
             concurrent = SQLModelReportStore()
@@ -778,7 +771,7 @@ async def test_two_concurrent_finishes_cannot_both_win(store, tmp_path):
         await engine.dispose()
 
 
-async def test_two_concurrent_admissions_cannot_both_win(store, tmp_path):
+async def test_two_concurrent_admissions_cannot_both_win(store, sqlite_schema_engine):
     """The database is the authority, not a read above the insert.
 
     Uses its own file-backed engine: the shared ``store`` fixture's StaticPool
@@ -787,9 +780,7 @@ async def test_two_concurrent_admissions_cannot_both_win(store, tmp_path):
     appear to succeed even though only one row lands.
     """
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/turns.db")
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    engine = sqlite_schema_engine("turns.db")
     try:
         with patch("reporting.services.report_store.sql._get_engine", return_value=engine):
             concurrent = SQLModelReportStore()

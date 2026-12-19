@@ -1,9 +1,16 @@
 """Shared fixtures for the backend unit suite."""
 
 import os
+import shutil
 import socket
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 # litellm downloads its model-cost map on first use unless told to read the copy
 # it ships with. That fetch was one of the recorded network attempts, landing on
@@ -54,6 +61,59 @@ for _kms_setting in (
     os.environ.pop(_kms_setting, None)
 
 from reporting.services import reporting_neo4j, token_vault  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def sqlite_schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A SQLite file holding the whole report-store schema, built once per session.
+
+    Each store test needs a fresh database. Copying a finished file gives it the
+    same schema ``SQLModel.metadata.create_all`` would, without running the DDL
+    for every test. Built on first use, after collection, so every table model
+    is already registered.
+    """
+    from sqlmodel import SQLModel
+
+    import reporting.services.report_store.sql  # noqa: F401  (registers the tables)
+
+    path = tmp_path_factory.mktemp("sqlite-schema") / "template.db"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        SQLModel.metadata.create_all(engine)
+    finally:
+        engine.dispose()
+    return path
+
+
+@pytest.fixture
+def sqlite_schema_engine(sqlite_schema_template: Path, tmp_path: Path) -> Callable[..., AsyncEngine]:
+    """Return a factory for async engines over a fresh copy of the full schema.
+
+    ``make(name="store.db", **engine_kwargs)`` copies the template to
+    ``tmp_path / name`` and returns ``create_async_engine`` over it, passing the
+    keyword arguments through (``poolclass``, ``connect_args``). Each call is a
+    separate database. The caller disposes the engine.
+    """
+
+    def make(name: str = "store.db", **engine_kwargs: Any) -> AsyncEngine:
+        path = tmp_path / name
+        shutil.copyfile(sqlite_schema_template, path)
+        return create_async_engine(f"sqlite+aiosqlite:///{path}", **engine_kwargs)
+
+    return make
+
+
+@pytest.fixture(autouse=True)
+def _reset_cached_apps():
+    """Clear what one test set on a shared route-test app before the next uses it.
+
+    Looked up rather than imported, so a run with no route tests never imports
+    the app.
+    """
+    yield
+    cached_app = sys.modules.get("tests.unit.cached_app")
+    if cached_app is not None:
+        cached_app.reset_cached_apps()
 
 
 @pytest.fixture(autouse=True)

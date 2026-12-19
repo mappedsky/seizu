@@ -9,8 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from mcp.types import CallToolResult, ElicitResult, InputRequiredResult, TextContent, Tool, ToolAnnotations
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlmodel import SQLModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from reporting.authnz.permissions import Permission
 from reporting.schema.chat_elicitations import ElicitationResponse, validate_response, validate_schema
@@ -45,10 +44,8 @@ def input_result(schema=None, **extra):
 
 
 @pytest.fixture
-async def database(tmp_path, mocker):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'inputs.db'}")
-    async with engine.begin() as connection:
-        await connection.run_sync(SQLModel.metadata.create_all)
+async def database(sqlite_schema_engine, mocker):
+    engine = sqlite_schema_engine("inputs.db")
     mocker.patch.object(store, "_get_engine", return_value=engine)
     async with AsyncSession(engine) as session:
         session.add(
@@ -483,9 +480,9 @@ async def test_coordinator_resumes_parked_remote_step(mocker, kind, status):
 async def test_owner_routes_rehydrate_and_validate(database, mocker):
     from httpx import ASGITransport, AsyncClient
 
-    from reporting.app import create_app
     from reporting.authnz import get_current_user
     from reporting.schema.chat import ChatSessionItem
+    from tests.unit.cached_app import cached_app
 
     p = proxy(elicitation={"form": True})
     ids = await service.park(p, "read", {}, user(), input_result())
@@ -503,7 +500,7 @@ async def test_owner_routes_rehydrate_and_validate(database, mocker):
     )
     owner = user()
     owner.permissions = frozenset({Permission.CHAT_USE.value})
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: owner
     path = f"/api/v1/chat/elicitations/{ids[0]}/response"
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:

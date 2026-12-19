@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ADMIN_PERMISSIONS, EDITOR_PERMISSIONS
 from reporting.schema.graph_sync import GraphSyncDatasetState
 from reporting.schema.rbac import RoleItem
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _NOW = "2026-01-01T00:00:00+00:00"
 
@@ -25,7 +25,7 @@ def _user(permissions: frozenset[str]) -> CurrentUser:
 
 def _app(permissions) -> object:
     with patch("reporting.settings.GRAPH_SYNC_ENABLED", True):
-        application = create_app()
+        application = cached_app()
     application.dependency_overrides[get_current_user] = lambda: _user(frozenset(p.value for p in permissions))
     return application
 
@@ -145,7 +145,7 @@ async def test_reconcile_queues_a_dataset_reconcile(store):
 
 def test_the_api_is_not_mounted_while_graph_sync_is_off(mocker):
     mocker.patch("reporting.settings.GRAPH_SYNC_ENABLED", False)
-    paths = {getattr(route, "path", None) for route in create_app().routes}
+    paths = {getattr(route, "path", None) for route in cached_app().routes}
     assert not {p for p in paths if p and p.startswith("/api/v1/graph-sync")}
 
 

@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 
 from reporting import settings
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import ReportAccess, ReportListItem, ReportVersion, User
 from reporting.schema.space_config import SpaceListItem, SubspaceItem
 from reporting.services.spaces import SPACE_MEMBER_ACCESS
+from tests.unit.cached_app import cached_app
 
 settings.REPORT_QUERY_SIGNING_SECRET = "test-secret"
 
@@ -54,7 +54,7 @@ def _make_current_user(user_id: str = "test-user-id", email: str | None = None) 
 
 
 def _make_app(current_user: CurrentUser = _FAKE_CURRENT_USER):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current_user
     return app
 
@@ -1015,7 +1015,7 @@ async def test_update_report_space_not_found(mocker):
 
 
 async def test_update_report_space_requires_reports_write():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _UNPRIVILEGED_CURRENT_USER
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.put("/api/v1/reports/rid1/space", json={})

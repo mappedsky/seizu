@@ -1,10 +1,10 @@
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
+from tests.unit.cached_app import cached_app
 
 
 def _make_app():
-    return create_app()
+    return cached_app()
 
 
 async def test_config(mocker):

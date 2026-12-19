@@ -8,9 +8,7 @@ leaves none.
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
 
 from reporting.schema.report_config import ReportAccess
 from reporting.schema.space_config import SpaceConflictError
@@ -30,10 +28,8 @@ def reset_engine():
 
 
 @pytest.fixture()
-async def store(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'graph-sync.db'}", poolclass=NullPool)
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+async def store(sqlite_schema_engine):
+    engine = sqlite_schema_engine("graph-sync.db", poolclass=NullPool)
     with (
         patch("reporting.services.report_store.sql._get_engine", return_value=engine),
         patch("reporting.settings.GRAPH_SYNC_ENABLED", True),

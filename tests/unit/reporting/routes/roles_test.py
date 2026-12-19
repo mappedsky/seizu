@@ -2,11 +2,11 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS, VIEWER_PERMISSIONS
 from reporting.schema.rbac import RoleItem, RoleVersion
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="uid1",
@@ -49,7 +49,7 @@ _FAKE_ROLE_VERSION = RoleVersion(
 
 
 def _make_app(current_user: CurrentUser = _ADMIN_USER) -> object:
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current_user
     return app
 

@@ -8,9 +8,8 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
 
 from reporting import settings
 from reporting.schema.search import SearchTimeoutError, SearchUnavailableError
@@ -44,10 +43,8 @@ def reset_engine():
 
 
 @pytest.fixture()
-async def engine(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'search.db'}", poolclass=NullPool)
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+async def engine(sqlite_schema_engine):
+    engine = sqlite_schema_engine("search.db", poolclass=NullPool)
     async with AsyncSession(engine) as session:
         session.add_all(
             [

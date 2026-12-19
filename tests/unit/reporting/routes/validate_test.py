@@ -2,11 +2,11 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import User
 from reporting.services.query_validator import ValidationResult
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="test-user-id",
@@ -34,7 +34,7 @@ def _mock_validate(mocker, errors=None, warnings=None):
 
 
 def _make_app():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     return app
 
@@ -118,7 +118,7 @@ async def test_validate_missing_query_field(mocker):
 
 
 async def test_validate_requires_query_validate_permission():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _UNPRIVILEGED_CURRENT_USER
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post(

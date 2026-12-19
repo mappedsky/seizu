@@ -1,9 +1,9 @@
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _NOW = "2024-01-01T00:00:00+00:00"
 
@@ -22,7 +22,7 @@ def _current_user(permissions: frozenset[str] = ALL_PERMISSIONS) -> CurrentUser:
 
 
 def _make_app(current: CurrentUser | None = None):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current or _current_user()
     return app
 
