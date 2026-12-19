@@ -340,6 +340,25 @@ DISALLOWED_PROCEDURE_CASES = [
         "MATCH (n) CALL custom.exfil(n) YIELD result RETURN result LIMIT 1",
         id="embedded-custom-procedure",
     ),
+    # ArcadeDB's built-in procedures without an apoc. prefix: dynamic Cypher,
+    # writes, schema changes, graph algorithms, and a harmless one that is still
+    # not on the allowlist (it names procedures, never namespaces).
+    pytest.param(
+        "CALL do.when(true, 'CREATE (:SeizuLiveValidatorProbe) RETURN 1 AS x', 'RETURN 0 AS x') YIELD value "
+        "RETURN value",
+        id="arcadedb-do-when",
+    ),
+    pytest.param(
+        "CALL merge.node(['SeizuLiveValidatorProbe'], {id: 1}) YIELD node RETURN node", id="arcadedb-merge-node"
+    ),
+    pytest.param(
+        "MATCH (a), (b) CALL refactor.mergeNodes([a, b]) YIELD node RETURN node LIMIT 1",
+        id="arcadedb-refactor-merge-nodes",
+    ),
+    pytest.param("CALL db.analyticalView.create('v', null, null, {})", id="arcadedb-analytical-view-create"),
+    pytest.param("CALL db.migrateLegacyTemporals()", id="arcadedb-migrate-legacy-temporals"),
+    pytest.param("CALL algo.pagerank() YIELD node RETURN node LIMIT 1", id="arcadedb-algo-pagerank"),
+    pytest.param("CALL meta.stats() YIELD value RETURN value", id="arcadedb-meta-stats-not-allowlisted"),
 ]
 
 # Procedure calls permitted by default — side-effect-free built-in schema
@@ -350,12 +369,31 @@ ALLOWED_PROCEDURE_CASES = [
     pytest.param("CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey", id="db-property-keys"),
     pytest.param("CALL db.schema.visualization()", id="db-schema-visualization"),
     pytest.param(
+        "MATCH (n) CALL db.labels() YIELD label RETURN n, label LIMIT 1",
+        id="embedded-allowed-procedure",
+    ),
+]
+
+# Allowed on one engine only: each engine's property-type listing. On the other
+# engine the procedure does not exist, and is not on its allowlist either.
+NEO4J_ALLOWED_PROCEDURE_CASES = [
+    pytest.param(
         "CALL db.schema.nodeTypeProperties() YIELD nodeType, propertyName RETURN nodeType, propertyName",
         id="db-schema-node-type-properties",
     ),
     pytest.param(
-        "MATCH (n) CALL db.labels() YIELD label RETURN n, label LIMIT 1",
-        id="embedded-allowed-procedure",
+        "CALL db.schema.relTypeProperties() YIELD relType, propertyName RETURN relType, propertyName",
+        id="db-schema-rel-type-properties",
+    ),
+]
+ARCADEDB_ALLOWED_PROCEDURE_CASES = [
+    pytest.param(
+        "CALL meta.nodetypeproperties() YIELD nodeType, propertyName RETURN nodeType, propertyName",
+        id="arcadedb-meta-node-type-properties",
+    ),
+    pytest.param(
+        "CALL meta.reltypeproperties() YIELD relType, propertyName RETURN relType, propertyName",
+        id="arcadedb-meta-rel-type-properties",
     ),
 ]
 

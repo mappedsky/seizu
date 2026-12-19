@@ -14,9 +14,10 @@ repos:
     -   id: check-vcs-permalinks
     -   id: check-yaml
         args: [--allow-multiple-documents]
-        # Authentik blueprints use custom YAML tags (!Find, !Format, etc.)
-        # that are not part of the YAML spec — exclude them from this check.
-        exclude: ^\.config/dev/authentik/blueprints/
+        # Authentik blueprints (!Find, !Format, etc.) and compose overlays
+        # (!override) use custom YAML tags that are not part of the YAML spec —
+        # exclude them from this check.
+        exclude: ^(\.config/dev/authentik/blueprints/|docker-compose\.arcadedb\.yml$)
     -   id: debug-statements
     -   id: end-of-file-fixer
     -   id: trailing-whitespace

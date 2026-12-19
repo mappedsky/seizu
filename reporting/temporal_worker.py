@@ -20,6 +20,7 @@ from reporting.services import (
     encryption,
     graph_sync_schedule,
     remediation_reconcile_schedule,
+    reporting_neo4j,
     sandbox_bedrock_runtime,
     session_reaper_schedule,
     telemetry,
@@ -87,6 +88,7 @@ async def _run_worker() -> None:
         # The worker uses the vault only, so its role need not reach the
         # session purpose.
         await encryption.check_kms(session=False, delegated_token=True)
+        await reporting_neo4j.check_engine_at_startup()
         telemetry.configure()
         client = await connect_temporal(
             _shutdown_event,

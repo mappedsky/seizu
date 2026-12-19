@@ -116,6 +116,60 @@ def test_the_documented_grants_cover_every_label_and_relationship_type():
     assert "GRANT NAME MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;" in grants
 
 
+def test_arcadedb_schema_is_the_constraints_and_indexes_alone():
+    """ArcadeDB has no db.createRelationshipType and needs none (GE-004)."""
+    from reporting.services.graph_engine import GraphEngine
+
+    assert graph.schema_statements(GraphEngine.NEO4J) == graph.SCHEMA_STATEMENTS
+    arcadedb = graph.schema_statements(GraphEngine.ARCADEDB)
+    assert arcadedb == graph.CONSTRAINT_AND_INDEX_STATEMENTS
+    assert not any(s.startswith("CALL ") for s in arcadedb)
+
+
+async def test_ensure_schema_follows_the_engine(mocker):
+    run_write = mocker.patch.object(graph.neo4j_client, "run_write")
+    mocker.patch("reporting.settings.GRAPH_DB_ENGINE", "arcadedb")
+    await graph.ensure_schema()
+    sent = [call.args[0][0][0] for call in run_write.await_args_list]
+    assert sent == list(graph.CONSTRAINT_AND_INDEX_STATEMENTS)
+
+
+def test_the_schema_command_prints_the_engine_it_is_asked_for(capsys, mocker):
+    from reporting.commands import graph_sync_schema
+
+    mocker.patch("reporting.settings.GRAPH_DB_ENGINE", "arcadedb")
+    graph_sync_schema.main([])
+    assert "createRelationshipType" not in capsys.readouterr().out
+    graph_sync_schema.main(["--engine", "neo4j"])
+    assert capsys.readouterr().out.count("CALL db.createRelationshipType(") == len(graph.RELATIONSHIP_TYPES)
+
+
+def test_the_dev_arcadedb_groups_hold_graph_sync_to_its_own_types():
+    """ArcadeDB's counterpart of the documented Neo4j role, as far as ArcadeDB can express it (GE-005).
+
+    Graph sync may delete only its own types. It may create and update every
+    type: linking to a cartography node writes that node's edge list, and
+    cartography's multi-label nodes each have a type of their own.
+    """
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[5] / ".config/dev/arcadedb/server-groups.json"
+    groups = json.loads(path.read_text())["databases"]["neo4j"]["groups"]
+    crud = {"createRecord", "readRecord", "updateRecord", "deleteRecord"}
+
+    graph_sync = groups["graph_sync"]["types"]
+    owned = {name for name, grant in graph_sync.items() if set(grant["access"]) == crud}
+    assert owned == graph.OWNED_LABELS | graph.RELATIONSHIP_TYPES
+    assert set(graph_sync["*"]["access"]) == crud - {"deleteRecord"}
+    assert set(graph_sync) == owned | {"*"}
+    assert groups["graph_sync"]["access"] == ["updateSchema"]
+
+    assert groups["reader"]["types"] == {"*": {"access": ["readRecord"]}}
+    assert groups["reader"]["access"] == []
+    assert groups["*"]["types"] == {"*": {"access": []}}
+
+
 def test_every_dataset_label_is_seizu_prefixed():
     for definition in DATASETS.values():
         assert all(label.startswith("Seizu") for label in definition.labels)

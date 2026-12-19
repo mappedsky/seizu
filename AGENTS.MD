@@ -31,6 +31,7 @@ changing that area**, and cite IDs rather than restating the reasoning.
 | [`query-validation.md`](docs/root/dev/decisions/query-validation.md) (`QV`) | The Cypher validator and its fuzzing corpus |
 | [`authentication.md`](docs/root/dev/decisions/authentication.md) (`AUTH`) | Identity resolution, issuer handling, OIDC guards, the dev IDP and gateway |
 | [`frontend-state.md`](docs/root/dev/decisions/frontend-state.md) (`UI`) | React state shape, StrictMode, effects and the `set-state-in-effect` rule |
+| [`graph-engines.md`](docs/root/dev/decisions/graph-engines.md) (`GE`) | Anything that differs between Neo4j and ArcadeDB, the engine setting, plan reading, the dev ArcadeDB |
 
 **Every decision is its own file, at a path its ID determines:**
 `AGT-008` is `docs/root/dev/decisions/agt/agt-008.md`. Open the cited ID's file
@@ -109,6 +110,8 @@ make external_mcp_enable / external_mcp_disable   # dev MCP servers behind the l
 make kms_enable / kms_disable                     # local KMS emulator for session + vault encryption
 make reseal_vault                                 # re-seal vault rows under the current key
 make apoc_enable / apoc_disable                   # APOC for validator deep testing
+make neo4j_current / neo4j_latest / arcadedb      # the dev graph database (then make down && make up)
+make test_graph_live                              # validator + per-engine live tests on the selected graph
 make build_cartography_worker / lock_cartography_requirements / cartography_contract_test
 make sync_cve / sync_aws / sync_github / sync_crowdstrike / sync_k8s   # manual cartography runs
 make chat_harness USER_ID=<id> ARMS="baseline KEY=VALUE" [SAMPLES=4] [TURNS=2]
@@ -134,7 +137,7 @@ New env vars go in `.env.example`.
 | `seizu-temporal-worker` | Temporal worker (see above) |
 | `seizu-cartography-worker` | Cartography sync activity worker |
 | `temporal` | Temporal dev server, in-memory (UI `:8233`) |
-| `neo4j`, `postgres`, `sqs` | Graph DB, application + checkpoint store, ElasticMQ |
+| `neo4j`, `postgres`, `sqs` | Graph DB (Neo4j, or ArcadeDB after `make arcadedb`), application + checkpoint store, ElasticMQ |
 | `authentik-*` | OIDC provider (`auth` profile, `:9000`) |
 | `external-mcp-*` | Pomerium gateway + dev MCP servers (`external-mcp` profile) |
 | `kms` | local-kms (`kms` profile) |
@@ -189,6 +192,17 @@ every `CALL` matched against an allowlist (extend with
 `tests/data/query-fuzzing.csv` and an assertion in
 `tests/unit/reporting/services/query_validator_test.py`. If it isn't blocked,
 fix the validator first, then prove it with the test (QV-004).
+
+### Graph engines (`reporting/services/graph_engine.py`)
+
+The graph is Neo4j or ArcadeDB (over Bolt), named by `GRAPH_DB_ENGINE` and
+checked against the server before its first query (GE-001). Code stays
+engine-neutral where both answer alike; everything that differs (the default
+procedure allowlist, property-key queries, plan reading, warnings derived
+from the plan, the dialect note for model prompts) lives in that one module.
+Results carry element ids, never integer ids (GE-002). A change touching the
+graph is run with `make test_graph_live` on both engines. Docs:
+`docs/root/install/graph-engines.md`.
 
 ### CLI (`seizu_cli/`)
 

@@ -1,0 +1,260 @@
+{
+  "version": 2,
+  "databases": {
+    "neo4j": {
+      "groups": {
+        "admin": {
+          "access": [
+            "updateSecurity",
+            "updateSchema",
+            "updateDatabaseSettings"
+          ],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            }
+          }
+        },
+        "cartography": {
+          "access": [
+            "updateSchema"
+          ],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            }
+          }
+        },
+        "graph_sync": {
+          "access": [
+            "updateSchema"
+          ],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": [
+                "readRecord",
+                "createRecord",
+                "updateRecord"
+              ]
+            },
+            "SeizuInstance": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuPlugin": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuRemediation": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuReport": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuSkill": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuSpace": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuSubspace": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuTool": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuToolset": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SeizuWorkflow": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_ADDRESSES": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_CHANGES": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_IN_SPACE": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_IN_SUBSPACE": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_OPENED_BY": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_PART_OF": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_RESOURCE": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_SUPERSEDED_BY": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            }
+          }
+        },
+        "reader": {
+          "access": [],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": [
+                "readRecord"
+              ]
+            }
+          }
+        },
+        "*": {
+          "access": [],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": []
+            }
+          }
+        }
+      }
+    },
+    "*": {
+      "groups": {
+        "admin": {
+          "access": [
+            "updateSecurity",
+            "updateSchema",
+            "updateDatabaseSettings"
+          ],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            }
+          }
+        },
+        "*": {
+          "access": [],
+          "resultSetLimit": -1,
+          "readTimeout": -1,
+          "types": {
+            "*": {
+              "access": []
+            }
+          }
+        }
+      }
+    }
+  }
+}

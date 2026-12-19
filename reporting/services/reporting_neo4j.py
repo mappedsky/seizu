@@ -10,6 +10,7 @@ from neo4j import AsyncGraphDatabase, AsyncTransaction, Driver, GraphDatabase, Q
 
 from reporting import settings
 from reporting.schema.reporting_config import ScheduledQueryWatchScan
+from reporting.services import graph_engine
 from reporting.services.payload_bounds import json_size_bytes
 
 logger = logging.getLogger(__name__)
@@ -60,10 +61,32 @@ def _get_sync_neo4j_client() -> Driver:
     return _SYNC_CLIENT_CACHE
 
 
+def _read_session(driver: neo4j.AsyncDriver) -> neo4j.AsyncSession:
+    """A session the server holds to reads.
+
+    Seizu runs only validated read queries here (WF-019); the access mode makes
+    the server refuse a write that got past validation, on either engine.
+    """
+    return driver.session(default_access_mode=neo4j.READ_ACCESS)
+
+
+async def check_engine_at_startup() -> None:
+    """Refuse to start on a GRAPH_DB_ENGINE that is invalid, or not the server's."""
+    graph_engine.configured_engine()
+    await graph_engine.check_at_startup(_get_async_neo4j_client(), settings.NEO4J_URI)
+
+
+async def get_verified_async_client() -> neo4j.AsyncDriver:
+    """The query driver, once its server is known to be the configured engine."""
+    driver = _get_async_neo4j_client()
+    await graph_engine.ensure_verified(driver, settings.NEO4J_URI)
+    return driver
+
+
 async def run_query(cypher: str, parameters: dict = None) -> list[Record]:
     results = []
-    driver = _get_async_neo4j_client()
-    async with driver.session() as session:
+    driver = await get_verified_async_client()
+    async with _read_session(driver) as session:
         # The transaction timeout must travel as part of the Query object — the
         # driver's session.run() has no `timeout` kwarg, so passing one was
         # silently sent as a query parameter (`$timeout`) and NOT enforced,
@@ -84,8 +107,8 @@ async def explain_query(cypher: str) -> dict[str, Any]:
     before it reaches the planner) and pass a bare query: the validator rejects a
     leading EXPLAIN/PROFILE, so prefixing EXPLAIN here is always plan-only.
     """
-    driver = _get_async_neo4j_client()
-    async with driver.session() as session:
+    driver = await get_verified_async_client()
+    async with _read_session(driver) as session:
         query = Query(f"EXPLAIN {cypher}", timeout=settings.NEO4J_QUERY_TIMEOUT)
         result = await session.run(query)
         summary = await result.consume()
@@ -94,7 +117,6 @@ async def explain_query(cypher: str) -> dict[str, Any]:
 
 _LABELS_QUERY = "CALL db.labels() YIELD label RETURN label ORDER BY label"
 _RELS_QUERY = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType AS type ORDER BY type"
-_PROPS_QUERY = "CALL db.propertyKeys() YIELD propertyKey RETURN propertyKey AS key ORDER BY key"
 _INDEXES_QUERY = "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, state ORDER BY name"
 
 
@@ -122,14 +144,21 @@ async def _fetch_indexes() -> list[dict[str, Any]]:
 async def _fetch_graph_schema_uncached() -> dict[str, Any]:
     labels = await run_query(_LABELS_QUERY)
     rels = await run_query(_RELS_QUERY)
-    props = await run_query(_PROPS_QUERY)
+    engine = graph_engine.configured_engine()
+    property_keys: set[str] = set()
+    for props_query in graph_engine.property_key_queries(engine):
+        property_keys.update(str(record["key"]) for record in await run_query(props_query))
     indexes = await _fetch_indexes()
-    return {
+    schema: dict[str, Any] = {
+        "engine": engine.value,
         "labels": [str(record["label"]) for record in labels],
         "relationship_types": [str(record["type"]) for record in rels],
-        "property_keys": [str(record["key"]) for record in props],
+        "property_keys": sorted(property_keys),
         "indexes": indexes,
     }
+    if note := graph_engine.dialect_note(engine):
+        schema["dialect"] = note
+    return schema
 
 
 def reset_graph_schema_cache() -> None:
@@ -140,6 +169,9 @@ def reset_graph_schema_cache() -> None:
 
 async def fetch_graph_schema() -> dict[str, Any]:
     """Introspect the graph: node labels, relationship types, property keys, indexes.
+
+    Also names the engine, with a note on its Cypher dialect where it differs
+    from Neo4j's, for whoever writes queries from it.
 
     Runs privileged catalog queries (incl. SHOW INDEXES) directly — the user query
     validator intentionally blocks these for ad-hoc user queries, so they are only
@@ -192,6 +224,17 @@ async def fetch_graph_schema() -> dict[str, Any]:
         return schema
 
 
+async def count_nodes(label: str | None) -> int:
+    """How many nodes carry ``label``, or how many nodes there are when it is None."""
+    if label is None:
+        cypher = "MATCH (n) RETURN count(n) AS count"
+    else:
+        escaped = label.replace("`", "``")
+        cypher = f"MATCH (n:`{escaped}`) RETURN count(n) AS count"
+    records = await run_query(cypher)
+    return int(records[0]["count"]) if records else 0
+
+
 async def run_query_with_retry(cypher: str, parameters: dict = None) -> list[Record]:
     attempt = 1
     while True:
@@ -221,8 +264,8 @@ async def run_query_bounded_with_retry(
     while True:
         try:
             records: list[Record] = []
-            driver = _get_async_neo4j_client()
-            async with driver.session() as session:
+            driver = await get_verified_async_client()
+            async with _read_session(driver) as session:
                 result = await session.run(
                     Query(cypher, timeout=settings.NEO4J_QUERY_TIMEOUT),
                     parameters=parameters,
@@ -275,8 +318,8 @@ async def run_query_streamed(
             rows: list[Any] = []
             used = 0
             reason = ""
-            driver = _get_async_neo4j_client()
-            async with driver.session() as session:
+            driver = await get_verified_async_client()
+            async with _read_session(driver) as session:
                 result = await session.run(
                     Query(cypher, timeout=settings.NEO4J_QUERY_TIMEOUT),
                     parameters=parameters,

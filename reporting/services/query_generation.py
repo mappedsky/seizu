@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from reporting import settings
 from reporting.schema.model_profiles import SelectableReasoningEffort
-from reporting.services import chat_models, model_profiles, reporting_neo4j
+from reporting.services import chat_models, graph_engine, model_profiles, reporting_neo4j
 from reporting.services.chat_budget import BudgetController, initial_budget_ledger
 from reporting.services.query_validator import validate_query
 
@@ -61,6 +61,12 @@ Rules:
 
 The explanation is one or two plain sentences saying what the query matches.
 Mention any assumption you had to make about the schema."""
+
+
+def _system_prompt() -> str:
+    """The instructions, with what the engine's Cypher does differently from Neo4j's."""
+    note = graph_engine.dialect_note(graph_engine.configured_engine())
+    return f"{_SYSTEM_PROMPT}\n\n{note}" if note else _SYSTEM_PROMPT
 
 
 class GeneratedCypher(BaseModel):
@@ -290,7 +296,7 @@ def _initial_messages(question: str, current_query: str, schema_text: str) -> li
             f"```cypher\n{current_query.strip()}\n```"
         )
     parts.append(f"Question:\n{question.strip()}")
-    return [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content="\n\n".join(parts))]
+    return [SystemMessage(content=_system_prompt()), HumanMessage(content="\n\n".join(parts))]
 
 
 def _repair_messages(result: QueryGeneration) -> list[BaseMessage]:

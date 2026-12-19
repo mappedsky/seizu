@@ -201,6 +201,13 @@ DEVELOPMENT_ONLY_AUTH_USER_EMAIL = str_env(
 # URI to connect to neo4j
 NEO4J_URI = str_env("NEO4J_URI", "bolt://localhost:7687")
 
+# Which graph database NEO4J_URI points at: `neo4j`, or `arcadedb` (ArcadeDB
+# with its Bolt plugin). Seizu adapts its schema introspection, plan checks,
+# procedure allowlist and graph sync schema to it, and refuses to query a
+# server that identifies as the other engine. Graph sync's own connection
+# (GRAPH_SYNC_NEO4J_URI) must be the same engine.
+GRAPH_DB_ENGINE = str_env("GRAPH_DB_ENGINE", "neo4j")
+
 # Minimum severity level for Neo4j query notifications logged by the driver.
 # Valid values: WARNING (default), INFORMATION, OFF.
 # Set to OFF to suppress schema warnings about missing labels/properties when

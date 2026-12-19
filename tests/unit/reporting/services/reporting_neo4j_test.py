@@ -85,6 +85,8 @@ async def test_run_query(mocker):
     assert query_arg.text == "MATCH (n) RETURN n"
     assert query_arg.timeout == reporting_neo4j.settings.NEO4J_QUERY_TIMEOUT
     assert kwargs == {"parameters": None}
+    # The server refuses a write that got past validation, on either engine.
+    driver_mock.session.assert_called_once_with(default_access_mode=reporting_neo4j.neo4j.READ_ACCESS)
 
 
 async def test_explain_query_prefixes_explain_and_returns_plan(mocker):
@@ -349,7 +351,7 @@ def _streaming_session(records, *, fail_first: bool = False):
             return False
 
     driver = MagicMock()
-    driver.session = lambda: _Session()
+    driver.session = lambda **kwargs: _Session()
     return driver, state
 
 
@@ -450,3 +452,62 @@ async def test_streamed_byte_accounting_is_a_source_bound_not_a_response_bound(m
     # Row bodies alone fit the budget; the serialized list around them does not,
     # which is why the caller re-bounds the assembled payload.
     assert len(json.dumps(kept, indent=2).encode()) > 10
+
+
+def _schema_run_query(answers: dict[str, list[dict]]):
+    """A run_query answering each schema query from ``answers`` by a fragment of its text."""
+
+    async def run_query(cypher, parameters=None):
+        for fragment, rows in answers.items():
+            if fragment in cypher:
+                return rows
+        raise AssertionError(f"unexpected query: {cypher}")
+
+    return run_query
+
+
+_SCHEMA_COMMON = {
+    "db.labels()": [{"label": "CVE"}],
+    "db.relationshipTypes()": [{"type": "AFFECTS"}],
+    "SHOW INDEXES": [],
+}
+
+
+async def test_neo4j_schema_lists_its_property_tokens(mocker):
+    mocker.patch.object(
+        reporting_neo4j,
+        "run_query",
+        side_effect=_schema_run_query({**_SCHEMA_COMMON, "db.propertyKeys()": [{"key": "name"}, {"key": "id"}]}),
+    )
+    schema = await reporting_neo4j._fetch_graph_schema_uncached()
+    assert schema["engine"] == "neo4j"
+    assert schema["property_keys"] == ["id", "name"]
+    assert "dialect" not in schema
+
+
+async def test_arcadedb_schema_reads_property_keys_from_the_data(mocker):
+    """ArcadeDB's db.propertyKeys() lists declared properties only, which Cypher never declares."""
+    mocker.patch.object(reporting_neo4j.settings, "GRAPH_DB_ENGINE", "arcadedb")
+    mocker.patch.object(
+        reporting_neo4j,
+        "run_query",
+        side_effect=_schema_run_query(
+            {
+                **_SCHEMA_COMMON,
+                "meta.nodetypeproperties()": [{"key": "name"}, {"key": "id"}],
+                "meta.reltypeproperties()": [{"key": "since"}, {"key": "id"}],
+            }
+        ),
+    )
+    schema = await reporting_neo4j._fetch_graph_schema_uncached()
+    assert schema["engine"] == "arcadedb"
+    assert schema["property_keys"] == ["id", "name", "since"]
+    assert "meta.nodetypeproperties" in schema["dialect"]
+
+
+async def test_count_nodes_quotes_the_label(mocker):
+    run_query = mocker.patch.object(reporting_neo4j, "run_query", AsyncMock(return_value=[{"count": 3}]))
+    assert await reporting_neo4j.count_nodes("We`ird") == 3
+    assert run_query.await_args.args[0] == "MATCH (n:`We``ird`) RETURN count(n) AS count"
+    assert await reporting_neo4j.count_nodes(None) == 3
+    assert run_query.await_args.args[0] == "MATCH (n) RETURN count(n) AS count"

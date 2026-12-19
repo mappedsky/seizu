@@ -423,6 +423,11 @@ services:
         required: false
     environment:
       - NEO4J_URI=bolt://neo4j:7687
+      # Which engine the neo4j service runs, and Seizu's read-only identity on
+      # it: `make arcadedb` sets all three; Neo4j runs without auth in dev.
+      - GRAPH_DB_ENGINE
+      - NEO4J_USER
+      - NEO4J_PASSWORD
       - MCP_GRAPH_QUERY_REJECT_UNINDEXED
       - MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS
       - TEMPORAL_ADDRESS=temporal:7233
@@ -725,6 +730,11 @@ services:
       - ACTION_CONFIRMATION_SESSION_DENIAL_LIMIT
       - PORT=8080
       - NEO4J_URI=bolt://neo4j:7687
+      # Which engine the neo4j service runs, and Seizu's read-only identity on
+      # it: `make arcadedb` sets all three; Neo4j runs without auth in dev.
+      - GRAPH_DB_ENGINE
+      - NEO4J_USER
+      - NEO4J_PASSWORD
       - MCP_GRAPH_QUERY_REJECT_UNINDEXED
       - MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS
       - NEO4J_NOTIFICATIONS_MIN_SEVERITY=OFF
@@ -1060,6 +1070,8 @@ services:
       - ./.compose/cartography/reports:/etc/cartography/reports:ro
       - ./.compose/cartography/analysis:/etc/cartography/analysis:ro
     environment:
+      # Read by --neo4j-password-env-var when the make sync_* targets pass a user.
+      - NEO4J_PASSWORD=${CARTOGRAPHY_NEO4J_PASSWORD:-}
       - STATSD_ENABLED=${CARTOGRAPHY_STATSD_ENABLED:-true}
       - STATSD_HOST=${CARTOGRAPHY_STATSD_HOST:-telegraf}
       - CARTOGRAPHY_GITHUB_CONFIG=${CARTOGRAPHY_GITHUB_CONFIG:-${CARTOGRAPHY_GITHUB_TOKEN:-}}
@@ -1158,6 +1170,7 @@ services:
       # (a forged Temporal payload bypasses the web/dispatcher checks).
       - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_NEO4J_URI=bolt://neo4j:7687
+      - CARTOGRAPHY_NEO4J_USER
       - CARTOGRAPHY_NEO4J_PASSWORD
       - CARTOGRAPHY_STATSD_ENABLED=${CARTOGRAPHY_STATSD_ENABLED:-true}
       - CARTOGRAPHY_STATSD_HOST=${CARTOGRAPHY_STATSD_HOST:-telegraf}
