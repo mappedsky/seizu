@@ -12,9 +12,7 @@ from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import httpx2
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
 
 from reporting.authnz import CurrentUser
 from reporting.schema.external_mcp import ExternalMCPProxy
@@ -40,13 +38,11 @@ def _keys(mocker):
 
 
 @pytest.fixture(autouse=True)
-async def _store(tmp_path):
+async def _store(sqlite_schema_engine):
     # A file, so each session has its own connection and transaction, as the
     # processes these tests stand for do. One shared in-memory connection lets
     # one session's rollback undo another's uncommitted write.
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'vault.db'}", poolclass=NullPool)
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    engine = sqlite_schema_engine("vault.db", poolclass=NullPool)
     store = SQLModelReportStore()
     with (
         patch("reporting.services.report_store.sql._get_engine", return_value=engine),
@@ -620,7 +616,10 @@ async def test_a_reconnected_grant_is_refreshed_only_under_its_own_claim(gateway
 
     _during_next_refresh(mocker, reconnect_and_another_process_claims_it)
     mocker.patch.object(external_mcp_oauth, "_REFRESH_POLL_SECONDS", 0.01)
-    mocker.patch.object(external_mcp_oauth, "_REFRESH_WAIT_SECONDS", 0.1)
+    # The wait is counted from before the refresh, so it must outlast the whole
+    # reconnect above. Shorter, and a slow run gives up on the replaced grant
+    # ("kept changing") before it ever reaches the other process's claim.
+    mocker.patch.object(external_mcp_oauth, "_REFRESH_WAIT_SECONDS", 1.0)
     with pytest.raises(GatewayOAuthUnavailable, match="still refreshing"):
         await external_mcp_oauth.access_token(proxy, _user())
     # Only the original rt-0 was spent; the new grant's rt-2 is left to its claimant.

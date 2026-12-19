@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.external_mcp import ExternalMCPProxy
@@ -17,6 +16,7 @@ from reporting.schema.mcp_config import (
 )
 from reporting.schema.report_config import User
 from reporting.services import external_mcp
+from tests.unit.cached_app import cached_app
 
 _NOW = "2024-01-01T00:00:00+00:00"
 _SKILLSET_ID = "incident_response"
@@ -43,7 +43,7 @@ def _no_plugin_skill(mocker):
 
 
 def _make_app():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     return app
 

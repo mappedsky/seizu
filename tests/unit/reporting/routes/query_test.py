@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock, MagicMock
 import neo4j.exceptions
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import QueryHistoryItem, User
 from reporting.services.query_validator import ValidationResult
 from reporting.services.report_query_tokens import issue_report_query_token
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="test-user-id",
@@ -67,7 +67,7 @@ def _mock_validate(mocker, errors=None, warnings=None):
 
 
 def _make_app():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     return app
 
@@ -465,7 +465,7 @@ async def test_report_query_does_not_save_history(mocker):
         static_params={},
     )
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current_user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         await client.post(
@@ -497,7 +497,7 @@ async def test_report_query_success(mocker):
         static_params={"limit": 10},
     )
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current_user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post(
@@ -538,7 +538,7 @@ async def test_report_query_rejects_token_for_other_user(mocker):
         static_params={},
     )
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: other_user
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post("/api/v1/query/report", json={"token": token})
@@ -563,7 +563,7 @@ async def test_report_query_rejects_tampered_token(mocker):
     tampered_payload = ("A" if encoded_payload[0] != "A" else "B") + encoded_payload[1:]
     tampered = f"{tampered_payload}.{encoded_sig}"
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _report_current_user()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post("/api/v1/query/report", json={"token": tampered})
@@ -590,7 +590,7 @@ async def test_report_query_rejects_expired_token(mocker):
         static_params={},
     )
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _report_current_user()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post("/api/v1/query/report", json={"token": token})
@@ -730,7 +730,7 @@ async def test_history_query_requires_permission(mocker):
         permissions=frozenset(p for p in ALL_PERMISSIONS if p != Permission.QUERY_EXECUTE),
     )
 
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: unprivileged
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post(

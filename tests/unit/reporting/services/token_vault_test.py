@@ -6,9 +6,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel
 
 from reporting.services import encryption, report_store, token_vault
 from reporting.services.report_store.sql import SQLModelReportStore
@@ -28,14 +26,12 @@ def _vault_key(mocker):
 
 
 @pytest.fixture(autouse=True)
-async def _store():
-    engine = create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
+async def _store(sqlite_schema_engine):
+    engine = sqlite_schema_engine(
+        "vault.db",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
     store = SQLModelReportStore()
     with (
         patch("reporting.services.report_store.sql._get_engine", return_value=engine),

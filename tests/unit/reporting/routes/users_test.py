@@ -2,10 +2,10 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="uid1",
@@ -22,7 +22,7 @@ _UNPRIVILEGED_CURRENT_USER = CurrentUser(user=_FAKE_USER, jwt_claims={}, permiss
 
 
 def _make_app(get_user_return=_FAKE_USER):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     return app, get_user_return
 
@@ -56,7 +56,7 @@ async def test_get_user_not_found(mocker):
 
 
 async def test_get_user_requires_users_read_permission():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _UNPRIVILEGED_CURRENT_USER
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.get("/api/v1/users/uid1")

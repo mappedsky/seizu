@@ -404,7 +404,9 @@ the store. With `DEVELOPMENT_ONLY_REQUIRE_AUTH=false` every request gets
 
 ## Testing patterns
 
-- **Backend:** pytest with `asyncio_mode = auto` in `tests/unit/reporting/`; all tests `async def`. Drive routes with `httpx.AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test")` and override auth with `app.dependency_overrides[get_current_user]`. Reference: `tests/unit/reporting/routes/query_test.py`.
+- **Backend:** pytest with `asyncio_mode = auto` in `tests/unit/reporting/`; all tests `async def`. Drive routes with `httpx.AsyncClient(transport=ASGITransport(app=cached_app()), base_url="http://test")` and override auth with `app.dependency_overrides[get_current_user]`. Reference: `tests/unit/reporting/routes/query_test.py`.
+  - **`cached_app()`** (`tests/unit/cached_app.py`) shares one app per settings snapshot, since building one per test was most of a route test's time; overrides are cleared after each test. Call `create_app()` only for a second app whose overrides must coexist with the first's, or to test `create_app()` itself.
+  - **A store test needing the real schema** takes the `sqlite_schema_engine` fixture (a copy of a schema built once per session), never its own `SQLModel.metadata.create_all`.
 - **Frontend:** React Testing Library in `__tests__/` beside the component. The whole suite shares one Bun process, so mocks leak across files:
   - **`jest.mock('<module>', factory)` replaces the module for other files too**, and a non-exhaustive factory breaks *them*. Symptom: a spec passes alone and fails in `test:ci`, with a "not a function"/missing-element error in a file you didn't touch.
   - **Default to `jest.spyOn(module, 'export')` in `beforeEach` with `mockRestore()` in `afterEach`** (see `src/pages/__tests__/SpaceDetail.test.tsx`). Reserve `jest.mock` for modules mocked identically everywhere, and keep shared-module factories exhaustive.

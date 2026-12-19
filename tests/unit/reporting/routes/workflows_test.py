@@ -2,12 +2,12 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.report_config import ScheduledQueryItem, User
 from reporting.services import temporal_runs
 from reporting.services.workflows import WorkflowDefinitionError, WorkflowNotFoundError, item_to_workflow
+from tests.unit.cached_app import cached_app
 
 _USER = User(
     user_id="user-1",
@@ -20,7 +20,7 @@ _CURRENT = CurrentUser(user=_USER, jwt_claims={}, permissions=ALL_PERMISSIONS)
 
 
 def _app(current: CurrentUser = _CURRENT):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current
     return app
 

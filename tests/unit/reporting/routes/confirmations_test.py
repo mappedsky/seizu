@@ -1,11 +1,11 @@
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.confirmations import ActionConfirmation
 from reporting.schema.report_config import User
 from reporting.services import report_store
+from tests.unit.cached_app import cached_app
 
 _USER = User(
     user_id="user-1",
@@ -46,7 +46,7 @@ def _confirmation(expires_at: str = "2099-01-01T00:30:00+00:00", status: str = "
 
 
 def _make_app():
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(
         user=_USER,
         jwt_claims={},

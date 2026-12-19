@@ -4,17 +4,17 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import Permission
 from reporting.schema.report_config import ReportListItem, User
 from reporting.schema.search import ReportSearchMatch, ReportSearchResult
+from tests.unit.cached_app import cached_app
 
 _NOW = "2026-01-01T00:00:00+00:00"
 
 
 def _client(permissions: frozenset[str]) -> AsyncClient:
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(
         user=User(user_id="alice", sub="s", iss="i", created_at=_NOW, last_login=_NOW),
         jwt_claims={},

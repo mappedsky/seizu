@@ -4,9 +4,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
 
 from reporting.schema.remediation import RemediationFork, RemediationPullRequest
 from reporting.services import remediation_tracking, report_store
@@ -18,10 +16,8 @@ _NOW = "2026-01-01T00:00:00+00:00"
 
 
 @pytest.fixture(autouse=True)
-async def store(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'tracking.db'}", poolclass=NullPool)
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+async def store(sqlite_schema_engine):
+    engine = sqlite_schema_engine("tracking.db", poolclass=NullPool)
     instance = SQLModelReportStore()
     with (
         patch.object(sql_module, "_get_engine", return_value=engine),

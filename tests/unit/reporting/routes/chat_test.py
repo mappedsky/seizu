@@ -11,7 +11,6 @@ from httpx import ASGITransport, AsyncClient
 from temporalio.common import WorkflowIDReusePolicy
 
 from reporting import settings
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.routes import chat
@@ -29,6 +28,7 @@ from reporting.services import chat_turns, report_store
 from reporting.services.chat_budget import BudgetController
 from reporting.services.report_store import base as base_store
 from reporting.services.report_store.base import chat_turn_execution_bound_seconds
+from tests.unit.cached_app import cached_app
 from tests.unit.reporting.model_profile_test_utils import resolved_model_profile
 
 _FAKE_USER = User(
@@ -318,7 +318,7 @@ def _current_user(permissions: frozenset[str] = ALL_PERMISSIONS) -> CurrentUser:
 
 
 def _make_app(current: CurrentUser | None = None):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current or _current_user()
     return app
 
@@ -1175,7 +1175,7 @@ async def test_chat_history_isolated_per_user(mocker):
     mocker.patch("reporting.services.chat_graph.get_chat_graph", return_value=graph)
     _patch_chat_sessions(mocker, [("test-user-id", "1007")])
 
-    app = create_app()
+    app = cached_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         app.dependency_overrides[get_current_user] = lambda: _current_user()
         await _send(client, json={"message": "Hi", "thread_id": "1007"})
@@ -1330,7 +1330,7 @@ async def test_chat_stream_no_longer_treats_slash_text_as_command(mocker):
 
 
 def test_chat_routes_registered_when_enabled():
-    paths = {getattr(route, "path", None) for route in create_app().routes}
+    paths = {getattr(route, "path", None) for route in cached_app().routes}
     assert "/api/v1/chat/threads/{thread_id}/turns" in paths
     assert "/api/v1/chat/threads/{thread_id}/turns/active" in paths
     assert "/api/v1/chat/turns/{turn_id}/stream" in paths
@@ -1340,7 +1340,7 @@ def test_chat_routes_registered_when_enabled():
 
 def test_chat_routes_absent_when_disabled(mocker):
     mocker.patch("reporting.settings.CHAT_ENABLED", False)
-    paths = {getattr(route, "path", None) for route in create_app().routes}
+    paths = {getattr(route, "path", None) for route in cached_app().routes}
     assert "/api/v1/chat/threads/{thread_id}/turns" not in paths
     assert "/api/v1/chat/turns/{turn_id}/stream" not in paths
     assert "/api/v1/chat/history" not in paths

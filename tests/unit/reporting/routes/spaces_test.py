@@ -3,11 +3,11 @@ from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import ReportListItem, User
 from reporting.schema.space_config import SpaceDeleteResult, SpaceListItem, SubspaceItem
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="test-user-id",
@@ -33,7 +33,7 @@ _UNPRIVILEGED_CURRENT_USER = CurrentUser(
 
 
 def _make_app(current_user: CurrentUser = _FAKE_CURRENT_USER):
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: current_user
     return app
 

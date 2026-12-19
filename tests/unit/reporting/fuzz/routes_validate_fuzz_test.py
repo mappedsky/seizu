@@ -4,11 +4,11 @@ from httpx import ASGITransport, AsyncClient
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import User
 from reporting.services.query_validator import ValidationResult
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="test-user-id",
@@ -36,7 +36,7 @@ json_value = st.recursive(
 
 
 async def _post_validate(payload: dict[str, object]) -> int:
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     with patch(
         "reporting.routes.validate.validate_query",

@@ -1,9 +1,9 @@
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user, sync_user_profile
 from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
     user_id="uid1",
@@ -19,7 +19,7 @@ _FAKE_CURRENT_USER = CurrentUser(user=_FAKE_USER, jwt_claims={}, permissions=ALL
 
 
 def _make_app(synced_user: User = _FAKE_USER) -> object:
-    app = create_app()
+    app = cached_app()
     app.dependency_overrides[get_current_user] = lambda: _FAKE_CURRENT_USER
     app.dependency_overrides[sync_user_profile] = lambda: CurrentUser(
         user=synced_user, jwt_claims={}, permissions=ALL_PERMISSIONS

@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from reporting.app import create_app
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.schema.remediation import RemediationEvent, RemediationPullRequest
 from reporting.schema.report_config import User
+from tests.unit.cached_app import cached_app
 
 _NOW = "2026-01-01T00:00:00+00:00"
 
@@ -37,7 +37,7 @@ def _row() -> RemediationPullRequest:
 
 @pytest.fixture
 def app():
-    application = create_app()
+    application = cached_app()
     application.dependency_overrides[get_current_user] = lambda: _user({"workflows:read"})
     return application
 
