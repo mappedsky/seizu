@@ -42,9 +42,23 @@ both. These are the differences users and operators can see:
 The query validator allows each engine's own schema procedures by default and refuses the other's.
 Query generation and the chat agent are told which engine they write for.
 
-ArcadeDB includes procedures modelled on APOC without the `apoc.` prefix, such as `do.when`,
-`merge.node` and `refactor.mergeNodes`. The validator refuses them like any procedure not on its
-allowlist; `QUERY_VALIDATOR_ALLOWED_PROCEDURES=apoc.` does not allow them.
+ArcadeDB includes procedures modelled on APOC, which it can't turn off. Each is registered twice,
+once with the `apoc.` prefix and once without: `do.when` and `apoc.do.when`, `merge.node` and
+`apoc.merge.node`, `algo.pagerank` and `apoc.algo.pagerank`. The validator refuses them like any
+procedure not on its allowlist.
+
+An entry in `QUERY_VALIDATOR_ALLOWED_PROCEDURES` that ends in a dot allows every procedure under
+that prefix, so on ArcadeDB `apoc.` allows all of these:
+
+- `apoc.do.when`, which runs a query passed to it as a string, one the validator never checks;
+- `apoc.merge.*` and `apoc.refactor.*`, which write (a read-only database user still stops the
+  writes);
+- `apoc.algo.*`, the graph algorithms, which can be costly in CPU and memory on a large graph.
+
+ArcadeDB has no setting or permission that limits which procedures a user may call, so the
+allowlist is the only control over that. Name the procedures you need one by one, such as
+`apoc.meta.stats`, rather than allowing a prefix. The same holds on Neo4j, where `apoc.` also
+allows APOC's file and network procedures.
 
 ## Running ArcadeDB securely
 
