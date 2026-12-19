@@ -501,7 +501,8 @@ make down && make up
 `MCP_EXTERNAL_CA_FILE`. It generates `DELEGATED_TOKEN_ENCRYPTION_KEYS` and
 `SESSION_TOKEN_ENCRYPTION_KEY` only if they are unset, and keeps the previous
 file as `.env.bak`. `make external_mcp_disable` sets `MCP_EXTERNAL_ENABLED=false`
-and keeps the rest.
+and keeps the rest. `make auth_disable` does the same, because the gateway
+cannot sign anyone in without Authentik.
 
 Then open **Chat Connections** and **Connect** each gateway. Sign in as an
 Authentik user, for example `seizu-editor` / `seizu`. The GitHub route also

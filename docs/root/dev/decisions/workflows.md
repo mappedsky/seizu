@@ -36,6 +36,7 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-020](wf/wf-020.md) | Graph sync nodes belong to an installation |
 | [WF-021](wf/wf-021.md) | A remediation addresses the findings in its own repository |
 | [WF-022](wf/wf-022.md) | Graph sync's Neo4j role is verified, and creates its relationship types up front |
+| [WF-023](wf/wf-023.md) | Workers wait for Temporal rather than exit when it is unreachable |
 <!-- /decision-index -->
 
 ```{toctree}
