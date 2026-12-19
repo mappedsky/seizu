@@ -71,7 +71,7 @@ drifts from it silently.
 
 **Backend (`seizu`):**
 ```bash
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit
 docker compose run --rm seizu uv add [--dev] <package>
 docker compose run --rm seizu uv lock          # after editing pyproject.toml by hand
 docker compose build seizu                     # REQUIRED after any dependency change

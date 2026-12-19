@@ -83,7 +83,7 @@ When extending Hypothesis coverage:
 Run the fuzz module directly while developing:
 
 ```bash
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit/reporting/fuzz/query_validator_fuzz_test.py -q
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/reporting/fuzz/query_validator_fuzz_test.py -q
 ```
 
 If Hypothesis finds a counterexample, add the minimized query to `tests/query_validator_cases.py` or `tests/data/query-fuzzing.csv` when it represents a meaningful regression.
@@ -93,13 +93,13 @@ If Hypothesis finds a counterexample, add the minimized query to `tests/query_va
 Run the unit regression suite after any validator change:
 
 ```bash
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit/reporting/services/query_validator_test.py -v
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/reporting/services/query_validator_test.py -v
 ```
 
 Run the generated fuzz tests when changing regex guards or keyword scanning:
 
 ```bash
-docker compose run --rm seizu uv run --frozen --no-sync pytest tests/unit/reporting/fuzz/query_validator_fuzz_test.py -q
+docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/reporting/fuzz/query_validator_fuzz_test.py -q
 ```
 
 Run the live Neo4j-backed suite when the change depends on real Cypher parsing, query classification, Neo4j version behavior, or plugin behavior:
