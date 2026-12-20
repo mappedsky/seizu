@@ -47,8 +47,9 @@ both. These are the differences users and operators can see:
 
 `graph__query` refuses risky plans on both engines alike. Where ArcadeDB's plan leaves out an index
 lookup, Seizu treats the step as a lookup when the query matches that node on every property of an
-index of its label, to values that do not depend on the node itself, everywhere the query gives that
-variable that label;
+index of its label, in its property map or in its `WHERE` equalities, to values ArcadeDB can look up
+(not read from the node itself, not `rand()`, a clock, a pattern or a subquery), everywhere the query
+gives that variable that label;
 `MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS=false` treats it as a scan instead.
 
 ArcadeDB's estimates also ignore a `LIMIT`. Seizu sizes a scan that streams straight into a `LIMIT`

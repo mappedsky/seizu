@@ -16,6 +16,7 @@ engine-neutral where it is used; this module holds the rest (GE-001):
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -443,12 +444,53 @@ def _names_variable(variable: str, expression: str) -> bool:
     return re.search(rf"(?<![\w`$.]){name}(?![\w`])|`{name}`", expression) is not None
 
 
+# Functions ArcadeDB does not take a lookup value from: those whose answer can
+# change between two calls, and aggregations.
+_UNSTABLE_FUNCTION = re.compile(
+    r"\b(?:rand|randomUUID|timestamp|\w+\.(?:realtime|statement|transaction)"
+    r"|count|collect|sum|avg|min|max|stDev|stDevP|percentileCont|percentileDisc)\s*\(",
+    re.IGNORECASE,
+)
+# A pattern, a subquery or a map: read from the graph, or not a value a lookup takes.
+_NOT_A_KEY = re.compile(r"[{}]|--|->|<-|-\s*\[|\]\s*-")
+
+
+def _balanced(value: str) -> str:
+    """``value`` without the unmatched parentheses splitting a conjunction at ``AND`` left at its ends."""
+    value = value.strip()
+    while value.endswith(")") and value.count(")") > value.count("("):
+        value = value[:-1].rstrip()
+    while value.startswith("(") and value.count("(") > value.count(")"):
+        value = value[1:].lstrip()
+    return value
+
+
+def _seekable(variable: str, value: str) -> bool:
+    """Whether ArcadeDB's fallback executor can look ``value`` up before reading ``variable``'s node.
+
+    It needs a value that does not read the node, that two evaluations give
+    alike (no ``rand()``, clock, aggregation, pattern or subquery) and that is
+    not null; anything else, or anything this cannot tell, it scans for.
+    Strings must already be masked.
+    """
+    value = _balanced(value)
+    return (
+        bool(value)
+        and value.upper() != "NULL"
+        and not _names_variable(variable, value)
+        and _UNSTABLE_FUNCTION.search(value) is None
+        and _NOT_A_KEY.search(value) is None
+    )
+
+
 def _lookup_keys(variable: str, mapped: str) -> frozenset[str]:
-    """The keys of a property map whose values are known before ``variable``'s node is read."""
+    """The keys of a property map ArcadeDB can look up: none unless every value in it can be."""
     keys: set[str] = set()
     for entry in _top_level_entries(mapped):
-        if (match := _MAP_ENTRY.match(entry)) and not _names_variable(variable, match.group("value")):
-            keys.add(_unquote(match.group("key")))
+        match = _MAP_ENTRY.match(entry)
+        if match is None or not _seekable(variable, match.group("value")):
+            return frozenset()
+        keys.add(_unquote(match.group("key")))
     return frozenset(keys)
 
 
@@ -466,7 +508,7 @@ def _labelled_variables(query: str) -> dict[str, list[_LabelledVariable]]:
 
 def _equality_filter_properties(variable: str, condition: str | None) -> set[str]:
     """The properties of ``variable`` a filter, when it is only a conjunction, requires to equal a value
-    known before the node is read: a literal, a parameter, or an earlier variable, never the node itself.
+    ArcadeDB can look up before reading the node (see ``_seekable``).
     """
     if not condition:
         return set()
@@ -480,7 +522,7 @@ def _equality_filter_properties(variable: str, condition: str | None) -> set[str
     names: set[str] = set()
     for conjunct in _AND.split(condition):
         match = forward.match(conjunct.strip()) or reverse.match(conjunct.strip())
-        if match and not _names_variable(variable, match.group("value")):
+        if match and _seekable(variable, match.group("value")):
             names.add(_unquote(match.group("key")))
     return names
 
@@ -501,12 +543,11 @@ def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list
     """Read the label scans of ArcadeDB's fallback plan that an index answers as index lookups.
 
     The fallback executor answers `(n:Label {key: …})`, and `n.key = …` in a
-    filter, from an index on `Label(key)` when the value is known before the
-    node is read (it does not read `n`), but prints both as
-    `MATCH NODE (n:Label)`, without the map. A step is read as a lookup when
+    filter, from an index on `Label(key)` when it can look the value up before
+    reading the node, but prints both as `MATCH NODE (n:Label)`, without the
+    map. It does not join the two into one key. A step is read as a lookup when
     its own filter requires every property of one of the label's equality
-    indexes to equal such a value, or does together with a map the query's
-    text ties it to.
+    indexes to equal such a value, or the map the query's text ties it to does.
 
     The plan does not say which pattern a step came from, and a variable can be
     bound afresh in another UNION branch, a subquery or after a ``WITH``. So the
@@ -524,6 +565,9 @@ def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list
         return any(properties <= required for properties in by_label.get(label, []))
 
     scanned = [_scanned_variable(operator) for operator in operators]
+    steps_of: Counter[tuple[str, str]] = Counter(
+        (scan[0], label) for scan in scanned if scan is not None for label in scan[1]
+    )
     labelled: dict[str, list[_LabelledVariable]] | None = None
     inferred: list[PlanOperator] = []
     for operator, scan in zip(operators, scanned, strict=True):
@@ -534,11 +578,8 @@ def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list
                 labelled = _labelled_variables(query)
             for label in labels:
                 places = [place for place in labelled.get(variable, []) if label in place.labels]
-                steps = sum(1 for other in scanned if other is not None and other[0] == variable and label in other[1])
-                tied = bool(places) and len(places) >= steps
-                if covered(label, filtered) or (
-                    tied and all(covered(label, place.keys | filtered) for place in places)
-                ):
+                tied = bool(places) and len(places) >= steps_of[(variable, label)]
+                if covered(label, filtered) or (tied and all(covered(label, place.keys) for place in places)):
                     operator = replace(operator, operator_type="NodeIndexSeek")
                     break
         inferred.append(operator)

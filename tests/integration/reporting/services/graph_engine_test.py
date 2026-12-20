@@ -259,8 +259,6 @@ async def test_the_guard_allows_index_lookups_and_counts(probe: str, strict_guar
     [
         "MATCH (r:EngineProbeRepo) WHERE r.probe_name = 'repo-a' RETURN r.probe_id",
         "MATCH (a:EngineProbeRepo), (c:EngineProbeCve) RETURN a.probe_id, c.probe_score",
-        # An indexed property compared with the node's own: answered by reading every node.
-        "UNWIND ['a'] AS k MATCH (r:EngineProbeRepo) WHERE r.probe_id = r.probe_name RETURN r.probe_id",
     ],
 )
 async def test_the_guard_refuses_scans_it_sizes_past_the_limit(probe: str, strict_guard: None, query: str) -> None:
@@ -291,6 +289,27 @@ async def test_a_limit_bounds_a_scan(probe: str, strict_guard: None, monkeypatch
 @arcadedb_only
 async def test_switched_off_a_limit_does_not_bound_an_arcadedb_scan(probe: str, strict_guard: None) -> None:
     result = await _guarded("MATCH (r:EngineProbeRepo) RETURN r.probe_id LIMIT 1")
+    assert result.get("code") == "query_plan_rejected", result
+
+
+@arcadedb_only
+@pytest.mark.parametrize(
+    "query",
+    [
+        # An indexed property compared with the node's own.
+        "UNWIND ['a'] AS k MATCH (r:EngineProbeRepo) WHERE r.probe_id = r.probe_name RETURN r.probe_id",
+        # With a value two evaluations can disagree on.
+        "UNWIND ['a'] AS k MATCH (r:EngineProbeRepo) WHERE r.probe_id = toString(rand()) RETURN r.probe_id",
+    ],
+)
+async def test_a_fallback_equality_arcadedb_cannot_look_up_is_a_scan(
+    probe: str, strict_guard: None, query: str
+) -> None:
+    """ArcadeDB reads every node of the label for these.
+
+    Neo4j plans them as index scans, which the guard does not size.
+    """
+    result = await _guarded(query)
     assert result.get("code") == "query_plan_rejected", result
 
 

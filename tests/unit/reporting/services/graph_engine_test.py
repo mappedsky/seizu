@@ -383,8 +383,14 @@ def _inferred(query: str, step: str) -> str:
             "MATCH NODE (n:Big) [filter: (n.x > 1 AND n.key = 2)]",
             "NodeIndexSeek",
         ),
-        # Every property of a composite index, between the map and the filter.
-        ("MATCH (p:Pair {a: 1}) WHERE p.b = 2 RETURN p", "MATCH NODE (p:Pair) [filter: p.b = 2]", "NodeIndexSeek"),
+        # Every property of a composite index, in the map or in the filter; ArcadeDB does not join the two.
+        ("MATCH (p:Pair {a: 1, b: 2}) RETURN p", "MATCH NODE (p:Pair)", "NodeIndexSeek"),
+        (
+            "MATCH (p:Pair) WHERE p.a = 1 AND p.b = $b RETURN p",
+            "MATCH NODE (p:Pair) [filter: (p.a = 1 AND p.b = $b)]",
+            "NodeIndexSeek",
+        ),
+        ("MATCH (p:Pair {a: 1}) WHERE p.b = 2 RETURN p", "MATCH NODE (p:Pair) [filter: p.b = 2]", "NodeByLabelScan"),
         ("MATCH (p:Pair {a: 1}) RETURN p", "MATCH NODE (p:Pair)", "NodeByLabelScan"),
         # No equality index for the property, or none required of it.
         ("MATCH (n:Big {name: 'x'}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
@@ -420,6 +426,42 @@ def _inferred(query: str, step: str) -> str:
         ("MATCH (n:Big {key: n.ref}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
         ("MATCH (n:Big {key: coalesce(n.ref, 1)}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
         ("MATCH (n:Big {x: 1, key: [1, 2][0]}) RETURN n", "MATCH NODE (n:Big)", "NodeIndexSeek"),
+        # A map is looked up only when every value in it can be.
+        ("MATCH (n:Big {key: 1, x: n.ref}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        # A value two evaluations can disagree on, a null, a pattern or a subquery: ArcadeDB scans.
+        (
+            "MATCH (n:Big) WHERE n.key = toInteger(rand() * 10)",
+            "MATCH NODE (n:Big) [filter: n.key = toInteger(rand() * 10)]",
+            "NodeByLabelScan",
+        ),
+        (
+            "MATCH (n:Big) WHERE n.key = timestamp()",
+            "MATCH NODE (n:Big) [filter: n.key = timestamp()]",
+            "NodeByLabelScan",
+        ),
+        (
+            "MATCH (n:Big) WHERE n.key = datetime.realtime()",
+            "MATCH NODE (n:Big) [filter: n.key = datetime.realtime()]",
+            "NodeByLabelScan",
+        ),
+        ("MATCH (n:Big) WHERE n.key = null", "MATCH NODE (n:Big) [filter: n.key = null]", "NodeByLabelScan"),
+        (
+            "MATCH (n:Big) WHERE n.key = COUNT { (s)-->() }",
+            "MATCH NODE (n:Big) [filter: n.key = COUNT { (s)-->() }]",
+            "NodeByLabelScan",
+        ),
+        (
+            "MATCH (n:Big) WHERE n.key = size((s)--())",
+            "MATCH NODE (n:Big) [filter: n.key = size((s)--())]",
+            "NodeByLabelScan",
+        ),
+        ("MATCH (n:Big {key: randomUUID()}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        # Deterministic functions of a known value, as ArcadeDB counts them: looked up.
+        (
+            "MATCH (n:Big) WHERE (n.x > 1 AND n.key = toLower($v))",
+            "MATCH NODE (n:Big) [filter: (n.x > 1 AND n.key = toLower($v))]",
+            "NodeIndexSeek",
+        ),
         ("MATCH (n:Big) WHERE n.key >= 1", "MATCH NODE (n:Big) [filter: n.key >= 1]", "NodeByLabelScan"),
         ("MATCH (n:Big) WHERE 1 <= n.key", "MATCH NODE (n:Big) [filter: 1 <= n.key]", "NodeByLabelScan"),
         ("MATCH (n:Big) WHERE n.key <> 1", "MATCH NODE (n:Big) [filter: n.key <> 1]", "NodeByLabelScan"),
