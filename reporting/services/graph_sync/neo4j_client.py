@@ -12,7 +12,7 @@ import neo4j
 from neo4j import AsyncGraphDatabase, Query, Record
 
 from reporting import settings
-from reporting.services import graph_engine
+from reporting.services import graph_engine, reporting_neo4j
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +72,7 @@ def _driver() -> neo4j.AsyncDriver:
         _DRIVER = AsyncGraphDatabase.driver(
             _uri(),
             auth=auth,
-            max_connection_lifetime=settings.NEO4J_MAX_CONNECTION_LIFETIME,
-            connection_timeout=settings.NEO4J_CONNECTION_TIMEOUT,
+            **reporting_neo4j.driver_pool_options(),
             notifications_min_severity=cast(
                 Literal["OFF", "WARNING", "INFORMATION"], settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY
             ),

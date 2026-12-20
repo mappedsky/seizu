@@ -57,6 +57,16 @@ _FUNCTION_CACHE: _TTLCache[frozenset[str]] = _TTLCache()
 _NAME_CACHE: _TTLCache[dict[str, list[str]]] = _TTLCache()
 
 
+def driver_pool_options() -> dict[str, Any]:
+    """The connection-pool options every Seizu driver for the graph is built with."""
+    liveness = settings.NEO4J_LIVENESS_CHECK_TIMEOUT
+    return {
+        "max_connection_lifetime": settings.NEO4J_MAX_CONNECTION_LIFETIME,
+        "liveness_check_timeout": liveness if liveness >= 0 else None,
+        "connection_timeout": settings.NEO4J_CONNECTION_TIMEOUT,
+    }
+
+
 def _get_async_neo4j_client() -> neo4j.AsyncDriver:
     global _ASYNC_CLIENT_CACHE
     if _ASYNC_CLIENT_CACHE is None:
@@ -66,8 +76,7 @@ def _get_async_neo4j_client() -> neo4j.AsyncDriver:
         _ASYNC_CLIENT_CACHE = AsyncGraphDatabase.driver(
             settings.NEO4J_URI,
             auth=neo4j_auth,
-            max_connection_lifetime=settings.NEO4J_MAX_CONNECTION_LIFETIME,
-            connection_timeout=settings.NEO4J_CONNECTION_TIMEOUT,
+            **driver_pool_options(),
             notifications_min_severity=cast(
                 Literal["OFF", "WARNING", "INFORMATION"],
                 settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,
@@ -86,8 +95,7 @@ def _get_sync_neo4j_client() -> Driver:
         _SYNC_CLIENT_CACHE = GraphDatabase.driver(
             settings.NEO4J_URI,
             auth=neo4j_auth,
-            max_connection_lifetime=settings.NEO4J_MAX_CONNECTION_LIFETIME,
-            connection_timeout=settings.NEO4J_CONNECTION_TIMEOUT,
+            **driver_pool_options(),
             notifications_min_severity=cast(
                 Literal["OFF", "WARNING", "INFORMATION"],
                 settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,

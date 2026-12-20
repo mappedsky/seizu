@@ -34,6 +34,7 @@ def test__get_neo4j_client(mocker):
         reporting_neo4j.settings.NEO4J_URI,
         auth=None,
         max_connection_lifetime=reporting_neo4j.settings.NEO4J_MAX_CONNECTION_LIFETIME,
+        liveness_check_timeout=reporting_neo4j.settings.NEO4J_LIVENESS_CHECK_TIMEOUT,
         connection_timeout=reporting_neo4j.settings.NEO4J_CONNECTION_TIMEOUT,
         notifications_min_severity=reporting_neo4j.settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,
     )
@@ -59,9 +60,28 @@ def test__get_sync_neo4j_client(mocker):
         reporting_neo4j.settings.NEO4J_URI,
         auth=None,
         max_connection_lifetime=reporting_neo4j.settings.NEO4J_MAX_CONNECTION_LIFETIME,
+        liveness_check_timeout=reporting_neo4j.settings.NEO4J_LIVENESS_CHECK_TIMEOUT,
         connection_timeout=reporting_neo4j.settings.NEO4J_CONNECTION_TIMEOUT,
         notifications_min_severity=reporting_neo4j.settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,
     )
+
+
+@pytest.mark.parametrize(("setting", "timeout"), [(60, 60), (0, 0), (-1, None)])
+def test_a_negative_liveness_check_timeout_turns_the_check_off(mocker, setting, timeout):
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_LIVENESS_CHECK_TIMEOUT", setting)
+    assert reporting_neo4j.driver_pool_options()["liveness_check_timeout"] == timeout
+
+
+def test_graph_sync_builds_its_driver_with_the_same_pool_options(mocker):
+    from reporting.services.graph_sync import neo4j_client
+
+    mocker.patch.object(neo4j_client, "_DRIVER", None)
+    mocker.patch.object(neo4j_client, "resolve_auth", return_value=None)
+    mocker.patch.object(neo4j_client, "uses_query_identity", return_value=False)
+    driver_ctor = mocker.patch("reporting.services.graph_sync.neo4j_client.AsyncGraphDatabase.driver")
+    neo4j_client._driver()
+    for option, value in reporting_neo4j.driver_pool_options().items():
+        assert driver_ctor.call_args.kwargs[option] == value
 
 
 async def test_run_query(mocker):

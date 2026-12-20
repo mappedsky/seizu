@@ -249,6 +249,12 @@ NEO4J_PASSWORD = str_env("NEO4J_PASSWORD")
 # removed from its connection pool.
 NEO4J_MAX_CONNECTION_LIFETIME = int_env("NEO4J_MAX_CONNECTION_LIFETIME", 3600)
 
+# Seconds a pooled connection may sit idle before the driver checks it is still
+# open, with one round trip, before using it. A connection the server, a proxy
+# or a firewall closed while idle is then replaced instead of failing the query.
+# 0 checks before every use; a negative value never checks.
+NEO4J_LIVENESS_CHECK_TIMEOUT = int_env("NEO4J_LIVENESS_CHECK_TIMEOUT", 60)
+
 # Timeout in seconds for establishing a Neo4j TCP connection.
 NEO4J_CONNECTION_TIMEOUT = int_env("NEO4J_CONNECTION_TIMEOUT", 10)
 
