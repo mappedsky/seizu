@@ -569,19 +569,30 @@ def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list
         (scan[0], label) for scan in scanned if scan is not None for label in scan[1]
     )
     labelled: dict[str, list[_LabelledVariable]] | None = None
+    # Whether the text's maps tie every step of a variable and label to an
+    # index: the same for each such step, so decided once per pair.
+    maps_cover: dict[tuple[str, str], bool] = {}
+
+    def tied_to_index(variable: str, label: str) -> bool:
+        nonlocal labelled
+        if (variable, label) not in maps_cover:
+            if labelled is None:
+                labelled = _labelled_variables(query)
+            places = [place for place in labelled.get(variable, []) if label in place.labels]
+            maps_cover[(variable, label)] = (
+                bool(places)
+                and len(places) >= steps_of[(variable, label)]
+                and all(covered(label, place.keys) for place in places)
+            )
+        return maps_cover[(variable, label)]
+
     inferred: list[PlanOperator] = []
     for operator, scan in zip(operators, scanned, strict=True):
         if scan is not None:
             variable, labels = scan
             filtered = _equality_filter_properties(variable, operator.filter)
-            if labelled is None:
-                labelled = _labelled_variables(query)
-            for label in labels:
-                places = [place for place in labelled.get(variable, []) if label in place.labels]
-                tied = bool(places) and len(places) >= steps_of[(variable, label)]
-                if covered(label, filtered) or (tied and all(covered(label, place.keys) for place in places)):
-                    operator = replace(operator, operator_type="NodeIndexSeek")
-                    break
+            if any(covered(label, filtered) or tied_to_index(variable, label) for label in labels):
+                operator = replace(operator, operator_type="NodeIndexSeek")
         inferred.append(operator)
     return inferred
 

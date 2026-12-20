@@ -519,6 +519,31 @@ def test_a_map_is_not_read_into_a_step_it_cannot_be_tied_to(query, expected):
     assert [o.operator_type for o in inferred if o.operator_type in {"NodeByLabelScan", "NodeIndexSeek"}] == expected
 
 
+def test_a_wide_union_of_one_binding_is_judged_once(monkeypatch):
+    """Every branch binds the same variable and label: their maps are read once, not once per step."""
+    branches = 2_000
+    covered_calls = 0
+    real_subset = frozenset.__le__
+
+    class CountingIndexKeys(frozenset):
+        def __le__(self, other):
+            nonlocal covered_calls
+            covered_calls += 1
+            return real_subset(self, other)
+
+    operators = graph_engine.plan_operators(
+        _arcadedb_plan(_union_of_fallback_scans(*["MATCH NODE (n:Big)"] * branches)), GraphEngine.ARCADEDB
+    )
+    query = " UNION ".join(f"MATCH (n:Big {{key: {number}}}) RETURN n" for number in range(branches))
+    indexes = [graph_engine.NodeIndex("Big", CountingIndexKeys({"key"}))]
+    inferred = graph_engine.infer_index_lookups(operators, query, indexes)
+    assert [o.operator_type for o in inferred if o.operator_type in {"NodeByLabelScan", "NodeIndexSeek"}] == [
+        "NodeIndexSeek"
+    ] * branches
+    # Each map once, plus each step's own (empty) filter.
+    assert covered_calls <= 2 * branches
+
+
 def test_a_steps_own_filter_is_a_lookup_whatever_the_text_says():
     operators = graph_engine.plan_operators(
         _arcadedb_plan(_union_of_fallback_scans("MATCH NODE (n:Big)", "MATCH NODE (n:Big) [filter: n.key = 1]")),
