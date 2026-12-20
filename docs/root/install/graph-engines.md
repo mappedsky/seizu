@@ -62,36 +62,15 @@ allows APOC's file and network procedures.
 
 ## Running ArcadeDB securely
 
-Give each service its own ArcadeDB user, and keep the root user for administration:
-
-- **Seizu's queries** (`NEO4J_USER`): a group whose only access is `readRecord` on every type. Seizu
-  also opens its sessions read-only, which ArcadeDB enforces.
-- **Graph sync** (`GRAPH_SYNC_NEO4J_USER`): see
-  [graph sync's ArcadeDB groups](graph-sync.md#arcadedb).
-- **Cartography**: create, read, update and delete on every type, and `updateSchema`.
-
-Declare users in `server-users.jsonl` with hashed passwords, not with Cypher `CREATE USER`, which
-gives a new user admin rights on every database.
-
-Run ArcadeDB's server in `test` or `development` mode, not `production`. In production mode
-ArcadeDB replaces every error message sent to clients with "The request failed. Check the server log
-for the details", so the query console, query generation and the chat agent cannot say what is wrong
-with a query. Seizu logs a warning at startup when it sees this.
-
-Also:
-
-- bind the HTTP server (`arcadedb.server.httpIncomingHost`) to loopback, or keep its port off every
-  network Seizu's users can reach: it carries ArcadeDB Studio and its MCP plugin;
-- disable the MCP plugin in `mcp-config.json`;
-- set `arcadedb.opencypher.loadCsv.allowFileUrls=false`,
-  `arcadedb.opencypher.loadCsv.allowRemoteUrls=false` and `arcadedb.polyglotEngineEnabled=false`.
+The [security guide](security.md) covers ArcadeDB's users and permissions, the settings to change
+from their defaults, and what a read-only user can still see.
 
 ## In the dev stack
 
 The dev stack's `neo4j` service can run either engine, on the same name and Bolt port:
 
 ```bash
-make arcadedb        # ArcadeDB, locked down as above
+make arcadedb        # ArcadeDB, locked down as the security guide describes
 make neo4j_current   # Neo4j 5.26
 make neo4j_latest    # the newest Neo4j tested
 make down && make up

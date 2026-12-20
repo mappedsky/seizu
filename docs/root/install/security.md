@@ -1,8 +1,8 @@
 # Security Guidance
 
-Seizu exposes operational views over a Neo4j security graph. Treat access to Seizu as access to the graph data itself, and treat access to the Query Console, MCP `graph__query`, and Cypher-backed toolsets as high-trust capabilities.
+Seizu exposes operational views over a security graph held in Neo4j or ArcadeDB. Treat access to Seizu as access to the graph data itself, and treat access to the Query Console, MCP `graph__query`, and Cypher-backed toolsets as high-trust capabilities.
 
-This page covers the recommended production posture for Seizu and the Neo4j hardening settings that should sit underneath it.
+This page covers the recommended production posture for Seizu and the hardening settings for the graph database underneath it, with a section for each engine, Neo4j and ArcadeDB.
 
 ## Production checklist
 
@@ -12,11 +12,12 @@ This page covers the recommended production posture for Seizu and the Neo4j hard
 - Keep ad-hoc Cypher execution limited to trusted roles that explicitly need `query:execute`.
 - Prefer report views for read-only consumers; report queries are signed by the backend and are the safer default for shared dashboards.
 - Limit MCP built-ins to the groups users actually need.
-- Keep Neo4j reachable only from Seizu, workers, and trusted sync jobs.
-- Disable Neo4j network and local-file import paths unless you explicitly need them.
-- Restrict Neo4j extension loading and APOC access to a minimal allowlist.
-- Run Seizu and Neo4j behind TLS at the network edge.
-- Keep Seizu, Neo4j, APOC, and base container images patched.
+- Give Seizu's queries a read-only graph database user, and every other service its own user.
+- Keep the graph database reachable only from Seizu, workers, and trusted sync jobs.
+- Disable the graph database's `LOAD CSV` network and local-file access unless you explicitly need it.
+- Keep the procedures Cypher can call to a minimal allowlist: Neo4j's extension allowlist, and on both engines Seizu's `QUERY_VALIDATOR_ALLOWED_PROCEDURES`, naming procedures rather than prefixes.
+- Run Seizu and the graph database behind TLS at the network edge.
+- Keep Seizu, the graph database, APOC, and base container images patched.
 - Protect graph data, report-store data, logs, backups, and config files with the same care as production credentials.
 - Consider [AWS KMS](kms.md) for session and token-vault encryption, so no long-lived encryption key lives in configuration.
 
@@ -185,11 +186,12 @@ Prefer a longer secret if your secret storage format allows it. The exact encodi
 
 Seizu validates Cypher before execution:
 
-- Neo4j `EXPLAIN` must classify the query as read-only.
-- `LOAD CSV`, APOC network procedures, APOC dynamic Cypher execution helpers, and selected Neo4j administration commands are blocked.
+- The graph database's `EXPLAIN` must classify the query as read-only.
+- `LOAD CSV`, `USE`, administration commands, APOC's dynamic Cypher functions, and every procedure not on the engine's allowlist are blocked.
 - The validator scans original, comment-stripped, and Cypher Unicode-decoded forms to catch common obfuscation.
+- Queries run in read-only sessions, which both engines enforce.
 
-This validation is a guardrail, not the only control. Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access. Datasets enabled for [graph sync](graph-sync.md) are part of what those users can read.
+This validation is a guardrail, not the only control. The database's own permissions hold even if a query gets past the validator, so give Seizu's queries a read-only database user (see the section for your engine below). Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access. Datasets enabled for [graph sync](graph-sync.md) are part of what those users can read.
 With the current split between execution paths:
 
 - `POST /api/v1/query/adhoc` is for trusted ad-hoc exploration and always records query history.
@@ -267,22 +269,28 @@ Recommendations:
 - Keep Slack tokens, OIDC client secrets, database passwords, and cloud credentials in a secret manager.
 - Do not commit `.env`, credentials files, or generated local state.
 
-## Neo4j Network Exposure
+## Graph database network exposure
 
-Neo4j should not be directly reachable from end users.
+The graph database should not be directly reachable from end users, whichever engine you run.
 
 Recommended production topology:
 
 - Browser/users -> Seizu frontend/API only.
-- Seizu API/workers -> Neo4j Bolt.
-- Cartography/sync jobs -> Neo4j Bolt.
-- No public listener for Neo4j HTTP, HTTPS, or Bolt.
+- Seizu API/workers -> graph database Bolt.
+- Cartography/sync jobs -> graph database Bolt.
+- No public listener for the graph database's HTTP, HTTPS, or Bolt ports.
 
-The default development compose stack does not publish Neo4j ports to the host. Keep that pattern in production unless you have a specific operational need.
+The default development compose stack does not publish graph database ports to the host. Keep that pattern in production unless you have a specific operational need.
 
-If direct Neo4j administration is required, use a private network, VPN, bastion host, or short-lived port forward.
+If direct administration is required, use a private network, VPN, bastion host, or short-lived port forward. Where your environment allows it, also restrict outbound traffic from the database host, including DNS lookups through resolvers outside your network.
 
-## Neo4j Authentication
+## TLS
+
+Use TLS at the public edge for Seizu. For the graph database, also consider TLS for Bolt traffic, especially when Seizu and the database are not on the same trusted private network; each engine's section below names its setting. Enabling it requires certificate configuration and the corresponding Seizu driver URI and settings. Do not enable it without testing the Seizu backend, workers, CLI, and sync jobs against the TLS-enabled endpoint.
+
+## Neo4j
+
+### Authentication and roles
 
 The development compose stack uses `NEO4J_AUTH=none` for convenience. Do not use that in production.
 
@@ -294,9 +302,11 @@ NEO4J_USER=seizu
 NEO4J_PASSWORD=<strong-password>
 ```
 
-With Neo4j Enterprise, use Neo4j RBAC to grant only the graph privileges Seizu needs. At minimum, separate operational administrator accounts from application accounts.
+With Neo4j Enterprise, give Seizu's user the built-in `reader` role, or a role with no more than read access to the graph, and give graph sync its own user with the role in [graph sync](graph-sync.md). Keep operational administrator accounts separate from application accounts.
 
-## Neo4j LOAD CSV And SSRF Hardening
+Neo4j Community has no roles, so every user can write. There, Seizu's validator and its read-only sessions are the only protection against writes: keep `query:execute` and MCP graph queries to trusted users.
+
+### LOAD CSV and SSRF
 
 Seizu does not need arbitrary Cypher-originated HTTP, FTP, or local-file imports for normal operation. Harden Neo4j so a future validator bypass still cannot make outbound requests or read local files.
 
@@ -320,7 +330,9 @@ NEO4J_internal_dbms_cypher__ip__blocklist=0.0.0.0/0,::/0
 
 If your Neo4j deployment has a legitimate import workflow, prefer offline `neo4j-admin database import` or a tightly controlled import directory. If you must allow network loading, block metadata and internal ranges at both Neo4j and network egress layers.
 
-## Neo4j APOC And Extension Hardening
+Limiting where `LOAD CSV` may connect does not stop it from sending data out. An address blocklist or an egress firewall can only judge a host name once it has been resolved, so the lookup itself still happens, and a query can build that name from graph data (`<encoded data>.attacker.example`). Whenever `LOAD CSV` keeps any network access, also restrict DNS from the database host: let it resolve only the names it needs, through a resolver that does not forward other names to the internet.
+
+### APOC and extensions
 
 APOC and other Neo4j extensions increase the callable surface from Cypher. Load only what you need.
 
@@ -352,9 +364,9 @@ Do not install APOC Extended, GDS, custom procedures, or other plugins unless a 
 - Procedures that execute dynamic Cypher.
 - Procedures that run writes, background jobs, triggers, or schema operations.
 
-Then update the allowlist and Seizu query validator tests accordingly.
+Then update the allowlist and Seizu query validator tests accordingly. In Seizu's own `QUERY_VALIDATOR_ALLOWED_PROCEDURES`, name procedures one by one: an entry ending in a dot allows every procedure under that prefix, and `apoc.` includes APOC's file and network procedures.
 
-## Neo4j HTTP, Browser, And CORS
+### HTTP, Browser, and CORS
 
 If users do not need Neo4j Browser in production, disable Neo4j HTTP/HTTPS listeners or keep them on a private administrative network.
 
@@ -368,9 +380,7 @@ dbms.security.http_access_control_allow_origin=https://seizu.example.com
 
 Only keep HTTP enabled when you need health checks, Browser, or administrative access. If it is enabled, do not expose it publicly.
 
-## TLS
-
-Use TLS at the public edge for Seizu. For production Neo4j, also consider TLS for Bolt traffic, especially when Seizu and Neo4j are not on the same trusted private network.
+### TLS
 
 Neo4j Bolt TLS is controlled by:
 
@@ -378,19 +388,7 @@ Neo4j Bolt TLS is controlled by:
 server.bolt.tls_level=REQUIRED
 ```
 
-This requires certificate configuration and corresponding Seizu driver URI/settings. Do not enable it without testing the Seizu backend, workers, CLI, and sync jobs against the TLS-enabled endpoint.
-
-## Logging And Audit
-
-Recommendations:
-
-- Keep Seizu API logs and Neo4j logs available for investigation.
-- Avoid DEBUG logging in production unless actively investigating an issue.
-- Treat query text as sensitive because it can include labels, properties, internal identifiers, and user-entered values.
-- Review query history retention expectations with your users.
-- Monitor for blocked validation attempts, repeated query errors, and unusually large result sets.
-
-## Production References
+### References
 
 These upstream Neo4j pages are useful when hardening an environment:
 
@@ -399,3 +397,92 @@ These upstream Neo4j pages are useful when hardening an environment:
 - [APOC security guidelines](https://neo4j.com/docs/apoc/current/security-guidelines/)
 - [Protecting Neo4j against SSRF](https://neo4j.com/developer/kb/protecting-against-ssrf/)
 - [Protecting against Cypher injection](https://neo4j.com/developer/kb/protecting-against-cypher-injection/)
+
+## ArcadeDB
+
+ArcadeDB enforces per-type permissions in its open-source server, so a read-only user for Seizu's queries is a strong control: it holds even if a query gets past Seizu's validator. Most of what else needs hardening comes from defaults suited to a standalone database server rather than one behind an application. The dev stack (`make arcadedb`) applies the settings below, except TLS, the Bolt interface and the heap dump directory. See [graph engines](graph-engines.md) for how Seizu works with ArcadeDB.
+
+ArcadeDB settings are Java system properties: in the Docker image, pass them as `-D` options in `ARCADEDB_SETTINGS`, for example `-Darcadedb.opencypher.loadCsv.allowRemoteUrls=false`.
+
+### Users and permissions
+
+Give each service its own user, and keep the root user for administration:
+
+- **Seizu's queries** (`NEO4J_USER`): a group whose only access is `readRecord` on every type (`"*"`).
+- **Graph sync** (`GRAPH_SYNC_NEO4J_USER`): the group described in the ArcadeDB part of [graph sync](graph-sync.md).
+- **Cartography**: create, read, update and delete on every type, and `updateSchema`.
+
+As Seizu's query user, ArcadeDB refuses writes in any form (including through procedures and `CALL { } IN TRANSACTIONS`), schema changes, user administration, `EXPORT`, `BACKUP` and `IMPORT DATABASE`, JavaScript, and access to other databases on the same server.
+
+Declare users in `server-users.jsonl` with hashed passwords. Don't create them with Cypher `CREATE USER`, which gives a new user admin rights on every database, and don't set the root password with `-Darcadedb.server.rootPassword`, which puts it in the process arguments.
+
+### What a reader can see
+
+Read access is granted per type and covers every property of every record of that type; ArcadeDB has no property-level read rule. Anything stored in the graph is readable by every Seizu user who may run queries. A user can also list the databases it may access, which includes the server's address.
+
+### LOAD CSV, SSRF and DNS
+
+By default, `LOAD CSV` from a `file:` URL needs the `updateSecurity` permission, but `http://` and `https://` URLs are open to every user. Loopback, private and link-local addresses are refused, but only after the host name has been resolved. A query can therefore still make the server look up a name built from graph data, which carries that data out through DNS, and the refusal message names the address the name resolved to.
+
+Turn both off:
+
+```properties
+arcadedb.opencypher.loadCsv.allowFileUrls=false
+arcadedb.opencypher.loadCsv.allowRemoteUrls=false
+```
+
+With remote URLs off, ArcadeDB refuses a remote `LOAD CSV` before resolving anything.
+
+If you need remote `LOAD CSV`, limiting where it may connect, by ArcadeDB's address checks (`arcadedb.opencypher.loadCsv.blockedIpRanges`) or by an egress firewall, does not stop it from sending data out: the name is still resolved, and a query can build it from graph data (`<encoded data>.attacker.example`). Also restrict DNS from the database host: let it resolve only the names it needs, through a resolver that does not forward other names to the internet.
+
+### Procedures and functions
+
+ArcadeDB includes procedures and functions modelled on APOC, under their own names and under `apoc.`, and they cannot be turned off: ArcadeDB has no setting that removes a procedure and no permission to call one. Procedures that write are still held to the user's permissions, but `do.when` runs a query passed to it as a string, and `algo.*` runs graph algorithms over the whole graph.
+
+Seizu's procedure allowlist is therefore the only control over which procedures Seizu's users can call. Keep `QUERY_VALIDATOR_ALLOWED_PROCEDURES` to named procedures, and never allow the `apoc.` prefix, which on ArcadeDB includes `apoc.do.when`, the write procedures and the graph algorithms.
+
+### HTTP server, Studio and other protocols
+
+ArcadeDB's HTTP server always starts, on every interface by default, carrying Studio, the HTTP API and an MCP plugin that loads automatically. Database users work there as well as over Bolt, and over HTTP they can also run SQL, Gremlin and SQL scripts. Permissions are the same in every language, but any user can write lines to the server log with SQL `CONSOLE.log`.
+
+```properties
+arcadedb.server.plugins=Bolt:com.arcadedb.bolt.BoltProtocolPlugin
+arcadedb.server.httpIncomingHost=127.0.0.1
+arcadedb.polyglotEngineEnabled=false
+```
+
+- Load only the Bolt plugin, so the Postgres, Redis, MongoDB, gRPC and Gremlin listeners stay off.
+- Bind the HTTP server to loopback, or keep its ports off every network Seizu's users can reach. Loopback still serves a container health check.
+- Disable the MCP plugin in `config/mcp-config.json`.
+- Turn off the polyglot (JavaScript) engine.
+- Bind Bolt (`arcadedb.bolt.host`, `0.0.0.0` by default) to the interface Seizu reaches it on, if the host has others.
+
+### Server mode and error messages
+
+Run the server in `test` or `development` mode, not `production`. In production mode ArcadeDB replaces every error message sent to clients with "The request failed. Check the server log for the details", so the query console, query generation and the chat agent cannot say what is wrong with a query. Seizu logs a warning at startup when it sees this.
+
+In the other modes clients receive ArcadeDB's full error messages, which can include internal details such as resolved addresses. Seizu shows them to the user who ran the query; treat them as sensitive, as described under Query Execution above.
+
+### TLS
+
+ArcadeDB Bolt TLS uses the shared `arcadedb.ssl.*` key and trust store settings:
+
+```properties
+arcadedb.bolt.ssl=REQUIRED
+```
+
+Avoid `OPTIONAL`, which accepts plaintext on the same port: a client that falls back to plaintext sends its credentials in the clear.
+
+### Logs, backups and heap dumps
+
+ArcadeDB's startup script writes a heap dump to the log directory when the JVM runs out of memory. The dump holds whatever was in memory, including graph data, and the log directory is a volume in the Docker image, so the dump outlives the container. Protect the log and backup volumes as you protect the database volume, or set `ARCADEDB_HEAP_DUMP_DIR` to an empty value to turn heap dumps off.
+
+## Logging And Audit
+
+Recommendations:
+
+- Keep Seizu API logs and graph database logs available for investigation.
+- Avoid DEBUG logging in production unless actively investigating an issue.
+- Treat query text as sensitive because it can include labels, properties, internal identifiers, and user-entered values.
+- Review query history retention expectations with your users.
+- Monitor for blocked validation attempts, repeated query errors, and unusually large result sets.
