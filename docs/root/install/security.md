@@ -400,7 +400,7 @@ These upstream Neo4j pages are useful when hardening an environment:
 
 ## ArcadeDB
 
-ArcadeDB enforces per-type permissions in its open-source server, so a read-only user for Seizu's queries is a strong control: it holds even if a query gets past Seizu's validator. Most of what else needs hardening comes from defaults suited to a standalone database server rather than one behind an application. The dev stack (`make arcadedb`) applies the settings below, except TLS, the Bolt interface and the heap dump directory. See [graph engines](graph-engines.md) for how Seizu works with ArcadeDB.
+ArcadeDB enforces per-type permissions in its open-source server, so a read-only user for Seizu's queries is a strong control: it holds even if a query gets past Seizu's validator. Most of what else needs hardening comes from defaults suited to a standalone database server rather than one behind an application. The dev stack (`make arcadedb`) applies the settings below, except production mode, TLS, the Bolt interface and the heap dump directory: it runs in `test` mode, with `arcadedb.txWalFlush=1`, so that developers see ArcadeDB's error messages. See [graph engines](graph-engines.md) for how Seizu works with ArcadeDB.
 
 ArcadeDB settings are Java system properties: in the Docker image, pass them as `-D` options in `ARCADEDB_SETTINGS`, for example `-Darcadedb.opencypher.loadCsv.allowRemoteUrls=false`.
 
@@ -459,9 +459,22 @@ arcadedb.polyglotEngineEnabled=false
 
 ### Server mode and error messages
 
-Run the server in `test` or `development` mode, not `production`. In production mode ArcadeDB replaces every error message sent to clients with "The request failed. Check the server log for the details", so the query console, query generation and the chat agent cannot say what is wrong with a query. Seizu logs a warning at startup when it sees this.
+Run the server in `production` mode:
 
-In the other modes clients receive ArcadeDB's full error messages, which can include internal details such as resolved addresses. Seizu shows them to the user who ran the query; treat them as sensitive, as described under Query Execution above.
+```properties
+arcadedb.server.mode=production
+```
+
+ArcadeDB, including its Docker image, starts in `development` mode by default. `development` and `test` mode:
+
+- send clients ArcadeDB's full error messages, which can include file paths, URLs, addresses and other internal details. Seizu shows them to the user who ran the query, and the chat agent sends them to its model provider.
+- leave `arcadedb.txWalFlush` at `0`, so transactions committed just before an operating system crash or power loss can be lost. Production mode sets it to `1`.
+- always serve Studio from the HTTP server. Production mode serves it only with `arcadedb.studio.enabled=true`.
+- leave `LOAD CSV` from files on unless `arcadedb.opencypher.loadCsv.allowFileUrls=false` is set.
+
+In production mode ArcadeDB sends clients only the error's status code, with "The request failed. Check the server log for the details" in place of the message. Seizu therefore tells users less about a failed query than it does on Neo4j: the kind of error the code names, and hints read from the query such as an unknown label or function, but not ArcadeDB's own explanation. Query generation's repair step and the chat agent have only the same to correct a query from. [Graph engines](graph-engines.md#error-messages-in-arcadedbs-production-mode) describes what Seizu reports. The full messages are in ArcadeDB's server log.
+
+If you choose `test` mode for its error messages, set `arcadedb.txWalFlush=1`, keep Studio unreachable as described above, and treat error messages as sensitive, as described under Query Execution above.
 
 ### TLS
 

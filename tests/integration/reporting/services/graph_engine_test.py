@@ -211,6 +211,25 @@ async def test_a_missing_parameter_is_a_warning(probe: str) -> None:
     assert any("absent" in warning for warning in result.warnings)
 
 
+async def test_a_query_that_does_not_plan_gets_hints_from_the_servers_names(probe: str) -> None:
+    reporting_neo4j.reset_graph_schema_cache()
+    result = await validate_query(
+        "MATCH (r:EngineProbeRepoo)<-[:ENGINE_PROBE_AFECTS]-(:EngineProbeCve) RETURN toLowerCase(r.probe_nme)"
+    )
+    assert result.has_errors
+    assert result.warnings[0].startswith("No function `toLowerCase` on this database; did you mean")
+    assert "No label `EngineProbeRepoo` in this graph; did you mean `EngineProbeRepo`?" in result.warnings
+    assert (
+        "No relationship type `ENGINE_PROBE_AFECTS` in this graph; did you mean `ENGINE_PROBE_AFFECTS`?"
+        in result.warnings
+    )
+    # Property keys only from a schema something else has cached.
+    assert not any("probe_nme" in warning for warning in result.warnings)
+    await reporting_neo4j.fetch_graph_schema()
+    result = await validate_query("MATCH (r:EngineProbeRepo) RETURN toLowerCase(r.probe_nme)")
+    assert "No property `probe_nme` in this graph; did you mean `probe_name`?" in result.warnings
+
+
 async def test_graph_explain_lists_operators_with_estimates(probe: str) -> None:
     result = await graph_tools._handle_explain({"query": "MATCH (c:EngineProbeCve) RETURN c"}, None)
     scans = [op for op in result["operators"] if op["operator_type"] == "NodeByLabelScan"]

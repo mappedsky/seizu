@@ -1,10 +1,11 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import neo4j
 import pytest
 
 from reporting import settings
 from reporting.schema.mcp_config import ToolParamDef
-from reporting.services import graph_engine, query_validator
+from reporting.services import graph_engine, query_hints, query_validator
 from reporting.services.query_validator import ValidationResult, validate_query, validate_tool_cypher
 from tests.query_validator_cases import (
     ADMIN_COMMAND_FUZZ_CASES,
@@ -344,6 +345,36 @@ async def test_validate_query_syntax_exception_is_error(mocker):
     result = await validate_query("MATC (n) RETURN n")
     assert result.has_errors
     assert len(result.errors) == 1
+
+
+def _client_error(message: str) -> neo4j.exceptions.Neo4jError:
+    return neo4j.exceptions.Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message=message)
+
+
+async def test_a_query_the_database_cannot_plan_gets_hints_from_its_text(mocker):
+    _mock_cyver(mocker, syntax_exception=_client_error("Invalid input 'RETRN'"))
+    hints = mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=["No label `Cve` in this graph."]))
+    result = await validate_query("MATCH (n:Cve) RETRN n")
+    assert result.errors == ["Invalid input 'RETRN'"]
+    assert result.warnings == ["No label `Cve` in this graph."]
+    hints.assert_awaited_once_with("MATCH (n:Cve) RETRN n")
+
+
+async def test_a_concealed_failure_is_reported_by_its_kind(mocker):
+    _mock_cyver(mocker, syntax_exception=_client_error("The request failed. Check the server log for the details"))
+    mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=[]))
+    result = await validate_query("MATCH (n RETURN n")
+    assert len(result.errors) == 1
+    assert "not valid Cypher" in result.errors[0]
+    assert "Check the server log" not in result.errors[0]
+
+
+async def test_a_query_that_plans_gets_no_text_hints(mocker):
+    _mock_cyver(mocker)
+    hints = mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=["x"]))
+    result = await validate_query("MATCH (n) RETURN n")
+    assert not result.has_errors
+    hints.assert_not_awaited()
 
 
 async def test_validate_query_syntax_error_stops_further_validation(mocker):

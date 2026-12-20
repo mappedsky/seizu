@@ -53,6 +53,8 @@ class _TTLCache[T]:
 
 _SCHEMA_CACHE: _TTLCache[dict[str, Any]] = _TTLCache()
 _INDEX_CACHE: _TTLCache[list[dict[str, Any]]] = _TTLCache()
+_FUNCTION_CACHE: _TTLCache[frozenset[str]] = _TTLCache()
+_NAME_CACHE: _TTLCache[dict[str, list[str]]] = _TTLCache()
 
 
 def _get_async_neo4j_client() -> neo4j.AsyncDriver:
@@ -196,9 +198,55 @@ async def _fetch_graph_schema_uncached() -> dict[str, Any]:
 
 
 def reset_graph_schema_cache() -> None:
-    """Drop the cached schema and indexes. For tests and for callers that just changed them."""
+    """Drop the cached schema, indexes and function names. For tests and for callers that just changed them."""
     _SCHEMA_CACHE.clear()
     _INDEX_CACHE.clear()
+    _FUNCTION_CACHE.clear()
+    _NAME_CACHE.clear()
+
+
+def cached_graph_schema() -> dict[str, Any] | None:
+    """The schema :func:`fetch_graph_schema` cached, while it is fresh; never reads the graph."""
+    return _SCHEMA_CACHE.fresh()
+
+
+async def _fetch_label_and_type_names() -> dict[str, list[str]]:
+    labels = await run_query(_LABELS_QUERY)
+    rels = await run_query(_RELS_QUERY)
+    return {
+        "labels": [str(record["label"]) for record in labels],
+        "relationship_types": [str(record["type"]) for record in rels],
+    }
+
+
+async def fetch_label_and_type_names() -> dict[str, list[str]]:
+    """The graph's labels and relationship types, without the property keys the full schema reads.
+
+    A fresh cached schema answers it; otherwise it is cached on its own, for
+    the same TTL, like :func:`fetch_indexes`.
+    """
+    if (schema := _SCHEMA_CACHE.fresh()) is not None:
+        return {
+            "labels": list(schema.get("labels") or []),
+            "relationship_types": list(schema.get("relationship_types") or []),
+        }
+    return await _NAME_CACHE.get(_fetch_label_and_type_names)
+
+
+_FUNCTIONS_QUERY = "SHOW FUNCTIONS YIELD name RETURN name"
+
+
+async def _fetch_function_names() -> frozenset[str]:
+    return frozenset(str(record["name"]) for record in await run_query(_FUNCTIONS_QUERY))
+
+
+async def fetch_function_names() -> frozenset[str]:
+    """The names of the functions the server has, cached like the schema.
+
+    A server-side catalog query, like ``SHOW INDEXES``: the validator blocks
+    ``SHOW`` in user queries.
+    """
+    return await _FUNCTION_CACHE.get(_fetch_function_names)
 
 
 async def fetch_indexes() -> list[dict[str, Any]]:

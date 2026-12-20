@@ -11,6 +11,7 @@ engine-neutral where it is used; this module holds the rest (GE-001):
   index lookups ArcadeDB's fallback plans leave out, and the LIMIT its
   estimates ignore;
 - the warnings read from a plan rather than sent by the server (GE-003);
+- what a failure was when ArcadeDB withholds its message (GE-007);
 - what a query writer needs to be told about the dialect.
 """
 
@@ -106,7 +107,7 @@ async def ensure_verified(driver: neo4j.AsyncDriver, uri: str) -> None:
     if actual is GraphEngine.ARCADEDB:
         _check_arcadedb_version(info.agent, uri)
     if expected is GraphEngine.ARCADEDB:
-        await _warn_if_errors_concealed(driver, uri)
+        await _note_if_errors_concealed(driver, uri)
     _VERIFIED.add(uri)
 
 
@@ -127,18 +128,55 @@ def _check_arcadedb_version(agent: str, uri: str) -> None:
         )
 
 
-async def _warn_if_errors_concealed(driver: neo4j.AsyncDriver, uri: str) -> None:
-    """Log once when ArcadeDB replaces error messages with a generic one."""
+async def _note_if_errors_concealed(driver: neo4j.AsyncDriver, uri: str) -> None:
+    """Log once when ArcadeDB withholds the reason a query failed (GE-007)."""
     try:
         await driver.execute_query("EXPLAIN RETURN seizu_engine_check()")
     except neo4j.exceptions.Neo4jError as exc:
-        if _CONCEALED_ERROR in (exc.message or ""):
-            logger.warning(
-                "graph engine: ArcadeDB at %s runs in production server mode, which sends every client the same "
-                "generic error; query validation and repair will report that instead of the real problem. "
-                "Run it in test or development mode to send the real message.",
+        if is_concealed(exc):
+            logger.info(
+                "graph engine: ArcadeDB at %s runs in production server mode, which does not say why a query "
+                "failed; Seizu reports the kind of error and what it can tell from the query instead.",
                 uri,
             )
+
+
+# --- Errors -----------------------------------------------------------------------
+
+# What a failure was, by the status code ArcadeDB still sends when production
+# mode withholds the message.
+_CONCEALED_ERROR_KINDS: dict[str, str] = {
+    "Neo.ClientError.Statement.SyntaxError": "The query is not valid Cypher, or calls a function the database lacks.",
+    "Neo.ClientError.Statement.SemanticError": (
+        "The query is not valid: for example, it uses a variable it never defines."
+    ),
+    "Neo.ClientError.Procedure.ProcedureNotFound": "The query calls a procedure the database lacks.",
+    "Neo.ClientError.Procedure.ProcedureCallFailed": "A procedure the query calls failed.",
+    "Neo.ClientError.Statement.ArgumentError": "A function or procedure was given an argument it does not accept.",
+    "Neo.ClientError.Statement.TypeError": "The query used a value of the wrong type.",
+    "Neo.ClientError.Statement.ArithmeticError": "The query failed on arithmetic, such as a division by zero.",
+    "Neo.ClientError.Statement.ParameterMissing": "The query uses a parameter that was not given.",
+    "Neo.ClientError.Statement.EntityNotFound": "The query refers to a node or relationship that no longer exists.",
+    "Neo.ClientError.Statement.ExternalResourceFailed": "The query could not read an external resource.",
+    "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration": "The query ran out of time.",
+    "Neo.ClientError.Transaction.Terminated": "The query was stopped before it finished.",
+    "Neo.ClientError.Security.Forbidden": "The database user Seizu queries as may not do what the query asks.",
+}
+_CONCEALED_ERROR_SUFFIX = "The database is ArcadeDB in production mode, which does not say more."
+
+
+def is_concealed(exc: neo4j.exceptions.Neo4jError) -> bool:
+    """Whether ArcadeDB's production mode replaced the error's message with its generic one."""
+    return _CONCEALED_ERROR in (exc.message or "")
+
+
+def error_message(exc: neo4j.exceptions.Neo4jError) -> str:
+    """The error's message, or, where it was withheld, the kind of error its status code names."""
+    message = exc.message or str(exc)
+    if not is_concealed(exc):
+        return message
+    kind = _CONCEALED_ERROR_KINDS.get(exc.code or "", "The database refused the query.")
+    return f"{kind} {_CONCEALED_ERROR_SUFFIX}"
 
 
 def reset_verification() -> None:

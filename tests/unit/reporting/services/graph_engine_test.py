@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -176,6 +177,7 @@ def _syntax_error(message: str) -> neo4j.exceptions.Neo4jError:
 
 @pytest.mark.real_graph_engine_check
 async def test_arcadedb_production_mode_is_logged(mocker, caplog):
+    caplog.set_level(logging.INFO, logger=graph_engine.__name__)
     mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
     concealed = _syntax_error("The request failed. Check the server log for the details")
     await graph_engine.ensure_verified(_driver(ARCADEDB_AGENT, explain_error=concealed), "bolt://a:7687")
@@ -184,10 +186,42 @@ async def test_arcadedb_production_mode_is_logged(mocker, caplog):
 
 @pytest.mark.real_graph_engine_check
 async def test_arcadedb_real_errors_are_not_logged(mocker, caplog):
+    caplog.set_level(logging.INFO, logger=graph_engine.__name__)
     mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
     real = _syntax_error("UnknownFunction: Unknown function 'seizu_engine_check'")
     await graph_engine.ensure_verified(_driver(ARCADEDB_AGENT, explain_error=real), "bolt://a:7687")
     assert "production server mode" not in caplog.text
+
+
+def _error(code: str, message: str) -> neo4j.exceptions.Neo4jError:
+    return neo4j.exceptions.Neo4jError._hydrate_neo4j(code=code, message=message)
+
+
+CONCEALED = "The request failed. Check the server log for the details"
+
+
+@pytest.mark.parametrize(
+    ("code", "kind"),
+    [
+        ("Neo.ClientError.Statement.SyntaxError", "not valid Cypher, or calls a function the database lacks"),
+        ("Neo.ClientError.Procedure.ProcedureNotFound", "calls a procedure the database lacks"),
+        ("Neo.ClientError.Statement.SemanticError", "uses a variable it never defines"),
+        ("Neo.ClientError.Statement.ArithmeticError", "division by zero"),
+        ("Neo.ClientError.Some.NewCode", "The database refused the query."),
+    ],
+)
+def test_a_concealed_error_is_described_by_its_status_code(code, kind):
+    error = _error(code, CONCEALED)
+    assert graph_engine.is_concealed(error)
+    message = graph_engine.error_message(error)
+    assert kind in message
+    assert "ArcadeDB in production mode" in message
+
+
+def test_an_error_with_its_message_keeps_it():
+    error = _error("Neo.ClientError.Statement.SyntaxError", "Unknown function 'nope'")
+    assert not graph_engine.is_concealed(error)
+    assert graph_engine.error_message(error) == "Unknown function 'nope'"
 
 
 @pytest.mark.real_graph_engine_check

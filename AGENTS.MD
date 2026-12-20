@@ -186,7 +186,9 @@ warnings never do. Layers: `EXPLAIN` read-only check; a guard against
 `LOAD CSV`, `USE`, admin/catalog commands and dangerous function namespaces;
 every `CALL` matched against an allowlist (extend with
 `QUERY_VALIDATOR_ALLOWED_PROCEDURES`); CyVer schema/property warnings
-([`QV`](docs/root/dev/decisions/query-validation.md)).
+([`QV`](docs/root/dev/decisions/query-validation.md)). A query that does not
+plan gets warnings read from its text instead (`query_hints.py`), never CyVer's,
+which runs queries built from it (GE-007).
 
 **Every attack vector you try** — blocked or not — gets a row in
 `tests/data/query-fuzzing.csv` and an assertion in
@@ -200,7 +202,8 @@ checked against the server before its first query (GE-001). Code stays
 engine-neutral where both answer alike; everything that differs (the default
 procedure allowlist, property-key queries, plan reading and the index lookups
 ArcadeDB's fallback plans leave out, warnings derived
-from the plan, the dialect note for model prompts) lives in that one module.
+from the plan, the kind of error behind a message ArcadeDB's production mode
+withholds, the dialect note for model prompts) lives in that one module.
 Results carry element ids, never integer ids (GE-002). A change touching the
 graph is run with `make test_graph_live` on both engines. Docs:
 `docs/root/install/graph-engines.md`.

@@ -15,7 +15,7 @@ from reporting.schema.query import (
     ReportQueryRequest,
     ValidationResponse,
 )
-from reporting.services import report_store, reporting_neo4j
+from reporting.services import graph_engine, report_store, reporting_neo4j
 from reporting.services.query_validator import validate_query
 from reporting.services.report_query_tokens import QueryTokenExpiredError, resolve_report_query_request
 
@@ -110,7 +110,7 @@ async def _execute_query(
         )
         return JSONResponse(
             content={
-                "errors": [exc.message],
+                "errors": [graph_engine.error_message(exc)],
                 "warnings": [str(warning) for warning in validation.warnings],
             },
             status_code=400,
@@ -121,7 +121,7 @@ async def _execute_query(
             content={
                 "error": "Query execution failed",
                 "code": e.code,
-                "details": e.message,
+                "details": graph_engine.error_message(e),
             },
             status_code=500,
         )

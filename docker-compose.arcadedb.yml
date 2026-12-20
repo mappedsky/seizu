@@ -12,7 +12,8 @@
 #   server-groups.json: Seizu's queries read only.
 # - LOAD CSV can read neither local files nor URLs; the polyglot (JavaScript)
 #   engine and the MCP plugin are off.
-# - `test` server mode, so clients receive error messages (GE-005).
+# - `test` server mode, so clients receive error messages, with the WAL flush
+#   production mode would set (GE-005, GE-007).
 volumes:
   arcadedb_data:
 
@@ -27,6 +28,7 @@ services:
     environment: !override
       - >-
         ARCADEDB_SETTINGS=-Darcadedb.server.mode=test
+        -Darcadedb.txWalFlush=1
         -Darcadedb.server.plugins=Bolt:com.arcadedb.bolt.BoltProtocolPlugin
         -Darcadedb.server.defaultDatabases=neo4j[]
         -Darcadedb.bolt.defaultDatabase=neo4j

@@ -3,11 +3,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+import neo4j.exceptions
 from CyVer import PropertiesValidator, SchemaValidator
 
 from reporting import settings
 from reporting.schema.mcp_config import ToolParamDef, undeclared_cypher_parameters
-from reporting.services import graph_engine
+from reporting.services import graph_engine, query_hints
 from reporting.services.reporting_neo4j import _get_async_neo4j_client, _get_sync_neo4j_client
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
@@ -378,6 +379,16 @@ async def validate_query(query: str, params: dict[str, Any] | None = None) -> Va
         result.performance_warnings.extend(derived_performance)
         result.warnings.extend(derived_performance)
         result.warnings.extend(graph_engine.missing_parameter_warnings(query, params, engine))
+    except neo4j.exceptions.Neo4jError as e:
+        error_msg = graph_engine.error_message(e)
+        if "EXPLAIN" in error_msg:
+            error_msg = error_msg.split("EXPLAIN")[0].strip('"')
+        result.errors.append(error_msg)
+        # The schema checks below need a query that plans; these read its
+        # text instead (GE-007).
+        if isinstance(e, neo4j.exceptions.ClientError):
+            result.warnings.extend(await query_hints.hints_for(query))
+        return result
     except Exception as e:
         error_msg = getattr(e, "message", str(e))
         if "EXPLAIN" in error_msg:
