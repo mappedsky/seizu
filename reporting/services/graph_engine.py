@@ -16,6 +16,7 @@ engine-neutral where it is used; this module holds the rest (GE-001):
 
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
@@ -23,7 +24,7 @@ from typing import Any
 import neo4j
 
 from reporting import settings
-from reporting.schema.mcp_config import cypher_parameter_names
+from reporting.schema.mcp_config import cypher_parameter_names, masked_cypher
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,13 @@ class GraphEngine(StrEnum):
 
 
 class GraphEngineMismatchError(RuntimeError):
-    """The server behind a graph URI identifies as a different engine than configured."""
+    """The server behind a graph URI identifies as a different engine than configured, or one too old."""
+
+
+#: The oldest ArcadeDB Seizu runs on: the first whose Bolt server holds a
+#: session to its read access mode and enforces the transaction timeout.
+MIN_ARCADEDB_VERSION = (26, 12, 1)
+_ARCADEDB_VERSION = re.compile(r"ArcadeDB (?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 
 
 def configured_engine() -> GraphEngine:
@@ -69,12 +76,14 @@ _CONCEALED_ERROR = "Check the server log for the details"
 
 
 async def ensure_verified(driver: neo4j.AsyncDriver, uri: str) -> None:
-    """Check once per URI that the server is the configured engine.
+    """Check once per URI, for the life of the process, that the server is the configured engine.
 
     Raises :class:`GraphEngineMismatchError` when it identifies as the other
-    one, every time it is asked, so nothing is ever sent to a server Seizu would
-    misread. A server naming neither engine is used with a warning. Connection
-    errors propagate unchanged and leave the URI unverified, for the next call.
+    one, or as an ArcadeDB older than :data:`MIN_ARCADEDB_VERSION`, every time
+    it is asked, so nothing is ever sent to a server Seizu would misread. A
+    server swapped behind a URI that already passed is not checked again. A
+    server naming neither engine is used with a warning. Connection errors
+    propagate unchanged and leave the URI unverified, for the next call.
     """
     if uri in _VERIFIED:
         return
@@ -93,9 +102,28 @@ async def ensure_verified(driver: neo4j.AsyncDriver, uri: str) -> None:
             f"GRAPH_DB_ENGINE is {expected.value!r}, but the server at {uri} identifies as {info.agent!r}: "
             f"set GRAPH_DB_ENGINE={actual.value}"
         )
+    if actual is GraphEngine.ARCADEDB:
+        _check_arcadedb_version(info.agent, uri)
     if expected is GraphEngine.ARCADEDB:
         await _warn_if_errors_concealed(driver, uri)
     _VERIFIED.add(uri)
+
+
+def _check_arcadedb_version(agent: str, uri: str) -> None:
+    """Refuse an ArcadeDB older than :data:`MIN_ARCADEDB_VERSION`; warn when its version cannot be read."""
+    match = _ARCADEDB_VERSION.search(agent)
+    minimum = ".".join(str(part) for part in MIN_ARCADEDB_VERSION)
+    if match is None:
+        logger.warning(
+            "graph engine: cannot read the ArcadeDB version from %r at %s; Seizu needs %s or later", agent, uri, minimum
+        )
+        return
+    version = (int(match["major"]), int(match["minor"]), int(match["patch"]))
+    if version < MIN_ARCADEDB_VERSION:
+        raise GraphEngineMismatchError(
+            f"The server at {uri} runs ArcadeDB {match['major']}.{match['minor']}.{match['patch']}, "
+            f"and Seizu needs {minimum} or later"
+        )
 
 
 async def _warn_if_errors_concealed(driver: neo4j.AsyncDriver, uri: str) -> None:
@@ -362,11 +390,16 @@ def equality_indexes(indexes: list[dict[str, Any]]) -> list[NodeIndex]:
 
 
 _NAME = r"(?:[A-Za-z_]\w*|`(?:[^`]|``)+`)"
-_NODE_WITH_MAP = re.compile(rf"\(\s*(?P<variable>{_NAME})\s*(?P<labels>(?::\s*{_NAME}\s*)+)\{{(?P<map>[^{{}}]*)\}}")
+# A variable and the label expression after it, as a node pattern `(n:A:B {…})`,
+# `(n IS A)` or `(n:(A|B))` gives it, or a label test such as `WHERE n:A`, with
+# the property map when a node pattern has one.
+_LABELLED = re.compile(
+    rf"(?P<open>\(\s*)?(?<![\w`$.])(?P<variable>{_NAME})"
+    rf"(?:\s*:|\s+(?i:IS)\s+)(?P<labels>\s*[!(]*\s*{_NAME}(?:\s*\)*\s*[:&|]\s*[!(]*\s*{_NAME})*)"
+    rf"\s*\)*\s*(?:\{{(?P<map>[^{{}}]*)\}})?"
+)
 _LABEL_NAME = re.compile(rf":\s*(?P<name>{_NAME})")
 _MAP_KEY = re.compile(rf"(?:^|,)\s*(?P<key>{_NAME})\s*:")
-_LINE_COMMENT = re.compile(r"//[^\n]*")
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _AND = re.compile(r"\s+AND\s+", re.IGNORECASE)
 _OR_XOR_NOT = re.compile(r"\b(?:OR|XOR|NOT)\b", re.IGNORECASE)
 
@@ -379,18 +412,26 @@ def _pattern_labels(text: str) -> set[str]:
     return {_unquote(match.group("name")) for match in _LABEL_NAME.finditer(text)}
 
 
-def _masked(query: str) -> str:
-    """The query with its string literals emptied and its comments blanked."""
-    return _BLOCK_COMMENT.sub(" ", _LINE_COMMENT.sub(" ", _STRING_LITERAL.sub("''", query)))
+@dataclass(frozen=True)
+class _LabelledVariable:
+    """One place the query gives a variable labels: what it names, and the keys of its property map."""
+
+    labels: frozenset[str]
+    keys: frozenset[str]
 
 
-def _mapped_properties(query: str) -> dict[str, list[tuple[set[str], set[str]]]]:
-    """Per variable, the labels and property-map keys of each node pattern that has a map."""
-    text = _masked(query)
-    found: dict[str, list[tuple[set[str], set[str]]]] = {}
-    for match in _NODE_WITH_MAP.finditer(text):
-        keys = {_unquote(key.group("key")) for key in _MAP_KEY.finditer(match.group("map"))}
-        found.setdefault(_unquote(match.group("variable")), []).append((_pattern_labels(match.group("labels")), keys))
+def _labelled_variables(query: str) -> dict[str, list[_LabelledVariable]]:
+    """Per variable, every place the query gives it labels; only a node pattern's map yields keys."""
+    found: dict[str, list[_LabelledVariable]] = {}
+    for match in _LABELLED.finditer(masked_cypher(query)):
+        labels = frozenset(_unquote(name) for name in re.findall(_NAME, match.group("labels")))
+        mapped = match.group("open") is not None and match.group("map") is not None
+        keys = (
+            frozenset(_unquote(key.group("key")) for key in _MAP_KEY.finditer(match.group("map")))
+            if mapped
+            else frozenset()
+        )
+        found.setdefault(_unquote(match.group("variable")), []).append(_LabelledVariable(labels, keys))
     return found
 
 
@@ -406,37 +447,60 @@ def _equality_filter_properties(variable: str, condition: str | None) -> set[str
     return names
 
 
+def _scanned_variable(operator: PlanOperator) -> tuple[str, set[str]] | None:
+    """The variable and labels a fallback label scan reads, or None for any other step."""
+    if not (operator.fallback and operator.operator_type == "NodeByLabelScan" and operator.details):
+        return None
+    pattern = operator.details.split("{", 1)[0].strip()
+    variable_match = re.match(_NAME, pattern)
+    labels = _pattern_labels(pattern)
+    if not variable_match or not labels:
+        return None
+    return _unquote(variable_match.group(0)), labels
+
+
 def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list[NodeIndex]) -> list[PlanOperator]:
     """Read the label scans of ArcadeDB's fallback plan that an index answers as index lookups.
 
     The fallback executor answers `(n:Label {key: …})`, and `n.key = …` in a
     filter, from an index on `Label(key)`, but prints both as
     `MATCH NODE (n:Label)`, without the map. A step is read as a lookup when
-    the query's pattern for that variable and label, or the step's own filter,
-    requires every property of one of the label's equality indexes. The query
-    text is read only for node patterns' property maps (with string literals
-    and comments masked); anything it cannot read stays a scan.
+    its own filter requires every property of one of the label's equality
+    indexes, or does together with a map the query's text ties it to.
+
+    The plan does not say which pattern a step came from, and a variable can be
+    bound afresh in another UNION branch, a subquery or after a ``WITH``. So the
+    text ties a step to maps only when every place the query gives that
+    variable that label is a node pattern whose map covers an index, and there
+    are at least as many of them as such steps; anything else stays a scan.
+    String literals and comments are masked before the text is read.
     """
     by_label: dict[str, list[frozenset[str]]] = {}
     for index in indexes:
         by_label.setdefault(index.label, []).append(index.properties)
-    mapped: dict[str, list[tuple[set[str], set[str]]]] | None = None
+
+    def covered(label: str, keys: Iterable[str]) -> bool:
+        required = set(keys)
+        return any(properties <= required for properties in by_label.get(label, []))
+
+    scanned = [_scanned_variable(operator) for operator in operators]
+    labelled: dict[str, list[_LabelledVariable]] | None = None
     inferred: list[PlanOperator] = []
-    for operator in operators:
-        if operator.fallback and operator.operator_type == "NodeByLabelScan" and operator.details:
-            pattern = operator.details.split("{", 1)[0].strip()
-            variable_match = re.match(_NAME, pattern)
-            labels = _pattern_labels(pattern)
-            if variable_match and labels:
-                variable = _unquote(variable_match.group(0))
-                if mapped is None:
-                    mapped = _mapped_properties(query)
-                required = _equality_filter_properties(variable, operator.filter)
-                for pattern_labels, keys in mapped.get(variable, []):
-                    if labels <= pattern_labels:
-                        required |= keys
-                if any(properties <= required for label in labels for properties in by_label.get(label, [])):
+    for operator, scan in zip(operators, scanned, strict=True):
+        if scan is not None:
+            variable, labels = scan
+            filtered = _equality_filter_properties(variable, operator.filter)
+            if labelled is None:
+                labelled = _labelled_variables(query)
+            for label in labels:
+                places = [place for place in labelled.get(variable, []) if label in place.labels]
+                steps = sum(1 for other in scanned if other is not None and other[0] == variable and label in other[1])
+                tied = bool(places) and len(places) >= steps
+                if covered(label, filtered) or (
+                    tied and all(covered(label, place.keys | filtered) for place in places)
+                ):
                     operator = replace(operator, operator_type="NodeIndexSeek")
+                    break
         inferred.append(operator)
     return inferred
 
@@ -462,7 +526,7 @@ def _step_text(operator: PlanOperator) -> str:
 def _constrained_in_query(variable: str, query: str) -> bool:
     """Whether a node pattern for ``variable`` carries a property map or an inline WHERE."""
     pattern = re.compile(rf"\(\s*{re.escape(variable)}(?![\w`])[^()]*?(?:\{{|\bWHERE\b)", re.IGNORECASE)
-    return pattern.search(_masked(query)) is not None
+    return pattern.search(masked_cypher(query)) is not None
 
 
 def _limit_reached(steps: list[PlanOperator]) -> int | None:

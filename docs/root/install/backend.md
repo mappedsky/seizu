@@ -242,11 +242,15 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
     one row, so joining two lookups is allowed.
   * ``reject`` — every cartesian product, however small.
   * ``allow`` — never for a cartesian product. Its warning is still returned.
+
+  Under every policy, the rows a product passes up the plan are judged by this
+  setting, not by ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``.
 * ``MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS``: ArcadeDB only; default: ``True``.
   ArcadeDB's plan leaves out the index lookups of queries its optimizer does not
   plan. When true, ``graph__query`` treats such a step as an index lookup if the
-  query matches that node on every property of an index of its label; when
-  false, it treats the step as a scan of the whole label.
+  query matches that node on every property of an index of its label, everywhere
+  it gives that variable that label; when false, it treats the step as a scan of
+  the whole label.
 * ``MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS``: ArcadeDB only; default: ``True``.
   ArcadeDB's plan sizes a scan by its whole label even when a ``LIMIT`` stops it
   early. When true, such a scan counts as its ``SKIP`` plus ``LIMIT`` rows, if it has no

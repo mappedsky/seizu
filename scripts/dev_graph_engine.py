@@ -20,7 +20,12 @@ no password reaches ArcadeDB's command line or environment. Neo4j runs without
 authentication in dev and ignores the credentials, so they can stay set when
 switching back.
 
-Standard library only; passwords are never printed.
+The credentials are read as Compose resolves them (``docker compose config
+--environment``: quoting, comments, interpolation and the invoking shell's
+overrides), so the hashes match the passwords the services are given.
+
+.env and .env.bak are kept readable by their owner only. Standard library only;
+passwords are never printed.
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ import hashlib
 import json
 import os
 import secrets
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -66,18 +71,48 @@ ROOT_PASSWORD = "ARCADEDB_ROOT_PASSWORD"
 _ITERATIONS = 65536
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text``, readable by its owner only from the moment it exists."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(text)
+    tmp.replace(path)
+
+
 def _read() -> list[str]:
     if not ENV_FILE.exists():
-        shutil.copyfile(EXAMPLE_FILE, ENV_FILE)
+        _write_private(ENV_FILE, EXAMPLE_FILE.read_text())
     return ENV_FILE.read_text().splitlines()
 
 
 def _values(lines: list[str]) -> dict[str, str]:
+    """The raw ``KEY=value`` lines of .env, for comparing what this script writes there."""
     values = {}
     for line in lines:
         key, sep, value = line.partition("=")
         if sep and not line.lstrip().startswith("#"):
             values[key.strip()] = value
+    return values
+
+
+def _resolved() -> dict[str, str]:
+    """The variables Compose interpolates with: .env as Compose reads it, overridden by the shell."""
+    result = subprocess.run(
+        ["docker", "compose", "config", "--environment"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        sys.exit(f"docker compose config --environment failed: {result.stderr.strip()}")
+    values = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key] = value
     return values
 
 
@@ -135,16 +170,23 @@ def select(engine: str) -> list[str]:
     lines = _read()
     current = _values(lines)
     wanted = dict(ENGINES[engine])
-    if engine == "arcadedb":
-        wanted |= _arcadedb_credentials(current)
     changed = [key for key, value in wanted.items() if current.get(key) != value]
+    if engine == "arcadedb":
+        credentials = _arcadedb_credentials(_resolved())
+        wanted |= credentials
+        changed += list(credentials)
     for key in changed:
         lines = _set(lines, key, wanted[key])
+    backup = ENV_FILE.with_suffix(".bak")
     if changed:
-        shutil.copyfile(ENV_FILE, ENV_FILE.with_suffix(".bak"))
-        ENV_FILE.write_text("\n".join(lines) + "\n")
+        _write_private(backup, ENV_FILE.read_text())
+        _write_private(ENV_FILE, "\n".join(lines) + "\n")
+    # Either may hold the graph passwords, whoever created it.
+    for path in (ENV_FILE, backup):
+        if path.exists():
+            path.chmod(0o600)
     if engine == "arcadedb":
-        _write_users_file(_values(lines))
+        _write_users_file(_resolved())
     return changed
 
 

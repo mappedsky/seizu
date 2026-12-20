@@ -38,13 +38,11 @@ async def _read_operators(plan: dict[str, Any], query: str) -> list[PlanOperator
     ):
         return operators
     try:
-        schema = await reporting_neo4j.fetch_graph_schema()
+        indexes = await reporting_neo4j.fetch_indexes()
     except Exception:
         logger.warning("graph__query: could not read the indexes a fallback plan uses", exc_info=True)
         return operators
-    return graph_engine.infer_index_lookups(
-        operators, query, graph_engine.equality_indexes(schema.get("indexes") or [])
-    )
+    return graph_engine.infer_index_lookups(operators, query, graph_engine.equality_indexes(indexes))
 
 
 # The first label of a scanned pattern such as `n:Label` or `n:`A Label`:Other`.
@@ -85,6 +83,61 @@ async def _size_scans(operators: list[PlanOperator]) -> list[PlanOperator]:
     return sized
 
 
+def _children(operators: list[PlanOperator], index: int) -> list[int]:
+    """The positions of the operators that feed ``operators[index]`` directly."""
+    depth = operators[index].depth
+    children: list[int] = []
+    for position in range(index + 1, len(operators)):
+        if operators[position].depth <= depth:
+            break
+        if operators[position].depth == depth + 1:
+            children.append(position)
+    return children
+
+
+# Steps that pass on at most the rows they are fed, so that above a cartesian
+# product their estimate is the product's.
+_PASSES_ROWS_ON = frozenset(
+    {
+        "Aggregation",
+        "CacheProperties",
+        "Distinct",
+        "Eager",
+        "EagerAggregation",
+        "EmptyResult",
+        "Filter",
+        "Limit",
+        "OrderedAggregation",
+        "OrderedDistinct",
+        "PartialSort",
+        "PartialTop",
+        "ProduceResults",
+        "Projection",
+        "Skip",
+        "Sort",
+        "Top",
+    }
+)
+
+
+def _product_estimates(operators: list[PlanOperator]) -> set[int]:
+    """The positions whose estimate is a cartesian product's rows: the product, and the steps that pass them on.
+
+    The cartesian product rule judges those rows, whatever its policy; the row
+    limit for unindexed plans judges every other estimate.
+    """
+    owned: set[int] = set()
+    # Operators are listed parent first, so walking backwards meets children first.
+    for index in reversed(range(len(operators))):
+        operator = operators[index]
+        children = _children(operators, index)
+        if operator.operator_type == "CartesianProduct" or (
+            operator.operator_type in _PASSES_ROWS_ON and children and all(child in owned for child in children)
+        ):
+            owned.add(index)
+    return owned
+
+
 def _input_rows(operators: list[PlanOperator], index: int) -> tuple[float | None, bool]:
     """The rows the scans under ``operators[index]`` feed it, and whether there is any such scan.
 
@@ -93,13 +146,7 @@ def _input_rows(operators: list[PlanOperator], index: int) -> tuple[float | None
     else, an index lookup included, one row. None when a scan is unsized.
     """
     operator = operators[index]
-    children: list[int] = []
-    for position in range(index + 1, len(operators)):
-        if operators[position].depth <= operator.depth:
-            break
-        if operators[position].depth == operator.depth + 1:
-            children.append(position)
-    inputs = [_input_rows(operators, child) for child in children]
+    inputs = [_input_rows(operators, child) for child in _children(operators, index)]
     any_scan = operator.is_unindexed_scan or any(has_scan for _, has_scan in inputs)
     sizes = [rows for rows, _ in inputs]
     if operator.is_unindexed_scan:
@@ -155,10 +202,15 @@ async def _handle_query(args: dict[str, Any], current_user: CurrentUser | None) 
     if settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED:
         operators = await _size_scans(await _read_operators(validation.plan, cypher))
         unindexed_scans = [operator for operator in operators if operator.is_unindexed_scan]
-        # A cartesian product's own estimate is judged by its own rule below.
+        # A cartesian product's rows are judged by its own rule below.
+        product_estimates = _product_estimates(operators)
         max_estimated_rows = max(
             [0.0]
-            + [operator.estimated_rows or 0.0 for operator in operators if operator.operator_type != "CartesianProduct"]
+            + [
+                operator.estimated_rows or 0.0
+                for position, operator in enumerate(operators)
+                if position not in product_estimates
+            ]
         )
         unindexed_plan_too_large = bool(unindexed_scans) and (
             _too_many(max_estimated_rows) or any(scan.estimated_rows is None for scan in unindexed_scans)

@@ -3,7 +3,7 @@
 Seizu reads its graph over Bolt from either of two databases:
 
 - **Neo4j** 5.26 or later (Community or Enterprise), the default.
-- **ArcadeDB** 26.12 or later, with its Bolt plugin. Cartography writes to it unchanged.
+- **ArcadeDB** 26.12.1 or later, with its Bolt plugin. Cartography writes to it unchanged.
 
 Set `GRAPH_DB_ENGINE` to the one behind `NEO4J_URI`, on the web app and the Temporal worker:
 
@@ -16,15 +16,20 @@ Every other graph setting (`NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`, the time
 
 ## The startup check
 
-At startup, and before the first query on each connection, Seizu asks the server what it is and
-compares the answer with `GRAPH_DB_ENGINE`. If they disagree, Seizu refuses to query it, and logs and
-returns an error naming the value to set:
+At startup, or before its first query if the graph was unreachable then, Seizu asks the server what
+it is and compares the answer with `GRAPH_DB_ENGINE`. If they disagree, Seizu refuses to query it, and
+logs and returns an error naming the value to set:
 
 ```text
 GRAPH_DB_ENGINE is 'neo4j', but the server at bolt://graph:7687 identifies as 'Neo4j/5.26.0 compatible (ArcadeDB 26.12.1)': set GRAPH_DB_ENGINE=arcadedb
 ```
 
-An unreachable server does not stop startup: the check runs again before the first query.
+It also refuses an ArcadeDB older than 26.12.1, the first release whose Bolt server holds a session
+to read access and enforces the transaction timeout.
+
+An unreachable server does not stop startup: the check runs again before the first query. A server
+that passed is not checked again while Seizu runs, so restart the web app and the Temporal worker
+after pointing `NEO4J_URI`'s address at a different server.
 
 ## What differs between the engines
 
@@ -42,7 +47,8 @@ both. These are the differences users and operators can see:
 
 `graph__query` refuses risky plans on both engines alike. Where ArcadeDB's plan leaves out an index
 lookup, Seizu treats the step as a lookup when the query matches that node on every property of an
-index of its label; `MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS=false` treats it as a scan instead.
+index of its label, everywhere the query gives that variable that label;
+`MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS=false` treats it as a scan instead.
 
 ArcadeDB's estimates also ignore a `LIMIT`. Seizu sizes a scan that streams straight into a `LIMIT`
 by that `LIMIT`, so a plain `MATCH (n:Big) RETURN n LIMIT 5` over a large label is allowed on both
@@ -88,7 +94,8 @@ make down && make up
 
 Each target sets `COMPOSE_FILE` and `GRAPH_DB_ENGINE` in `.env`. `make arcadedb` also generates a
 password for each service's user into `.env` (once), and writes their hashes to
-`.compose/arcadedb/config/server-users.jsonl`. Neo4j runs without authentication in dev and ignores
+`.compose/arcadedb/config/server-users.jsonl`, reading the passwords as Compose does. The targets
+keep `.env` and `.env.bak` readable by their owner only. Neo4j runs without authentication in dev and ignores
 them. Each engine keeps its own volume, so switching loses no data; run the `make sync_*` targets to
 fill a new one.
 

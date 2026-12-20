@@ -835,6 +835,61 @@ _NEO4J_CARTESIAN_OF_SCAN_AND_LOOKUP = _neo4j_operator(
 )
 
 
+# As Neo4j plans `MATCH (a:A), (b:B) RETURN a, b`: the product's rows reach
+# ProduceResults too. Two scans of 50,000 nodes each, under the row limit alone.
+_NEO4J_RESULTS_OF_SCANS = _neo4j_operator(
+    "ProduceResults",
+    2_500_000_000,
+    children=[
+        _neo4j_operator(
+            "CartesianProduct",
+            2_500_000_000,
+            children=[
+                _neo4j_operator("NodeByLabelScan", 50_000, "a:A"),
+                _neo4j_operator("NodeByLabelScan", 50_000, "b:B"),
+            ],
+        )
+    ],
+)
+# A scan of 50,000 joined to a lookup Neo4j estimates at 100 rows: one row per lookup.
+_NEO4J_RESULTS_OF_SCAN_AND_LOOKUP = _neo4j_operator(
+    "ProduceResults",
+    5_000_000,
+    children=[
+        _neo4j_operator(
+            "CartesianProduct",
+            5_000_000,
+            children=[
+                _neo4j_operator("NodeByLabelScan", 50_000, "a:A"),
+                _neo4j_operator("NodeIndexSeek", 100, "b:Big(key) WHERE key = 1"),
+            ],
+        )
+    ],
+)
+# An expansion over the product of two small scans adds rows of its own.
+_NEO4J_EXPANSION_OVER_SCANS = _neo4j_operator(
+    "ProduceResults",
+    5_000_000,
+    children=[
+        _neo4j_operator(
+            "Expand(All)",
+            5_000_000,
+            "(a)-[:R]->(c)",
+            children=[
+                _neo4j_operator(
+                    "CartesianProduct",
+                    2_500,
+                    children=[
+                        _neo4j_operator("NodeByLabelScan", 50, "a:A"),
+                        _neo4j_operator("NodeByLabelScan", 50, "b:B"),
+                    ],
+                )
+            ],
+        )
+    ],
+)
+
+
 @pytest.mark.parametrize(
     ("plan", "policy", "rejected"),
     [
@@ -843,6 +898,11 @@ _NEO4J_CARTESIAN_OF_SCAN_AND_LOOKUP = _neo4j_operator(
         (_NEO4J_CARTESIAN_OF_SCANS, "size", True),
         (_NEO4J_CARTESIAN_OF_LOOKUPS, "reject", True),
         (_NEO4J_CARTESIAN_OF_SCANS, "allow", False),
+        (_NEO4J_RESULTS_OF_SCANS, "allow", False),
+        (_NEO4J_RESULTS_OF_SCANS, "size", True),
+        (_NEO4J_RESULTS_OF_SCAN_AND_LOOKUP, "size", False),
+        (_NEO4J_EXPANSION_OVER_SCANS, "allow", True),
+        (_NEO4J_EXPANSION_OVER_SCANS, "size", True),
     ],
 )
 async def test_call_tool_query_judges_a_cartesian_product_by_its_policy(plan, policy, rejected):
@@ -868,7 +928,8 @@ async def test_call_tool_query_judges_a_cartesian_product_by_its_policy(plan, po
 
     assert (data.get("code") == "query_plan_rejected") is rejected
     if rejected:
-        assert data["cartesian_products"]
+        # An expansion is refused by the row limit, not as a product.
+        assert bool(data["cartesian_products"]) is (plan is not _NEO4J_EXPANSION_OVER_SCANS)
         execute.assert_not_awaited()
     else:
         execute.assert_awaited_once()
@@ -922,8 +983,8 @@ async def test_call_tool_query_sizes_an_unestimated_arcadedb_scan_by_counting(pl
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes", count_nodes),
         patch(
-            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_graph_schema",
-            AsyncMock(return_value={"indexes": []}),
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[]),
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
         patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
@@ -956,8 +1017,8 @@ async def test_call_tool_query_rejects_an_arcadedb_scan_it_cannot_size():
             AsyncMock(side_effect=RuntimeError("timed out")),
         ),
         patch(
-            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_graph_schema",
-            AsyncMock(return_value={"indexes": []}),
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[]),
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
         patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
@@ -1011,8 +1072,8 @@ async def _guard_arcadedb(
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes", count_nodes),
         patch(
-            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_graph_schema",
-            AsyncMock(return_value={"indexes": [_BIG_KEY_INDEX]}),
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[_BIG_KEY_INDEX]),
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
         patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
@@ -1082,8 +1143,8 @@ async def test_call_tool_query_explain_reads_a_fallback_lookup_an_index_answers(
             return_value=ValidationResult(plan=_arcadedb_text_plan(_FALLBACK_LOOKUP)),
         ),
         patch(
-            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_graph_schema",
-            AsyncMock(return_value={"indexes": [_BIG_KEY_INDEX]}),
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[_BIG_KEY_INDEX]),
         ),
         patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True),
     ):

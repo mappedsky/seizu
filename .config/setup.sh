@@ -34,9 +34,10 @@ copy_config_if_missing() {
   fi
 }
 
+# Owner-only from the start: `make arcadedb` keeps the graph passwords here.
 if [ ! -f ./.env ]
 then
-  cp ./.env.example ./.env
+  (umask 077 && cp ./.env.example ./.env)
 fi
 
 if [ ! -f ./.compose/telegraf/telegraf.conf ]

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Literal, cast
 
@@ -17,9 +17,42 @@ logger = logging.getLogger(__name__)
 
 _ASYNC_CLIENT_CACHE: neo4j.AsyncDriver | None = None
 _SYNC_CLIENT_CACHE: Driver | None = None
-# (monotonic timestamp, schema) for the process-wide graph schema cache.
-_SCHEMA_CACHE: tuple[float, dict[str, Any]] | None = None
-_SCHEMA_CACHE_LOCK = asyncio.Lock()
+
+
+class _TTLCache[T]:
+    """One process-wide value, kept for ``GRAPH_SCHEMA_CACHE_TTL_SECONDS`` and loaded by one caller at a time."""
+
+    def __init__(self) -> None:
+        self._entry: tuple[float, T] | None = None
+        self._lock = asyncio.Lock()
+
+    def fresh(self) -> T | None:
+        ttl = max(0, settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS)
+        entry = self._entry
+        if entry is not None and time.monotonic() - entry[0] < ttl:
+            return entry[1]
+        return None
+
+    async def get(self, load: Callable[[], Awaitable[T]]) -> T:
+        if not max(0, settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS):
+            return await load()
+        if (value := self.fresh()) is not None:
+            return value
+        # Single-flight: a cold cache under concurrent workers would otherwise
+        # fire one load per caller, which is the stampede this exists to stop.
+        async with self._lock:
+            if (value := self.fresh()) is not None:
+                return value
+            value = await load()
+            self._entry = (time.monotonic(), value)
+            return value
+
+    def clear(self) -> None:
+        self._entry = None
+
+
+_SCHEMA_CACHE: _TTLCache[dict[str, Any]] = _TTLCache()
+_INDEX_CACHE: _TTLCache[list[dict[str, Any]]] = _TTLCache()
 
 
 def _get_async_neo4j_client() -> neo4j.AsyncDriver:
@@ -162,9 +195,21 @@ async def _fetch_graph_schema_uncached() -> dict[str, Any]:
 
 
 def reset_graph_schema_cache() -> None:
-    """Drop the cached schema. For tests and for callers that just changed it."""
-    global _SCHEMA_CACHE
-    _SCHEMA_CACHE = None
+    """Drop the cached schema and indexes. For tests and for callers that just changed them."""
+    _SCHEMA_CACHE.clear()
+    _INDEX_CACHE.clear()
+
+
+async def fetch_indexes() -> list[dict[str, Any]]:
+    """The graph's indexes, as :func:`fetch_graph_schema` lists them, without its other introspection.
+
+    For callers that need only the indexes, such as the MCP query guard: the
+    property-key procedures can read every node in the graph. A fresh cached
+    schema answers it; otherwise it is cached on its own, for the same TTL.
+    """
+    if (schema := _SCHEMA_CACHE.fresh()) is not None:
+        return cast(list[dict[str, Any]], schema.get("indexes") or [])
+    return await _INDEX_CACHE.get(_fetch_indexes)
 
 
 async def fetch_graph_schema() -> dict[str, Any]:
@@ -202,26 +247,7 @@ async def fetch_graph_schema() -> dict[str, Any]:
     access control would each make it false, and the cache would then need the
     scoping dimension in its key rather than a single global slot.
     """
-    ttl = max(0, settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS)
-    if not ttl:
-        return await _fetch_graph_schema_uncached()
-
-    global _SCHEMA_CACHE
-    cached = _SCHEMA_CACHE
-    now = time.monotonic()
-    if cached is not None and now - cached[0] < ttl:
-        return cached[1]
-
-    # Single-flight: a cold cache under concurrent workers would otherwise fire
-    # one introspection per caller, which is the stampede this exists to stop.
-    async with _SCHEMA_CACHE_LOCK:
-        cached = _SCHEMA_CACHE
-        now = time.monotonic()
-        if cached is not None and now - cached[0] < ttl:
-            return cached[1]
-        schema = await _fetch_graph_schema_uncached()
-        _SCHEMA_CACHE = (time.monotonic(), schema)
-        return schema
+    return await _SCHEMA_CACHE.get(_fetch_graph_schema_uncached)
 
 
 async def count_nodes(label: str | None) -> int:

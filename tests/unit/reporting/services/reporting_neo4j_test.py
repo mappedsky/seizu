@@ -324,6 +324,49 @@ async def test_fetch_graph_schema_concurrent_callers_introspect_once(mocker):
     assert started == 1
 
 
+_INDEX = {
+    "name": "big_key",
+    "type": "RANGE",
+    "entity_type": "NODE",
+    "labels_or_types": ["Big"],
+    "properties": ["key"],
+    "state": "ONLINE",
+}
+
+
+async def test_fetch_indexes_runs_only_the_index_query_and_caches_it(mocker):
+    record = {
+        "name": "big_key",
+        "type": "RANGE",
+        "entityType": "NODE",
+        "labelsOrTypes": ["Big"],
+        "properties": ["key"],
+        "state": "ONLINE",
+    }
+    run_query = mocker.patch("reporting.services.reporting_neo4j.run_query", new=AsyncMock(return_value=[record]))
+    mocker.patch("reporting.settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS", 300)
+
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+
+    # No property introspection, which can read every node.
+    assert [call.args[0] for call in run_query.await_args_list] == [reporting_neo4j._INDEXES_QUERY]
+
+
+async def test_fetch_indexes_reads_a_fresh_schema(mocker):
+    mocker.patch(
+        "reporting.services.reporting_neo4j._fetch_graph_schema_uncached",
+        new=AsyncMock(return_value={"labels": ["Big"], "indexes": [_INDEX]}),
+    )
+    run_query = mocker.patch("reporting.services.reporting_neo4j.run_query", new=AsyncMock())
+    mocker.patch("reporting.settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS", 300)
+
+    await reporting_neo4j.fetch_graph_schema()
+
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+    run_query.assert_not_awaited()
+
+
 # --- run_query_streamed: the limiter that closes the memory path ---------------
 
 

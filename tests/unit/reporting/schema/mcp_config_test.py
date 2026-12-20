@@ -6,6 +6,7 @@ from reporting.schema.mcp_config import (
     ToolDisplayParamDef,
     ToolParamDef,
     cypher_parameter_names,
+    masked_cypher,
     render_skill_parts,
     render_skill_template,
     template_placeholders,
@@ -44,6 +45,21 @@ def test_cypher_parameter_names_scans_adversarial_input_in_linear_time():
     cypher = f"RETURN '{escaped_quotes}', '{repeated}', $kept"
 
     assert cypher_parameter_names(cypher) == {"kept"}
+
+
+@pytest.mark.parametrize(
+    ("cypher", "masked"),
+    [
+        ("MATCH (n {s: 'a (m:B {k: 1})'}) RETURN n", "MATCH (n {s: ''}) RETURN n"),
+        ("RETURN \"x\", 'it''s', 'esc \\' q'", "RETURN '', '', ''"),
+        ("MATCH (n) // don't\nMATCH (m:B) // it's", "MATCH (n)  \nMATCH (m:B)  "),
+        ("MATCH /* (n:B {k: 1}) */ (n:`A 'b`)", "MATCH   (n:`A 'b`)"),
+        ("RETURN 1 /* unterminated", "RETURN 1  "),
+        ("RETURN 'unterminated", "RETURN ''"),
+    ],
+)
+def test_masked_cypher_blanks_strings_and_comments_and_keeps_names(cypher, masked):
+    assert masked_cypher(cypher) == masked
 
 
 def test_undeclared_cypher_parameters_flags_missing_declarations():

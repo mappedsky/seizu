@@ -139,6 +139,36 @@ async def test_an_unknown_server_is_used_with_a_warning(caplog):
     assert "neither engine Seizu knows" in caplog.text
 
 
+@pytest.mark.real_graph_engine_check
+@pytest.mark.parametrize(
+    "agent",
+    ["Neo4j/5.26.0 compatible (ArcadeDB 26.11.1)", "Neo4j/5.26.0 compatible (ArcadeDB 25.12.9)"],
+)
+async def test_an_arcadedb_older_than_the_minimum_is_refused_every_time(mocker, agent):
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    driver = _driver(agent)
+    for _ in range(2):
+        with pytest.raises(graph_engine.GraphEngineMismatchError, match="needs 26.12.1 or later"):
+            await graph_engine.ensure_verified(driver, "bolt://a:7687")
+
+
+@pytest.mark.real_graph_engine_check
+@pytest.mark.parametrize(
+    "agent", [ARCADEDB_AGENT, "Neo4j/5.26.0 compatible (ArcadeDB 26.12.2-SNAPSHOT)", "Neo4j/5.26.0 (ArcadeDB 27.1.1)"]
+)
+async def test_an_arcadedb_at_or_past_the_minimum_is_used(mocker, caplog, agent):
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    await graph_engine.ensure_verified(_driver(agent), "bolt://a:7687")
+    assert "cannot read the ArcadeDB version" not in caplog.text
+
+
+@pytest.mark.real_graph_engine_check
+async def test_an_arcadedb_without_a_readable_version_is_used_with_a_warning(mocker, caplog):
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    await graph_engine.ensure_verified(_driver("Neo4j/5.26.0 compatible (ArcadeDB)"), "bolt://a:7687")
+    assert "cannot read the ArcadeDB version" in caplog.text
+
+
 def _syntax_error(message: str) -> neo4j.exceptions.Neo4jError:
     """An error as the driver builds it from a server's failure message."""
     return neo4j.exceptions.Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message=message)
@@ -375,6 +405,64 @@ def _inferred(query: str, step: str) -> str:
 )
 def test_a_fallback_label_scan_an_index_answers_is_read_as_a_lookup(query, step, operator_type):
     assert _inferred(query, step) == operator_type
+
+
+def _union_of_fallback_scans(*steps: str) -> str:
+    """A UNION plan whose branches each run one fallback step."""
+    branches = "".join(
+        f"  Branch {number}:\n  Execution Plan:\n  + {step}\n  + PROJECT RETURN n\n"
+        for number, step in enumerate(steps, start=1)
+    )
+    return f"Using Per-Branch Planning (UNION)\n\nExecution Plan:\n+ UNION ({len(steps)} queries)\n{branches}"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        # A map in one branch says nothing of the same variable's scan in the other.
+        (
+            "MATCH (n:Big) RETURN n UNION MATCH (n:Big {key: 1}) RETURN n",
+            ["NodeByLabelScan", "NodeByLabelScan"],
+        ),
+        (
+            "MATCH (n:Big {key: 1}) RETURN n UNION MATCH (n) WHERE n:Big RETURN n",
+            ["NodeByLabelScan", "NodeByLabelScan"],
+        ),
+        ("MATCH (n:Big {key: 1}) RETURN n UNION MATCH (n IS Big) RETURN n", ["NodeByLabelScan", "NodeByLabelScan"]),
+        ("MATCH (n:Big {key: 1}) RETURN n UNION MATCH (n:(Big|X)) RETURN n", ["NodeByLabelScan", "NodeByLabelScan"]),
+        # A binding the text cannot read leaves more steps than maps.
+        ("MATCH (n:Big {key: 1}) RETURN n UNION MATCH (n:%) RETURN n", ["NodeByLabelScan", "NodeByLabelScan"]),
+        # A quote in a comment does not hide what follows it.
+        (
+            "MATCH (n:Big {key: 1}) // don't\nRETURN n UNION MATCH (n:Big) RETURN n // it's",
+            ["NodeByLabelScan", "NodeByLabelScan"],
+        ),
+        # Every binding is a lookup: so is every step.
+        ("MATCH (n:Big {key: 1}) RETURN n UNION MATCH (n:Big {key: 2}) RETURN n", ["NodeIndexSeek", "NodeIndexSeek"]),
+    ],
+)
+def test_a_map_is_not_read_into_a_step_it_cannot_be_tied_to(query, expected):
+    operators = graph_engine.plan_operators(
+        _arcadedb_plan(_union_of_fallback_scans("MATCH NODE (n:Big)", "MATCH NODE (n:Big)")), GraphEngine.ARCADEDB
+    )
+    inferred = graph_engine.infer_index_lookups(operators, query, graph_engine.equality_indexes(SCHEMA_INDEXES))
+    assert [o.operator_type for o in inferred if o.operator_type in {"NodeByLabelScan", "NodeIndexSeek"}] == expected
+
+
+def test_a_steps_own_filter_is_a_lookup_whatever_the_text_says():
+    operators = graph_engine.plan_operators(
+        _arcadedb_plan(_union_of_fallback_scans("MATCH NODE (n:Big)", "MATCH NODE (n:Big) [filter: n.key = 1]")),
+        GraphEngine.ARCADEDB,
+    )
+    inferred = graph_engine.infer_index_lookups(
+        operators,
+        "MATCH (n:Big) RETURN n UNION MATCH (n:Big) WHERE n.key = 1 RETURN n",
+        graph_engine.equality_indexes(SCHEMA_INDEXES),
+    )
+    assert [o.operator_type for o in inferred if o.operator_type in {"NodeByLabelScan", "NodeIndexSeek"}] == [
+        "NodeByLabelScan",
+        "NodeIndexSeek",
+    ]
 
 
 def test_an_optimized_scan_is_never_read_as_a_lookup():
