@@ -21,6 +21,9 @@ def _clear_client_cache():
 
 
 def test__get_neo4j_client(mocker):
+    # Without credentials, whatever the developer's .env holds (`make arcadedb` sets them).
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_USER", "")
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_PASSWORD", "")
     db_mock = mocker.MagicMock
     driver_ctor = mocker.patch(
         "reporting.services.reporting_neo4j.AsyncGraphDatabase.driver",
@@ -43,6 +46,9 @@ def test__get_neo4j_client_with_cache(mocker):
 
 
 def test__get_sync_neo4j_client(mocker):
+    # Without credentials, whatever the developer's .env holds (`make arcadedb` sets them).
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_USER", "")
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_PASSWORD", "")
     db_mock = mocker.MagicMock
     driver_ctor = mocker.patch(
         "reporting.services.reporting_neo4j.GraphDatabase.driver",

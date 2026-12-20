@@ -2,6 +2,7 @@
 
 import logging
 import re
+from dataclasses import replace
 from typing import Any
 
 from reporting import settings
@@ -9,7 +10,7 @@ from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import Permission
 from reporting.routes.query import _serialize_neo4j_value
 from reporting.services import graph_engine, reporting_neo4j
-from reporting.services.graph_engine import PlanOperator
+from reporting.services.graph_engine import GraphEngine, PlanOperator
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
 from reporting.services.query_validator import validate_query
 from reporting.services.result_limits import current_result_limits, stream_truncation
@@ -23,14 +24,27 @@ def _plan_operators(plan: dict[str, Any]) -> list[PlanOperator]:
     return graph_engine.plan_operators(plan, graph_engine.configured_engine())
 
 
-def _unindexed_scans(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """Operators in a serialized plan that enumerate nodes or relationships rather than seek an index."""
-    return [operator.as_dict() for operator in _plan_operators(plan) if operator.is_unindexed_scan]
+async def _read_operators(plan: dict[str, Any], query: str) -> list[PlanOperator]:
+    """The plan's operators as the guard judges them.
 
-
-def _max_estimated_rows(plan: dict[str, Any]) -> float:
-    """The largest cardinality estimate in a serialized plan; 0 when it has none."""
-    return max((operator.estimated_rows or 0.0 for operator in _plan_operators(plan)), default=0.0)
+    On ArcadeDB, that reads back in the index lookups its fallback plans leave
+    out, and the LIMIT its estimates ignore, as configured.
+    """
+    operators = _plan_operators(plan)
+    if settings.MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS and graph_engine.configured_engine() is GraphEngine.ARCADEDB:
+        operators = graph_engine.bound_scans_by_limit(operators, query)
+    if not settings.MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS or not any(
+        operator.fallback and operator.is_unindexed_scan for operator in operators
+    ):
+        return operators
+    try:
+        schema = await reporting_neo4j.fetch_graph_schema()
+    except Exception:
+        logger.warning("graph__query: could not read the indexes a fallback plan uses", exc_info=True)
+        return operators
+    return graph_engine.infer_index_lookups(
+        operators, query, graph_engine.equality_indexes(schema.get("indexes") or [])
+    )
 
 
 # The first label of a scanned pattern such as `n:Label` or `n:`A Label`:Other`.
@@ -42,24 +56,89 @@ def _label_name(match: re.Match[str]) -> str:
     return quoted.replace("``", "`") if quoted is not None else bare
 
 
-async def _fill_scan_estimates(scans: list[dict[str, Any]]) -> None:
-    """Give each scan the engine left unestimated the size of what it scans.
+async def _scanned_rows(operator: PlanOperator) -> float | None:
+    """How many nodes a scan reads: all of them, or all of its label's; None when they cannot be counted."""
+    # The pattern before any property map: `n:Label {key: value}`.
+    pattern = str(operator.details or "").split("{", 1)[0]
+    label = _SCANNED_LABEL.search(pattern) if operator.operator_type != "AllNodesScan" else None
+    try:
+        return float(await reporting_neo4j.count_nodes(_label_name(label) if label else None))
+    except Exception:
+        logger.warning("graph__query: could not count the nodes an unestimated scan reads", exc_info=True)
+        return None
 
-    ArcadeDB's fallback executor plans without estimates. A scan of every node
-    is as large as the graph, and one of a label as large as that label; when
-    neither can be counted the scan stays unestimated, which the guard treats
-    as too large.
+
+async def _size_scans(operators: list[PlanOperator]) -> list[PlanOperator]:
+    """Give each scan the rows it reads.
+
+    The engine's estimate stands where it has one for the scan itself. Where it
+    has none (ArcadeDB's fallback executor), or its estimate counts what a
+    filter folded into the scan keeps (ArcadeDB's optimizer), the scan reads its
+    whole label, which is counted. A scan that cannot be counted stays
+    unestimated, which the guard treats as too large (GE-003).
     """
-    for scan in scans:
-        if scan["estimated_rows"] is not None:
+    sized: list[PlanOperator] = []
+    for operator in operators:
+        if operator.is_unindexed_scan and (operator.estimated_rows is None or operator.filter is not None):
+            operator = replace(operator, estimated_rows=await _scanned_rows(operator))
+        sized.append(operator)
+    return sized
+
+
+def _input_rows(operators: list[PlanOperator], index: int) -> tuple[float | None, bool]:
+    """The rows the scans under ``operators[index]`` feed it, and whether there is any such scan.
+
+    A cartesian product multiplies its inputs; any other operator passes on its
+    largest input. A non-index scan contributes the rows it reads, and anything
+    else, an index lookup included, one row. None when a scan is unsized.
+    """
+    operator = operators[index]
+    children: list[int] = []
+    for position in range(index + 1, len(operators)):
+        if operators[position].depth <= operator.depth:
+            break
+        if operators[position].depth == operator.depth + 1:
+            children.append(position)
+    inputs = [_input_rows(operators, child) for child in children]
+    any_scan = operator.is_unindexed_scan or any(has_scan for _, has_scan in inputs)
+    sizes = [rows for rows, _ in inputs]
+    if operator.is_unindexed_scan:
+        sizes.append(operator.estimated_rows)
+    if None in sizes:
+        return None, any_scan
+    known = [rows for rows in sizes if rows is not None]
+    if operator.operator_type == "CartesianProduct":
+        product = 1.0
+        for rows in known:
+            product *= max(rows, 1.0)
+        return product, any_scan
+    return max([1.0, *known]), any_scan
+
+
+def _too_many(rows: float | None) -> bool:
+    limit = settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS
+    return rows is None or limit <= 0 or rows > limit
+
+
+def _cartesian_rejections(operators: list[PlanOperator], warnings: list[str]) -> list[dict[str, Any]]:
+    """The cartesian products MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS refuses, each with the rows its scans feed it."""
+    policy = settings.MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS
+    if policy == settings.CartesianProductPolicy.ALLOW:
+        return []
+    rejected: list[dict[str, Any]] = []
+    for index, operator in enumerate(operators):
+        if operator.operator_type != "CartesianProduct":
             continue
-        # The pattern before any property map: `n:Label {key: value}`.
-        pattern = str(scan.get("details") or "").split("{", 1)[0]
-        label = _SCANNED_LABEL.search(pattern) if scan["operator_type"] != "AllNodesScan" else None
-        try:
-            scan["estimated_rows"] = float(await reporting_neo4j.count_nodes(_label_name(label) if label else None))
-        except Exception:
-            logger.warning("graph__query: could not count the nodes an unestimated scan reads", exc_info=True)
+        rows, any_scan = _input_rows(operators, index)
+        if policy == settings.CartesianProductPolicy.REJECT or (any_scan and _too_many(rows)):
+            rejected.append({"details": operator.details, "scanned_rows_product": rows})
+    if (
+        not rejected
+        and policy == settings.CartesianProductPolicy.REJECT
+        and any(graph_engine.is_cartesian_product_warning(warning) for warning in warnings)
+    ):
+        rejected.append({"details": None, "scanned_rows_product": None})
+    return rejected
 
 
 async def _handle_schema(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
@@ -73,27 +152,34 @@ async def _handle_query(args: dict[str, Any], current_user: CurrentUser | None) 
     validation = await validate_query(cypher)
     if validation.has_errors:
         return {"errors": validation.errors, "warnings": validation.warnings}
-    unindexed_scans = _unindexed_scans(validation.plan)
     if settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED:
-        await _fill_scan_estimates(unindexed_scans)
-    max_estimated_rows = max(
-        [_max_estimated_rows(validation.plan), *(scan["estimated_rows"] or 0.0 for scan in unindexed_scans)]
-    )
-    unindexed_plan_too_large = bool(unindexed_scans) and (
-        settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS <= 0
-        or max_estimated_rows > settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS
-        or any(scan["estimated_rows"] is None for scan in unindexed_scans)
-    )
-    if settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED and (validation.performance_warnings or unindexed_plan_too_large):
-        return {
-            "error": "Query rejected because its execution plan is risky",
-            "code": "query_plan_rejected",
-            "unindexed_operators": unindexed_scans,
-            "max_estimated_rows": max_estimated_rows,
-            "performance_warnings": validation.performance_warnings,
-            "plan": validation.plan,
-            "warnings": validation.warnings,
-        }
+        operators = await _size_scans(await _read_operators(validation.plan, cypher))
+        unindexed_scans = [operator for operator in operators if operator.is_unindexed_scan]
+        # A cartesian product's own estimate is judged by its own rule below.
+        max_estimated_rows = max(
+            [0.0]
+            + [operator.estimated_rows or 0.0 for operator in operators if operator.operator_type != "CartesianProduct"]
+        )
+        unindexed_plan_too_large = bool(unindexed_scans) and (
+            _too_many(max_estimated_rows) or any(scan.estimated_rows is None for scan in unindexed_scans)
+        )
+        cartesian_products = _cartesian_rejections(operators, validation.performance_warnings)
+        other_warnings = [
+            warning
+            for warning in validation.performance_warnings
+            if not graph_engine.is_cartesian_product_warning(warning)
+        ]
+        if other_warnings or unindexed_plan_too_large or cartesian_products:
+            return {
+                "error": "Query rejected because its execution plan is risky",
+                "code": "query_plan_rejected",
+                "unindexed_operators": [scan.as_dict() for scan in unindexed_scans],
+                "max_estimated_rows": max_estimated_rows,
+                "cartesian_products": cartesian_products,
+                "performance_warnings": validation.performance_warnings,
+                "plan": validation.plan,
+                "warnings": validation.warnings,
+            }
     # Stream and serialize under the caller's bounds rather than fetching
     # everything and trimming after. An unbounded MATCH is fast to issue and can
     # materialize the graph in worker memory before any limit is consulted.
@@ -137,8 +223,9 @@ async def _handle_explain(args: dict[str, Any], current_user: CurrentUser | None
         return {"errors": validation.errors, "warnings": validation.warnings}
     return {
         "plan": validation.plan,
-        # The same operators and estimates from either engine's plan shape.
-        "operators": [operator.as_dict() for operator in _plan_operators(validation.plan)],
+        # The same operators and estimates from either engine's plan shape,
+        # with the index lookups a fallback plan leaves out read back in.
+        "operators": [operator.as_dict() for operator in await _read_operators(validation.plan, cypher)],
         "warnings": validation.warnings,
     }
 

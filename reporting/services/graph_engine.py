@@ -7,14 +7,16 @@ engine-neutral where it is used; this module holds the rest (GE-001):
 - identifying the server, and refusing one that is the other engine;
 - the procedures user queries may call by default;
 - the queries that list property keys;
-- reading an ``EXPLAIN`` plan into operators and row estimates;
+- reading an ``EXPLAIN`` plan into operators and row estimates, and the
+  index lookups ArcadeDB's fallback plans leave out, and the LIMIT its
+  estimates ignore;
 - the warnings read from a plan rather than sent by the server (GE-003);
 - what a query writer needs to be told about the dialect.
 """
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
@@ -190,12 +192,23 @@ def property_key_queries(engine: GraphEngine) -> tuple[str, ...]:
 class PlanOperator:
     """One operator of an ``EXPLAIN`` plan, as either engine describes it.
 
-    ``estimated_rows`` is None when the engine gave no estimate.
+    ``estimated_rows`` is None when the engine gave no estimate. ``depth`` is
+    the operator's nesting in the plan tree, which is listed outermost first, so
+    an operator's inputs are the deeper ones that follow it.
     """
 
     operator_type: str
     details: str | None
     estimated_rows: float | None
+    depth: int = 0
+    #: A filter the engine folded into this operator, whose ``estimated_rows``
+    #: then counts the rows the filter keeps rather than the rows read.
+    filter: str | None = None
+    #: Written by ArcadeDB's fallback executor, whose steps omit the property
+    #: map a pattern matches on.
+    fallback: bool = False
+    #: Which UNION branch of an ArcadeDB plan the operator belongs to; 0 otherwise.
+    branch: int = 0
 
     @property
     def is_unindexed_scan(self) -> bool:
@@ -218,7 +231,7 @@ def plan_operators(plan: dict[str, Any], engine: GraphEngine) -> list[PlanOperat
 def _neo4j_operators(plan: dict[str, Any]) -> list[PlanOperator]:
     found: list[PlanOperator] = []
 
-    def visit(operator: Any) -> None:
+    def visit(operator: Any, depth: int) -> None:
         if not isinstance(operator, dict):
             return
         raw_args = operator.get("args")
@@ -229,31 +242,57 @@ def _neo4j_operators(plan: dict[str, Any]) -> list[PlanOperator]:
                 operator_type=str(operator.get("operatorType") or "").split("@", 1)[0],
                 details=str(details) if details is not None else None,
                 estimated_rows=_as_rows(args.get("EstimatedRows")),
+                depth=depth,
             )
         )
         for child in operator.get("children") or []:
-            visit(child)
+            visit(child, depth + 1)
 
-    visit(plan)
+    visit(plan, 0)
     return found
 
 
-# One step of ArcadeDB's plan text, at any indentation: `+ NodeByLabelScan(n:X)
-# [cost=2.00, rows=2]` from its optimizer, `+ MATCH NODE (n:X)` from the
-# fallback executor, which gives no estimates.
-_ARCADEDB_STEP = re.compile(r"^\s*\+\s+(?P<step>\S.*?)\s*$", re.MULTILINE)
+# One step of ArcadeDB's plan text, at any indentation (two spaces a level):
+# `+ NodeByLabelScan(n:X) [cost=2.00, rows=2]` from its optimizer,
+# `+ MATCH NODE (n:X)` from the fallback executor, which gives no estimates.
+_ARCADEDB_STEP = re.compile(r"^(?P<indent>[ \t]*)\+[ \t]+(?P<step>\S.*?)[ \t]*$", re.MULTILINE)
 _ARCADEDB_ROWS = re.compile(r"\brows=(?P<rows>\d+(?:\.\d+)?)")
 _ARCADEDB_OPERATOR = re.compile(r"^(?P<name>[A-Z][a-z]\w*)(?:\((?P<details>[^)]*)\))?")
 _ARCADEDB_MATCH_NODE = re.compile(r"^MATCH NODE \((?P<pattern>[^)]*)\)")
 _ARCADEDB_KEYWORD_STEP = re.compile(r"^(?P<name>[A-Z][A-Z_]*(?: [A-Z][A-Z_]*)*)")
+# Printed before a plan ArcadeDB set aside for another (a count it answers from
+# its type statistics): what follows does not run.
+_ARCADEDB_SUPERSEDED = re.compile(r"^.*\(superseded by\b.*$", re.MULTILINE)
+_ARCADEDB_FILTER = "[filter: "
 
 
 def _arcadedb_operators(text: str) -> list[PlanOperator]:
     # A UNION is planned branch by branch, and no branch sees another's variables.
-    return [operator for branch in _ARCADEDB_BRANCH.split(text) for operator in _arcadedb_branch_operators(branch)]
+    return [
+        replace(operator, branch=number) if number else operator
+        for number, branch in enumerate(_ARCADEDB_BRANCH.split(text))
+        for operator in _arcadedb_branch_operators(_arcadedb_executed(branch))
+    ]
 
 
 _ARCADEDB_BRANCH = re.compile(r"^\s*Branch \d+:\s*$", re.MULTILINE)
+
+
+def _arcadedb_executed(text: str) -> str:
+    """The part of a plan's text that runs, without a plan it printed as superseded."""
+    superseded = _ARCADEDB_SUPERSEDED.search(text)
+    return text[: superseded.start()] if superseded else text
+
+
+def _arcadedb_filter(step: str) -> str | None:
+    """A filter folded into a step: `[filter: n.x = 1] [cost=…]`, or `[filter: n.x = k]` at its end."""
+    start = step.find(_ARCADEDB_FILTER)
+    if start < 0:
+        return None
+    body = step[start + len(_ARCADEDB_FILTER) :]
+    cost = body.find("] [cost=")
+    end = cost if cost >= 0 else body.rfind("]")
+    return (body[:end] if end >= 0 else body).strip() or None
 
 
 def _arcadedb_branch_operators(text: str) -> list[PlanOperator]:
@@ -265,27 +304,216 @@ def _arcadedb_branch_operators(text: str) -> list[PlanOperator]:
     named: set[str] = set()
     for match in _ARCADEDB_STEP.finditer(text):
         step = match.group("step")
+        depth = len(match.group("indent").expandtabs(2)) // 2
         rows_match = _ARCADEDB_ROWS.search(step)
         rows = float(rows_match.group("rows")) if rows_match else None
         if node := _ARCADEDB_MATCH_NODE.match(step):
             pattern = node.group("pattern")
             variable = _IDENTIFIER.match(pattern.strip())
             if ":" in pattern.split("{", 1)[0]:
-                found.append(PlanOperator("NodeByLabelScan", pattern, rows))
+                operator_type = "NodeByLabelScan"
             elif variable is None or variable.group(0) not in named:
-                found.append(PlanOperator("AllNodesScan", pattern, rows))
+                operator_type = "AllNodesScan"
             else:
-                found.append(PlanOperator("Argument", pattern, rows))
+                operator_type = "Argument"
+            found.append(PlanOperator(operator_type, pattern, rows, depth, _arcadedb_filter(step), fallback=True))
         elif operator := _ARCADEDB_OPERATOR.match(step):
-            found.append(PlanOperator(operator.group("name"), operator.group("details"), rows))
+            name = operator.group("name")
+            folded = _arcadedb_filter(step) if name.endswith("Scan") else None
+            found.append(PlanOperator(name, operator.group("details"), rows, depth, folded))
         elif keyword := _ARCADEDB_KEYWORD_STEP.match(step):
-            found.append(PlanOperator(keyword.group("name"), step[keyword.end() :].strip() or None, rows))
+            found.append(PlanOperator(keyword.group("name"), step[keyword.end() :].strip() or None, rows, depth))
         named.update(_IDENTIFIER.findall(_STRING_LITERAL.sub("", step)))
     return found
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+# --- Index lookups ArcadeDB's fallback plans leave out -------------------------
+
+
+@dataclass(frozen=True)
+class NodeIndex:
+    """An index an equality match on a node's properties can be answered from."""
+
+    label: str
+    properties: frozenset[str]
+
+
+# Index types no `=` match is answered from.
+_NOT_FOR_EQUALITY = ("FULLTEXT", "FULL_TEXT", "VECTOR", "LOOKUP", "POINT")
+
+
+def equality_indexes(indexes: list[dict[str, Any]]) -> list[NodeIndex]:
+    """The node indexes in a schema's ``indexes`` list that an equality match can use."""
+    found: list[NodeIndex] = []
+    for index in indexes:
+        kind = str(index.get("type") or "").upper()
+        labels = index.get("labels_or_types") or []
+        properties = index.get("properties") or []
+        if str(index.get("entity_type") or "NODE").upper() != "NODE" or not properties or len(labels) != 1:
+            continue
+        if any(marker in kind for marker in _NOT_FOR_EQUALITY):
+            continue
+        found.append(NodeIndex(str(labels[0]), frozenset(str(name) for name in properties)))
+    return found
+
+
+_NAME = r"(?:[A-Za-z_]\w*|`(?:[^`]|``)+`)"
+_NODE_WITH_MAP = re.compile(rf"\(\s*(?P<variable>{_NAME})\s*(?P<labels>(?::\s*{_NAME}\s*)+)\{{(?P<map>[^{{}}]*)\}}")
+_LABEL_NAME = re.compile(rf":\s*(?P<name>{_NAME})")
+_MAP_KEY = re.compile(rf"(?:^|,)\s*(?P<key>{_NAME})\s*:")
+_LINE_COMMENT = re.compile(r"//[^\n]*")
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_AND = re.compile(r"\s+AND\s+", re.IGNORECASE)
+_OR_XOR_NOT = re.compile(r"\b(?:OR|XOR|NOT)\b", re.IGNORECASE)
+
+
+def _unquote(name: str) -> str:
+    return name[1:-1].replace("``", "`") if name.startswith("`") else name
+
+
+def _pattern_labels(text: str) -> set[str]:
+    return {_unquote(match.group("name")) for match in _LABEL_NAME.finditer(text)}
+
+
+def _masked(query: str) -> str:
+    """The query with its string literals emptied and its comments blanked."""
+    return _BLOCK_COMMENT.sub(" ", _LINE_COMMENT.sub(" ", _STRING_LITERAL.sub("''", query)))
+
+
+def _mapped_properties(query: str) -> dict[str, list[tuple[set[str], set[str]]]]:
+    """Per variable, the labels and property-map keys of each node pattern that has a map."""
+    text = _masked(query)
+    found: dict[str, list[tuple[set[str], set[str]]]] = {}
+    for match in _NODE_WITH_MAP.finditer(text):
+        keys = {_unquote(key.group("key")) for key in _MAP_KEY.finditer(match.group("map"))}
+        found.setdefault(_unquote(match.group("variable")), []).append((_pattern_labels(match.group("labels")), keys))
+    return found
+
+
+def _equality_filter_properties(variable: str, condition: str | None) -> set[str]:
+    """The properties of ``variable`` a filter requires to equal something, when it is only a conjunction."""
+    if not condition or _OR_XOR_NOT.search(_STRING_LITERAL.sub("''", condition)):
+        return set()
+    names: set[str] = set()
+    prefix = re.compile(rf"^\(*\s*{re.escape(variable)}\s*\.\s*(?P<key>{_NAME})\s*=(?![=~])")
+    for conjunct in _AND.split(condition):
+        if match := prefix.match(conjunct.strip()):
+            names.add(_unquote(match.group("key")))
+    return names
+
+
+def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list[NodeIndex]) -> list[PlanOperator]:
+    """Read the label scans of ArcadeDB's fallback plan that an index answers as index lookups.
+
+    The fallback executor answers `(n:Label {key: …})`, and `n.key = …` in a
+    filter, from an index on `Label(key)`, but prints both as
+    `MATCH NODE (n:Label)`, without the map. A step is read as a lookup when
+    the query's pattern for that variable and label, or the step's own filter,
+    requires every property of one of the label's equality indexes. The query
+    text is read only for node patterns' property maps (with string literals
+    and comments masked); anything it cannot read stays a scan.
+    """
+    by_label: dict[str, list[frozenset[str]]] = {}
+    for index in indexes:
+        by_label.setdefault(index.label, []).append(index.properties)
+    mapped: dict[str, list[tuple[set[str], set[str]]]] | None = None
+    inferred: list[PlanOperator] = []
+    for operator in operators:
+        if operator.fallback and operator.operator_type == "NodeByLabelScan" and operator.details:
+            pattern = operator.details.split("{", 1)[0].strip()
+            variable_match = re.match(_NAME, pattern)
+            labels = _pattern_labels(pattern)
+            if variable_match and labels:
+                variable = _unquote(variable_match.group(0))
+                if mapped is None:
+                    mapped = _mapped_properties(query)
+                required = _equality_filter_properties(variable, operator.filter)
+                for pattern_labels, keys in mapped.get(variable, []):
+                    if labels <= pattern_labels:
+                        required |= keys
+                if any(properties <= required for label in labels for properties in by_label.get(label, [])):
+                    operator = replace(operator, operator_type="NodeIndexSeek")
+        inferred.append(operator)
+    return inferred
+
+
+# --- The LIMIT ArcadeDB's estimates ignore ------------------------------------------
+
+# Steps that pass each row on as it arrives, one row out for one row in.
+_ONE_TO_ONE_STEP = re.compile(r"^(?:PROJECT RETURN|FINAL PROJECTION)\b")
+_WITH_STEP = re.compile(r"^WITH\b(?P<body>.*?)(?:\s+SKIP\s+(?P<skip>\d+))?(?:\s+LIMIT\s+(?P<limit>\d+))?$")
+_SKIP_STEP = re.compile(r"^SKIP\s+(?P<rows>\d+)$")
+_LIMIT_STEP = re.compile(r"^LIMIT\s+(?P<rows>\d+)$")
+# What makes a projection read more rows than it passes on.
+_NOT_ONE_TO_ONE = re.compile(
+    r"\b(?:DISTINCT|WHERE|ORDER\s+BY)\b|\b(?:count|collect|sum|avg|min|max|stdev\w*|percentile\w*)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _step_text(operator: PlanOperator) -> str:
+    return f"{operator.operator_type} {operator.details or ''}".strip()
+
+
+def _constrained_in_query(variable: str, query: str) -> bool:
+    """Whether a node pattern for ``variable`` carries a property map or an inline WHERE."""
+    pattern = re.compile(rf"\(\s*{re.escape(variable)}(?![\w`])[^()]*?(?:\{{|\bWHERE\b)", re.IGNORECASE)
+    return pattern.search(_masked(query)) is not None
+
+
+def _limit_reached(steps: list[PlanOperator]) -> int | None:
+    """The rows read before the LIMIT the steps lead to, or None if a step may need more."""
+    skipped = 0
+    for step in steps:
+        text = _step_text(step)
+        if limit := _LIMIT_STEP.match(text):
+            return skipped + int(limit.group("rows"))
+        if skip := _SKIP_STEP.match(text):
+            skipped += int(skip.group("rows"))
+        elif with_step := _WITH_STEP.match(text):
+            if _NOT_ONE_TO_ONE.search(with_step.group("body")):
+                return None
+            skipped += int(with_step.group("skip") or 0)
+            if with_step.group("limit"):
+                return skipped + int(with_step.group("limit"))
+        elif not _ONE_TO_ONE_STEP.match(text) or _NOT_ONE_TO_ONE.search(text):
+            return None
+    return None
+
+
+def bound_scans_by_limit(operators: list[PlanOperator], query: str) -> list[PlanOperator]:
+    """Size the scans of an ArcadeDB plan that a LIMIT stops early by that LIMIT.
+
+    ArcadeDB streams a scan into the steps after it, so a scan whose rows reach a
+    literal LIMIT one for one stops after SKIP + LIMIT rows, though its estimate
+    is the whole label. A scan is bounded only when it is the first step of its
+    branch, reads one label or all nodes, has no folded filter and no property
+    map or inline WHERE in the query, and every step before the LIMIT is a plain
+    projection, a WITH without DISTINCT, WHERE, ORDER BY or aggregation, or a
+    SKIP. Anything else keeps its estimate.
+    """
+    bounded = list(operators)
+    branches: dict[int, list[int]] = {}
+    for position, operator in enumerate(operators):
+        branches.setdefault(operator.branch, []).append(position)
+    for positions in branches.values():
+        first = operators[positions[0]]
+        if not first.is_unindexed_scan or first.filter:
+            continue
+        pattern = str(first.details or "")
+        variable = re.match(_NAME, pattern.strip())
+        if "{" in pattern or len(_LABEL_NAME.findall(pattern)) > 1 or variable is None:
+            continue
+        if _constrained_in_query(variable.group(0), query):
+            continue
+        rows = _limit_reached([operators[position] for position in positions[1:]])
+        if rows is not None and (first.estimated_rows is None or rows < first.estimated_rows):
+            bounded[positions[0]] = replace(first, estimated_rows=float(rows))
+    return bounded
 
 
 def _as_rows(value: Any) -> float | None:
@@ -312,11 +540,16 @@ def plan_performance_warnings(operators: list[PlanOperator], server_warnings: li
     INFORMATION severity, below the WARNING floor the drivers are built with,
     so on either engine the plan is what reliably says so (GE-003).
     """
-    if any("cartesian product" in warning.lower() for warning in server_warnings):
+    if any(is_cartesian_product_warning(warning) for warning in server_warnings):
         return []
     if any(operator.operator_type == "CartesianProduct" for operator in operators):
         return [CARTESIAN_PRODUCT_WARNING]
     return []
+
+
+def is_cartesian_product_warning(warning: str) -> bool:
+    """Whether a performance warning is about a cartesian product, from the server or derived."""
+    return "cartesian product" in warning.lower()
 
 
 def missing_parameter_warnings(query: str, params: dict[str, Any] | None, engine: GraphEngine) -> list[str]:

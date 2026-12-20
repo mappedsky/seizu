@@ -27,6 +27,23 @@ def _external_plugin_url_match_mode_from_env() -> ExternalPluginURLMatchMode:
         raise RuntimeError(f"MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE must be one of: {choices}") from exc
 
 
+class CartesianProductPolicy(StrEnum):
+    """When graph__query refuses a plan with a cartesian product (MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS)."""
+
+    REJECT = "reject"
+    SIZE = "size"
+    ALLOW = "allow"
+
+
+def _cartesian_product_policy_from_env() -> CartesianProductPolicy:
+    raw = str_env("MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", CartesianProductPolicy.SIZE.value)
+    try:
+        return CartesianProductPolicy(raw)
+    except ValueError as exc:
+        choices = ", ".join(policy.value for policy in CartesianProductPolicy)
+        raise RuntimeError(f"MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS must be one of: {choices}") from exc
+
+
 def _core_tools_from_env() -> list[str]:
     """``SANDBOX_CORE_TOOLS``, where *set but empty* means an empty list.
 
@@ -285,12 +302,36 @@ GRAPH_SYNC_NEO4J_NO_AUTH = bool_env("GRAPH_SYNC_NEO4J_NO_AUTH", False)
 # identity: `python -m reporting.commands.graph_sync_schema` prints them.
 GRAPH_SYNC_MANAGE_SCHEMA = bool_env("GRAPH_SYNC_MANAGE_SCHEMA", True)
 
-# Refuse graph__query calls when Neo4j reports a performance warning, or when a
-# non-index scan participates in a plan whose estimated row count crosses the
-# threshold below. The rejection returns the plan so an MCP caller can rewrite
-# the query. This does not apply to REST queries or Cypher-backed toolset tools.
+# Refuse graph__query calls whose plan is risky: when the graph database reports
+# a performance warning, when a non-index scan participates in a plan whose
+# estimated row count crosses the threshold below, or for a cartesian product
+# as MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS says. The rejection returns the plan so
+# an MCP caller can rewrite the query. This does not apply to REST queries or
+# Cypher-backed toolset tools.
 MCP_GRAPH_QUERY_REJECT_UNINDEXED = bool_env("MCP_GRAPH_QUERY_REJECT_UNINDEXED", True)
+# A scan's size is the engine's estimate of the rows it reads, or a count of its
+# label where the engine gives none. 0 rejects every non-index scan.
 MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS = int_env("MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000)
+# When a cartesian product (disconnected patterns in one query) is refused:
+#   size   -- (default) when the product of the non-index scans feeding it
+#             exceeds MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS; an index
+#             lookup counts as one row, so joining two lookups is allowed.
+#   reject -- every cartesian product, however small.
+#   allow  -- never for a cartesian product (its warning is still returned).
+MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS = _cartesian_product_policy_from_env()
+# ArcadeDB only. Its fallback executor (for queries its optimizer does not plan)
+# uses an index for a pattern's property map or an `=` filter on an indexed
+# property, but prints the step as a scan of the label. When true, such a step
+# is treated as an index lookup if the query matches that variable on every
+# property of an index of its label. False treats every such step as a scan.
+MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS = bool_env("MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True)
+# ArcadeDB only. Its plan does not lower a scan's estimate for a LIMIT, though
+# the scan stops once the LIMIT is met. When true (the default), a scan of one label (or of
+# all nodes) with no filter and no property map counts as SKIP + LIMIT rows, if
+# a literal LIMIT follows it with only plain projections between. A filter,
+# expansion, ORDER BY, aggregation, DISTINCT or UNWIND before the LIMIT, or
+# another pattern, leaves the scan sized in full. False sizes every scan in full.
+MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS = bool_env("MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", True)
 
 # Procedures the Cypher query validator permits, in addition to the built-in
 # read-only schema procedures allowed by default (db.labels, db.propertyKeys,

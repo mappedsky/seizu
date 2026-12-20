@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -179,8 +180,8 @@ def test_neo4j_plan_is_flattened_with_estimates():
         "children": [{"operatorType": "NodeByLabelScan@neo4j", "args": {"EstimatedRows": 10.0, "Details": "n:PX"}}],
     }
     assert graph_engine.plan_operators(plan, GraphEngine.NEO4J) == [
-        PlanOperator("ProduceResults", "n", 10.0),
-        PlanOperator("NodeByLabelScan", "n:PX", 10.0),
+        PlanOperator("ProduceResults", "n", 10.0, depth=0),
+        PlanOperator("NodeByLabelScan", "n:PX", 10.0, depth=1),
     ]
 
 
@@ -195,15 +196,15 @@ def test_arcadedb_index_seek_is_not_a_scan():
 def test_arcadedb_optimized_operators_carry_their_estimates():
     operators = graph_engine.plan_operators(_arcadedb_plan(OPTIMIZED_CARTESIAN), GraphEngine.ARCADEDB)
     assert operators == [
-        PlanOperator("CartesianProduct", None, 2.0),
-        PlanOperator("NodeByLabelScan", "a:PX", 2.0),
-        PlanOperator("NodeByLabelScan", "b:PZ", 1.0),
+        PlanOperator("CartesianProduct", None, 2.0, depth=0),
+        PlanOperator("NodeByLabelScan", "a:PX", 2.0, depth=1),
+        PlanOperator("NodeByLabelScan", "b:PZ", 1.0, depth=1),
     ]
 
 
 def test_arcadedb_fallback_all_nodes_scan_has_no_estimate():
     operators = graph_engine.plan_operators(_arcadedb_plan(TRADITIONAL_ALL_NODES), GraphEngine.ARCADEDB)
-    assert operators[0] == PlanOperator("AllNodesScan", "n", None)
+    assert operators[0] == PlanOperator("AllNodesScan", "n", None, fallback=True)
     assert operators[0].is_unindexed_scan
 
 
@@ -231,9 +232,301 @@ def test_a_string_literal_does_not_bind_a_variable():
     assert operators[1].operator_type == "AllNodesScan"
 
 
+# A count ArcadeDB answers from its type statistics, printed above the plan it set aside.
+COUNT_PUSH_DOWN = """Using Count Push-Down
+
+Execution Plan:
++ COUNT CARTESIAN PRODUCT (2 disconnected parts)
+  part 0:
+    + TYPE COUNT OPTIMIZATION (Small)
+  part 1:
+    + TYPE COUNT OPTIMIZATION (Tag)
+
+Using Cost-Based Query Optimizer (superseded by the count push-down above)
+
+Physical Plan:
++ CartesianProduct [compact buffer] [cost=155.50, rows=101]
+  + NodeByLabelScan(a:Small) [cost=101.00, rows=101]
+  + NodeByLabelScan(b:Tag) [cost=1.00, rows=1]
+"""
+
+NESTED_CARTESIAN = """Physical Plan:
++ CartesianProduct [compact buffer] [cost=75052005.00, rows=150000000]
+  + CartesianProduct [compact buffer] [cost=5500.00, rows=10000]
+    + NodeByLabelScan(a:Small) [cost=100.00, rows=100]
+    + NodeByLabelScan(b:Small) [filter: b.other = 1] [cost=100.00, rows=10]
+  + NodeIndexSeek(c:Big) [index=big_key, key=1, filter: c.key = 1, cost=1505.00, rows=15000]
+"""
+
+TRADITIONAL_LOOKUPS = """Using Traditional Execution (Non-Optimized)
+
+Execution Plan:
++ DUMMY ROW (for standalone expressions)
++ UNWIND [1,2] AS k
++ MATCH NODE (n:Big) [filter: n.key = k]
++ MATCH NODE (m:`My Label`)
++ PROJECT RETURN n.key
+"""
+
+
+def test_a_plan_arcadedb_set_aside_is_not_read():
+    operators = graph_engine.plan_operators(_arcadedb_plan(COUNT_PUSH_DOWN), GraphEngine.ARCADEDB)
+    assert [o.operator_type for o in operators] == [
+        "COUNT CARTESIAN PRODUCT",
+        "TYPE COUNT OPTIMIZATION",
+        "TYPE COUNT OPTIMIZATION",
+    ]
+    assert graph_engine.plan_performance_warnings(operators, []) == []
+
+
+def test_arcadedb_operators_carry_their_nesting_and_folded_filters():
+    operators = graph_engine.plan_operators(_arcadedb_plan(NESTED_CARTESIAN), GraphEngine.ARCADEDB)
+    assert [(o.operator_type, o.depth, o.filter) for o in operators] == [
+        ("CartesianProduct", 0, None),
+        ("CartesianProduct", 1, None),
+        ("NodeByLabelScan", 2, None),
+        ("NodeByLabelScan", 2, "b.other = 1"),
+        ("NodeIndexSeek", 1, None),
+    ]
+
+
+def test_a_fallback_step_keeps_its_filter():
+    operators = graph_engine.plan_operators(_arcadedb_plan(TRADITIONAL_LOOKUPS), GraphEngine.ARCADEDB)
+    scans = [o for o in operators if o.is_unindexed_scan]
+    assert [(o.details, o.filter, o.fallback) for o in scans] == [
+        ("n:Big", "n.key = k", True),
+        ("m:`My Label`", None, True),
+    ]
+
+
 @pytest.mark.parametrize("plan", [{}, {"args": {}}, {"args": {"string-representation": 3}}])
 def test_an_arcadedb_plan_without_text_has_no_operators(plan):
     assert graph_engine.plan_operators(plan, GraphEngine.ARCADEDB) == []
+
+
+# --- Index lookups ArcadeDB's fallback plans leave out --------------------------
+
+SCHEMA_INDEXES = [
+    {"name": "big_key", "type": "RANGE", "entity_type": "NODE", "labels_or_types": ["Big"], "properties": ["key"]},
+    {"name": "big_name", "type": "FULLTEXT", "entity_type": "NODE", "labels_or_types": ["Big"], "properties": ["name"]},
+    {"name": "pair", "type": "RANGE", "entity_type": "NODE", "labels_or_types": ["Pair"], "properties": ["a", "b"]},
+    {"name": "mine", "type": "RANGE", "entity_type": "NODE", "labels_or_types": ["My Label"], "properties": ["id"]},
+    {"name": "rel", "type": "RANGE", "entity_type": "RELATIONSHIP", "labels_or_types": ["REL"], "properties": ["k"]},
+    {"name": "tokens", "type": "LOOKUP", "entity_type": "NODE", "labels_or_types": [], "properties": []},
+]
+
+
+def test_only_node_indexes_an_equality_match_uses_are_kept():
+    assert graph_engine.equality_indexes(SCHEMA_INDEXES) == [
+        graph_engine.NodeIndex("Big", frozenset({"key"})),
+        graph_engine.NodeIndex("Pair", frozenset({"a", "b"})),
+        graph_engine.NodeIndex("My Label", frozenset({"id"})),
+    ]
+
+
+def _inferred(query: str, step: str) -> str:
+    text = f"Using Traditional Execution (Non-Optimized)\n\nExecution Plan:\n+ UNWIND [1] AS k\n+ {step}\n"
+    operators = graph_engine.plan_operators(_arcadedb_plan(text), GraphEngine.ARCADEDB)
+    inferred = graph_engine.infer_index_lookups(operators, query, graph_engine.equality_indexes(SCHEMA_INDEXES))
+    return inferred[-1].operator_type
+
+
+@pytest.mark.parametrize(
+    ("query", "step", "operator_type"),
+    [
+        # The property map the plan leaves out.
+        ("UNWIND [1] AS k MATCH (n:Big {key: k}) RETURN n", "MATCH NODE (n:Big)", "NodeIndexSeek"),
+        ("UNWIND [1] AS k MATCH (n:`Big` {`key`: k}) RETURN n", "MATCH NODE (n:Big)", "NodeIndexSeek"),
+        (
+            "MATCH (m:`My Label` {id: $id}) OPTIONAL MATCH (m)--(x) RETURN x",
+            "MATCH NODE (m:`My Label`)",
+            "NodeIndexSeek",
+        ),
+        # An equality filter the plan does show.
+        (
+            "UNWIND [1] AS k MATCH (n:Big) WHERE n.key = k RETURN n",
+            "MATCH NODE (n:Big) [filter: n.key = k]",
+            "NodeIndexSeek",
+        ),
+        (
+            "MATCH (n:Big) WHERE n.x > 1 AND n.key = 2",
+            "MATCH NODE (n:Big) [filter: (n.x > 1 AND n.key = 2)]",
+            "NodeIndexSeek",
+        ),
+        # Every property of a composite index, between the map and the filter.
+        ("MATCH (p:Pair {a: 1}) WHERE p.b = 2 RETURN p", "MATCH NODE (p:Pair) [filter: p.b = 2]", "NodeIndexSeek"),
+        ("MATCH (p:Pair {a: 1}) RETURN p", "MATCH NODE (p:Pair)", "NodeByLabelScan"),
+        # No equality index for the property, or none required of it.
+        ("MATCH (n:Big {name: 'x'}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Big {other: 1}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        (
+            "MATCH (n:Big) WHERE n.key = 1 OR n.x = 2",
+            "MATCH NODE (n:Big) [filter: (n.key = 1 OR n.x = 2)]",
+            "NodeByLabelScan",
+        ),
+        ("MATCH (n:Big) WHERE n.key <> 1", "MATCH NODE (n:Big) [filter: n.key <> 1]", "NodeByLabelScan"),
+        ("MATCH (n:Big) WHERE n.key =~ 'a'", "MATCH NODE (n:Big) [filter: n.key =~ 'a']", "NodeByLabelScan"),
+        # The map belongs to another variable, another label, or a string.
+        ("MATCH (x:Big {key: 1}), (n:Big) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Other {key: 1}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Big) WHERE n.s = '(n:Big {key: 1})' RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Big) // (n:Big {key: 1})\nRETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+    ],
+)
+def test_a_fallback_label_scan_an_index_answers_is_read_as_a_lookup(query, step, operator_type):
+    assert _inferred(query, step) == operator_type
+
+
+def test_an_optimized_scan_is_never_read_as_a_lookup():
+    """The optimizer prints the index it uses; a scan it prints is a scan."""
+    text = "Physical Plan:\n+ NodeByLabelScan(n:Big) [cost=150000.00, rows=150000]\n"
+    operators = graph_engine.plan_operators(_arcadedb_plan(text), GraphEngine.ARCADEDB)
+    inferred = graph_engine.infer_index_lookups(
+        operators, "MATCH (n:Big {key: 1}) RETURN n", graph_engine.equality_indexes(SCHEMA_INDEXES)
+    )
+    assert inferred[0].operator_type == "NodeByLabelScan"
+
+
+# --- The LIMIT ArcadeDB's estimates ignore ------------------------------------------
+
+_BIG_SCAN = "Physical Plan:\n+ NodeByLabelScan(n:Big) [cost=150000.00, rows=150000]\n"
+_FALLBACK = "Using Traditional Execution (Non-Optimized)\n\nExecution Plan:\n"
+
+
+def _optimized(*steps: str) -> str:
+    return (
+        _BIG_SCAN
+        + "Total Estimated Rows: 150000\n\nSteps After the Optimized Match:\n"
+        + "".join(f"+ {step}\n" for step in steps)
+    )
+
+
+def _fallback(*steps: str) -> str:
+    return _FALLBACK + "".join(f"+ {step}\n" for step in steps)
+
+
+@pytest.mark.parametrize(
+    ("query", "text", "rows"),
+    [
+        # Plain projections between the scan and a literal LIMIT: the LIMIT bounds what is read.
+        ("MATCH (n:Big) RETURN n LIMIT 5", _optimized("PROJECT RETURN n", "LIMIT 5", "FINAL PROJECTION [n]"), 5.0),
+        ("MATCH (n) RETURN n LIMIT 5", _fallback("MATCH NODE (n)", "PROJECT RETURN n", "LIMIT 5"), 5.0),
+        (
+            "MATCH (n:Big) RETURN n.key SKIP 10 LIMIT 5",
+            _optimized("PROJECT RETURN n.key", "SKIP 10", "LIMIT 5", "FINAL PROJECTION [n.key]"),
+            15.0,
+        ),
+        ("MATCH (n:Big) WITH n LIMIT 5 RETURN n.key", _optimized("WITH n LIMIT 5", "PROJECT RETURN n.key"), 5.0),
+        (
+            "MATCH (n:Big) WITH n.key AS k RETURN k LIMIT 5",
+            _optimized("WITH n.key AS k", "PROJECT RETURN k", "LIMIT 5"),
+            5.0,
+        ),
+        # `LIMIT 5 + 1` is printed evaluated.
+        ("MATCH (n:Big) RETURN n LIMIT 5 + 1", _optimized("PROJECT RETURN n", "LIMIT 6"), 6.0),
+        ("MATCH (n:Big) RETURN n.max LIMIT 5", _optimized("PROJECT RETURN n.max", "LIMIT 5"), 5.0),
+        # A step that may read more rows than it passes on.
+        (
+            "MATCH (n:Big) RETURN DISTINCT n.other LIMIT 5",
+            _optimized("PROJECT RETURN DISTINCT n.other", "LIMIT 5"),
+            150000.0,
+        ),
+        (
+            "MATCH (n:Big) RETURN n ORDER BY n.key LIMIT 5",
+            _optimized("PROJECT RETURN n", "ORDER BY n.key ASC (top 5)", "LIMIT 5"),
+            150000.0,
+        ),
+        (
+            "MATCH (n:Big) RETURN n, count(*) LIMIT 5",
+            _optimized("GROUP BY AGGREGATION [n] count(*)", "LIMIT 5"),
+            150000.0,
+        ),
+        ("MATCH (n:Big) RETURN collect(n) LIMIT 5", _optimized("PROJECT RETURN collect(n)", "LIMIT 5"), 150000.0),
+        (
+            "MATCH (n:Big) WITH DISTINCT n.x AS x RETURN x LIMIT 5",
+            _optimized("WITH DISTINCT n.x AS x", "LIMIT 5"),
+            150000.0,
+        ),
+        (
+            "MATCH (n:Big) WITH n WHERE n.x = 1 RETURN n LIMIT 5",
+            _optimized("WITH n WHERE n.x = 1", "LIMIT 5"),
+            150000.0,
+        ),
+        (
+            "MATCH (n:Big) UNWIND [1, 2] AS x RETURN n, x LIMIT 5",
+            _optimized("UNWIND [1,2] AS x", "PROJECT RETURN n, x", "LIMIT 5"),
+            150000.0,
+        ),
+        (
+            "MATCH (n:Big)-[:REL]->(s) RETURN s LIMIT 5",
+            _fallback("MATCH NODE (n:Big)", "MATCH RELATIONSHIP (n)-[:REL]->(s)", "PROJECT RETURN s", "LIMIT 5"),
+            None,
+        ),
+        (
+            "MATCH (n:Big) OPTIONAL MATCH (n)-[:REL]->(s) RETURN n, s LIMIT 5",
+            _fallback("MATCH NODE (n:Big)", "OPTIONAL MATCH (variables: s)", "PROJECT RETURN n, s", "LIMIT 5"),
+            None,
+        ),
+        # A filter, a property map or another label: the scan may read everything to find five.
+        (
+            "MATCH (n:Big {other: 99}) RETURN n LIMIT 5",
+            "Physical Plan:\n+ NodeByLabelScan(n:Big) [filter: n.other = 99] [cost=15000.00, rows=15000]\n"
+            "\nSteps After the Optimized Match:\n+ PROJECT RETURN n\n+ LIMIT 5\n",
+            15000.0,
+        ),
+        ("MATCH (n:Big {other: 99}) RETURN n LIMIT 5", _fallback("MATCH NODE (n:Big)", "LIMIT 5"), None),
+        ("MATCH (n:Big WHERE n.x = 1) RETURN n LIMIT 5", _fallback("MATCH NODE (n:Big)", "LIMIT 5"), None),
+        (
+            "MATCH (n:Big:Tag) RETURN n LIMIT 5",
+            _fallback("MATCH NODE (n:Big:Tag)", "PROJECT RETURN n", "LIMIT 5"),
+            None,
+        ),
+        (
+            "MATCH (n:Big) WHERE n.x = 1 RETURN n LIMIT 5",
+            _fallback("MATCH NODE (n:Big) [filter: n.x = 1]", "LIMIT 5"),
+            None,
+        ),
+        # A map in a string is not a map.
+        ("MATCH (n:Big) RETURN n, '(n {a: 1})' LIMIT 5", _fallback("MATCH NODE (n:Big)", "LIMIT 5"), 5.0),
+        # No LIMIT, or one the plan does not print as a number.
+        ("MATCH (n:Big) RETURN n", _optimized("PROJECT RETURN n", "FINAL PROJECTION [n]"), 150000.0),
+        ("MATCH (n:Big) RETURN n LIMIT $n", _optimized("PROJECT RETURN n", "LIMIT $n"), 150000.0),
+        # A scan whose estimate is already below the LIMIT keeps it.
+        ("MATCH (n:Big) RETURN n LIMIT 500000", _optimized("PROJECT RETURN n", "LIMIT 500000"), 150000.0),
+    ],
+)
+def test_a_limit_bounds_a_scan_that_streams_into_it(query, text, rows):
+    operators = graph_engine.plan_operators(_arcadedb_plan(text), GraphEngine.ARCADEDB)
+    bounded = graph_engine.bound_scans_by_limit(operators, query)
+    scans = [operator for operator in bounded if operator.is_unindexed_scan]
+    assert scans[0].estimated_rows == rows
+    # Only the scan's estimate changes.
+    assert [replace(o, estimated_rows=None) for o in bounded] == [replace(o, estimated_rows=None) for o in operators]
+
+
+def test_a_limit_bounds_only_its_own_union_branch():
+    text = (
+        "Using Per-Branch Planning (UNION)\n\nExecution Plan:\n+ UNION (2 queries)\n"
+        "  Branch 1:\n  Execution Plan:\n  + MATCH NODE (n:Big)\n  + PROJECT RETURN n.key AS k\n  + LIMIT 5\n"
+        "  Branch 2:\n  Execution Plan:\n  + MATCH NODE (m:Big)\n  + PROJECT RETURN m.key AS k\n"
+    )
+    operators = graph_engine.plan_operators(_arcadedb_plan(text), GraphEngine.ARCADEDB)
+    bounded = graph_engine.bound_scans_by_limit(
+        operators, "MATCH (n:Big) RETURN n.key AS k LIMIT 5 UNION MATCH (m:Big) RETURN m.key AS k"
+    )
+    assert [(o.details, o.estimated_rows) for o in bounded if o.is_unindexed_scan] == [("n:Big", 5.0), ("m:Big", None)]
+
+
+def test_an_optimized_union_branch_is_not_bounded():
+    """Each optimized branch opens with an `OPTIMIZED MATCH` step, which is not read as a scan."""
+    text = (
+        "Using Per-Branch Planning (UNION)\n\nExecution Plan:\n+ UNION (2 queries)\n"
+        "  Branch 1:\n  Execution Plan:\n  + OPTIMIZED MATCH (physical operators)\n  Operator Tree:\n"
+        "  + NodeByLabelScan(n:Big) [cost=150000.00, rows=150000]\n  + PROJECT RETURN k\n  + LIMIT 5\n"
+    )
+    operators = graph_engine.plan_operators(_arcadedb_plan(text), GraphEngine.ARCADEDB)
+    bounded = graph_engine.bound_scans_by_limit(operators, "MATCH (n:Big) RETURN n.key AS k LIMIT 5 UNION ...")
+    assert [o.estimated_rows for o in bounded if o.is_unindexed_scan] == [150000.0]
 
 
 # --- Warnings ArcadeDB does not send ---------------------------------------------

@@ -37,7 +37,17 @@ both. These are the differences users and operators can see:
 | `CALL db.schema.visualization()` | yields `nodes`, `relationships` | yields `name`, `type`, `properties` |
 | Element ids | `4:<database uuid>:12` | `#12:0` |
 | Plan row estimates | for every operator | only for queries ArcadeDB's optimizer plans; Seizu counts what other plans scan |
+| Index lookups in plans | always shown | not shown for queries the optimizer does not plan; Seizu reads them from the query |
 | Parameter type errors | reported by validation | reported when the query runs |
+
+`graph__query` refuses risky plans on both engines alike. Where ArcadeDB's plan leaves out an index
+lookup, Seizu treats the step as a lookup when the query matches that node on every property of an
+index of its label; `MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS=false` treats it as a scan instead.
+
+ArcadeDB's estimates also ignore a `LIMIT`. Seizu sizes a scan that streams straight into a `LIMIT`
+by that `LIMIT`, so a plain `MATCH (n:Big) RETURN n LIMIT 5` over a large label is allowed on both
+engines; the [backend settings](backend.md) say which queries this covers.
+`MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS=false` sizes every scan by its whole label instead.
 
 The query validator allows each engine's own schema procedures by default and refuses the other's.
 Query generation and the chat agent are told which engine they write for.

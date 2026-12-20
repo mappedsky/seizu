@@ -271,12 +271,15 @@ the built-in chat assistant, which is the only caller that has a sandbox
 session to act on. See [Sandbox](sandbox.html).
 
 ``graph__query`` plans each query as part of its existing validation pass. By
-default, it rejects a plan when Neo4j reports a performance warning, or when a
-non-index scan participates in a plan whose estimated cardinality exceeds
-``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``. The error includes the complete
-``plan``, the maximum estimated row count, and the scan operators so the caller
-can rewrite the Cypher without making a separate ``graph__explain`` call. A
-bounded scan below the threshold is still allowed. See the
+default, it rejects a plan when the graph database reports a performance
+warning, when a non-index scan participates in a plan whose estimated
+cardinality exceeds ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``, or when the
+scans feeding a cartesian product multiply past that threshold
+(``MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS``). The error includes the complete
+``plan``, the maximum estimated row count, the scan operators and any cartesian
+products it refused, so the caller can rewrite the Cypher without making a
+separate ``graph__explain`` call. A bounded scan below the threshold is still
+allowed. See the
 [backend settings](backend.html#mcp-server) to tighten or disable this policy.
 
 Which groups are exposed is controlled by the `MCP_ENABLED_BUILTINS` setting (see [backend configuration](backend.html#mcp-server)). All groups are enabled by default; set it to ``none`` to disable all built-ins, or to a comma-separated list (e.g. ``graph,reports``) to enable only specific groups.

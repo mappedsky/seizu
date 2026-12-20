@@ -40,14 +40,15 @@ Nothing to do on Neo4j: `GRAPH_DB_ENGINE` defaults to `neo4j`. To run on ArcadeD
 [graph engines](graph-engines.md). Seizu now checks at startup that the graph server is the engine
 configured, and refuses to query one that is not.
 
-### The MCP graph query rejects cartesian products on Neo4j
+### The MCP graph query rejects large cartesian products on Neo4j
 
 Applies if `MCP_GRAPH_QUERY_REJECT_UNINDEXED=true` (the default). Neo4j reports a cartesian product
-below the notification severity Seizu asks for, so `graph__query` ran such queries even though it is
-meant to reject them. Seizu now reads them from the plan, so `graph__query` returns the plan instead
-of running a query that joins disconnected patterns, as it already did for large scans. Report
-panels and the query console are unaffected. Validation also now warns on Neo4j when a query uses a
-`$parameter` that was not given.
+below the notification severity Seizu asks for, so `graph__query` ran every such query. Seizu now
+reads them from the plan, and by default `graph__query` returns the plan instead of running one
+whose non-index scans multiply past `MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS`; joining index
+lookups is still allowed. Set `MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS=reject` to refuse every cartesian
+product, or `allow` to keep running them all. Report panels and the query console are unaffected.
+Validation also now warns on Neo4j when a query uses a `$parameter` that was not given.
 
 ### E2B templates for CVE remediation
 

@@ -231,8 +231,31 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   Cypher-backed toolset tools.
 * ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``: When a plan contains a
   non-index scan, reject it if any operator exceeds this estimated row count;
-  default: ``100000``. Set to ``0`` to reject every non-index scan, or disable
-  ``MCP_GRAPH_QUERY_REJECT_UNINDEXED`` to permit them.
+  default: ``100000``. A scan counts the rows it reads, counted from its label
+  where the engine gives no estimate. Set to ``0`` to reject every non-index
+  scan, or disable ``MCP_GRAPH_QUERY_REJECT_UNINDEXED`` to permit them.
+* ``MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS``: When ``graph__query`` rejects a
+  cartesian product (disconnected patterns in one query); default: ``size``.
+
+  * ``size`` — when the product of the non-index scans feeding it exceeds
+    ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``. An index lookup counts as
+    one row, so joining two lookups is allowed.
+  * ``reject`` — every cartesian product, however small.
+  * ``allow`` — never for a cartesian product. Its warning is still returned.
+* ``MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS``: ArcadeDB only; default: ``True``.
+  ArcadeDB's plan leaves out the index lookups of queries its optimizer does not
+  plan. When true, ``graph__query`` treats such a step as an index lookup if the
+  query matches that node on every property of an index of its label; when
+  false, it treats the step as a scan of the whole label.
+* ``MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS``: ArcadeDB only; default: ``True``.
+  ArcadeDB's plan sizes a scan by its whole label even when a ``LIMIT`` stops it
+  early. When true, such a scan counts as its ``SKIP`` plus ``LIMIT`` rows, if it has no
+  filter or property map and only plain projections come between it and a
+  literal ``LIMIT``. A filter, expansion, ``ORDER BY``, aggregation, ``DISTINCT``
+  or ``UNWIND`` before the ``LIMIT`` still sizes the scan in full, because those
+  can read the whole label to find the rows. When false, every scan is sized
+  by its whole label, so ``MATCH (n:Big) RETURN n LIMIT 5`` is refused on a
+  large label.
 
 * ``MCP_EXTERNAL_ENABLED``: Enables external MCP discovery and invocation;
   default: ``False``. In local development, use ``make external_mcp_enable`` or

@@ -198,7 +198,8 @@ fix the validator first, then prove it with the test (QV-004).
 The graph is Neo4j or ArcadeDB (over Bolt), named by `GRAPH_DB_ENGINE` and
 checked against the server before its first query (GE-001). Code stays
 engine-neutral where both answer alike; everything that differs (the default
-procedure allowlist, property-key queries, plan reading, warnings derived
+procedure allowlist, property-key queries, plan reading and the index lookups
+ArcadeDB's fallback plans leave out, warnings derived
 from the plan, the dialect note for model prompts) lives in that one module.
 Results carry element ids, never integer ids (GE-002). A change touching the
 graph is run with `make test_graph_live` on both engines. Docs:

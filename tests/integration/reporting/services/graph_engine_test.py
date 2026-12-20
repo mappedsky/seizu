@@ -172,7 +172,7 @@ async def test_user_queries_cannot_write_even_past_validation(probe: str) -> Non
 
 
 def _scans(plan: dict) -> list[str]:
-    return [scan["operator_type"] for scan in graph_tools._unindexed_scans(plan)]
+    return [op.operator_type for op in graph_engine.plan_operators(plan, ENGINE) if op.is_unindexed_scan]
 
 
 async def test_plans_read_the_same_on_either_engine(probe: str) -> None:
@@ -208,6 +208,92 @@ async def test_graph_explain_lists_operators_with_estimates(probe: str) -> None:
     result = await graph_tools._handle_explain({"query": "MATCH (c:EngineProbeCve) RETURN c"}, None)
     scans = [op for op in result["operators"] if op["operator_type"] == "NodeByLabelScan"]
     assert scans and scans[0]["estimated_rows"] is not None
+
+
+# --- The graph__query guard ------------------------------------------------------
+
+
+async def _guarded(query: str) -> dict:
+    return await graph_tools._handle_query({"query": query}, None)
+
+
+@pytest.fixture
+def strict_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A guard that refuses any scan of more than one node, so the probe graph is big enough to trip it."""
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_REJECT_UNINDEXED", True)
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 1)
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", settings.CartesianProductPolicy.SIZE)
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True)
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", False)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "UNWIND ['a', 'b'] AS k MATCH (r:EngineProbeRepo {probe_id: k, probe_run: '{run}'}) RETURN r.probe_name",
+        "UNWIND ['a', 'b'] AS k MATCH (r:EngineProbeRepo) WHERE r.probe_id = k AND r.probe_run = '{run}' "
+        "RETURN r.probe_name",
+        "MATCH (r:EngineProbeRepo {probe_id: 'a', probe_run: '{run}'}) "
+        "OPTIONAL MATCH (r)<-[:ENGINE_PROBE_AFFECTS]-(c) RETURN r.probe_name, c.probe_score",
+        "MATCH p = (r:EngineProbeRepo {probe_id: 'a', probe_run: '{run}'})-[*1..2]-(m) RETURN length(p)",
+        "MATCH (r:EngineProbeRepo) RETURN count(r)",
+        "MATCH (a:EngineProbeRepo {probe_id: 'a', probe_run: '{run}'}), (b:EngineProbeRepo {probe_id: 'b', "
+        "probe_run: '{run}'}) RETURN a.probe_name, b.probe_name",
+    ],
+)
+async def test_the_guard_allows_index_lookups_and_counts(probe: str, strict_guard: None, query: str) -> None:
+    result = await _guarded(query.replace("{run}", probe))
+    assert "code" not in result, result
+    assert result["results"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (r:EngineProbeRepo) WHERE r.probe_name = 'repo-a' RETURN r.probe_id",
+        "MATCH (a:EngineProbeRepo), (c:EngineProbeCve) RETURN a.probe_id, c.probe_score",
+    ],
+)
+async def test_the_guard_refuses_scans_it_sizes_past_the_limit(probe: str, strict_guard: None, query: str) -> None:
+    result = await _guarded(query)
+    assert result.get("code") == "query_plan_rejected", result
+
+
+async def test_the_guard_can_refuse_every_cartesian_product(
+    probe: str, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", settings.CartesianProductPolicy.REJECT)
+    result = await _guarded(
+        f"MATCH (a:EngineProbeRepo {{probe_id: 'a', probe_run: '{probe}'}}), "
+        f"(b:EngineProbeRepo {{probe_id: 'b', probe_run: '{probe}'}}) RETURN a.probe_name, b.probe_name"
+    )
+    assert result.get("code") == "query_plan_rejected", result
+    assert result["cartesian_products"]
+
+
+async def test_a_limit_bounds_a_scan(probe: str, strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neo4j's estimate accounts for the LIMIT itself; on ArcadeDB, Seizu does."""
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", True)
+    result = await _guarded("MATCH (r:EngineProbeRepo) RETURN r.probe_id LIMIT 1")
+    assert "code" not in result, result
+    assert len(result["results"]) == 1
+
+
+@arcadedb_only
+async def test_switched_off_a_limit_does_not_bound_an_arcadedb_scan(probe: str, strict_guard: None) -> None:
+    result = await _guarded("MATCH (r:EngineProbeRepo) RETURN r.probe_id LIMIT 1")
+    assert result.get("code") == "query_plan_rejected", result
+
+
+@arcadedb_only
+async def test_without_inference_a_fallback_lookup_is_a_scan(
+    probe: str, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", False)
+    result = await _guarded(
+        f"UNWIND ['a', 'b'] AS k MATCH (r:EngineProbeRepo {{probe_id: k, probe_run: '{probe}'}}) RETURN r.probe_name"
+    )
+    assert result.get("code") == "query_plan_rejected", result
 
 
 # --- Graph sync -------------------------------------------------------------------
