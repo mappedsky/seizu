@@ -20,8 +20,8 @@ no password reaches ArcadeDB's command line or environment. Neo4j runs without
 authentication in dev and ignores the credentials, so they can stay set when
 switching back.
 
-The credentials are read as Compose resolves them (``docker compose config
---environment``: quoting, comments, interpolation and the invoking shell's
+The credentials are read as Compose resolves them (``docker compose config``:
+quoting, comments, multiline values, interpolation and the invoking shell's
 overrides), so the hashes match the passwords the services are given.
 
 .env and .env.bak are kept readable by their owner only. Standard library only;
@@ -97,23 +97,32 @@ def _values(lines: list[str]) -> dict[str, str]:
     return values
 
 
+def _credential_keys() -> list[str]:
+    keys = [ROOT_PASSWORD]
+    for user_key, password_key, _user, _group in ARCADEDB_IDENTITIES:
+        keys += [user_key, password_key]
+    return keys
+
+
 def _resolved() -> dict[str, str]:
-    """The variables Compose interpolates with: .env as Compose reads it, overridden by the shell."""
+    """The identity settings as Compose gives them to the services: .env as it reads it, overridden by the shell.
+
+    Read from Compose's structured output for a document naming only them, so a
+    value is whole whatever it holds (newlines included).
+    """
+    document = "x-credentials:\n" + "".join(f"  {key}: ${{{key}:-}}\n" for key in _credential_keys()) + "services: {}\n"
     result = subprocess.run(
-        ["docker", "compose", "config", "--environment"],
+        ["docker", "compose", "--project-directory", str(ROOT), "-f", "-", "config", "--format", "json"],
         cwd=ROOT,
+        input=document,
         capture_output=True,
         text=True,
         check=False,
     )
     if result.returncode != 0:
-        sys.exit(f"docker compose config --environment failed: {result.stderr.strip()}")
-    values = {}
-    for line in result.stdout.splitlines():
-        key, sep, value = line.partition("=")
-        if sep:
-            values[key] = value
-    return values
+        sys.exit(f"docker compose config failed: {result.stderr.strip()}")
+    credentials = json.loads(result.stdout).get("x-credentials") or {}
+    return {key: str(credentials.get(key) or "") for key in _credential_keys()}
 
 
 def _set(lines: list[str], key: str, value: str) -> list[str]:

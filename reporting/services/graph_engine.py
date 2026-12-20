@@ -38,8 +38,8 @@ class GraphEngineMismatchError(RuntimeError):
     """The server behind a graph URI identifies as a different engine than configured, or one too old."""
 
 
-#: The oldest ArcadeDB Seizu runs on: the first whose Bolt server holds a
-#: session to its read access mode and enforces the transaction timeout.
+#: The oldest ArcadeDB Seizu runs on: the first whose Bolt server enforces the
+#: client's transaction timeout and reads a session's access mode.
 MIN_ARCADEDB_VERSION = (26, 12, 1)
 _ARCADEDB_VERSION = re.compile(r"ArcadeDB (?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
 
@@ -399,7 +399,7 @@ _LABELLED = re.compile(
     rf"\s*\)*\s*(?:\{{(?P<map>[^{{}}]*)\}})?"
 )
 _LABEL_NAME = re.compile(rf":\s*(?P<name>{_NAME})")
-_MAP_KEY = re.compile(rf"(?:^|,)\s*(?P<key>{_NAME})\s*:")
+_MAP_ENTRY = re.compile(rf"^\s*(?P<key>{_NAME})\s*:(?P<value>.*)$", re.DOTALL)
 _AND = re.compile(r"\s+AND\s+", re.IGNORECASE)
 _OR_XOR_NOT = re.compile(r"\b(?:OR|XOR|NOT)\b", re.IGNORECASE)
 
@@ -420,29 +420,67 @@ class _LabelledVariable:
     keys: frozenset[str]
 
 
+def _top_level_entries(text: str) -> list[str]:
+    """``text`` split at the commas outside brackets; string literals must already be masked."""
+    entries: list[str] = []
+    depth = 0
+    start = 0
+    for position, character in enumerate(text):
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            entries.append(text[start:position])
+            start = position + 1
+    entries.append(text[start:])
+    return entries
+
+
+def _names_variable(variable: str, expression: str) -> bool:
+    """Whether ``expression`` reads ``variable`` (not a parameter or property of that name)."""
+    name = re.escape(variable)
+    return re.search(rf"(?<![\w`$.]){name}(?![\w`])|`{name}`", expression) is not None
+
+
+def _lookup_keys(variable: str, mapped: str) -> frozenset[str]:
+    """The keys of a property map whose values are known before ``variable``'s node is read."""
+    keys: set[str] = set()
+    for entry in _top_level_entries(mapped):
+        if (match := _MAP_ENTRY.match(entry)) and not _names_variable(variable, match.group("value")):
+            keys.add(_unquote(match.group("key")))
+    return frozenset(keys)
+
+
 def _labelled_variables(query: str) -> dict[str, list[_LabelledVariable]]:
     """Per variable, every place the query gives it labels; only a node pattern's map yields keys."""
     found: dict[str, list[_LabelledVariable]] = {}
     for match in _LABELLED.finditer(masked_cypher(query)):
+        variable = _unquote(match.group("variable"))
         labels = frozenset(_unquote(name) for name in re.findall(_NAME, match.group("labels")))
         mapped = match.group("open") is not None and match.group("map") is not None
-        keys = (
-            frozenset(_unquote(key.group("key")) for key in _MAP_KEY.finditer(match.group("map")))
-            if mapped
-            else frozenset()
-        )
-        found.setdefault(_unquote(match.group("variable")), []).append(_LabelledVariable(labels, keys))
+        keys = _lookup_keys(variable, match.group("map")) if mapped else frozenset()
+        found.setdefault(variable, []).append(_LabelledVariable(labels, keys))
     return found
 
 
 def _equality_filter_properties(variable: str, condition: str | None) -> set[str]:
-    """The properties of ``variable`` a filter requires to equal something, when it is only a conjunction."""
-    if not condition or _OR_XOR_NOT.search(_STRING_LITERAL.sub("''", condition)):
+    """The properties of ``variable`` a filter, when it is only a conjunction, requires to equal a value
+    known before the node is read: a literal, a parameter, or an earlier variable, never the node itself.
+    """
+    if not condition:
         return set()
+    condition = _STRING_LITERAL.sub("''", condition)
+    if _OR_XOR_NOT.search(condition):
+        return set()
+    name = re.escape(variable)
+    prop = rf"\(*\s*{name}\s*\.\s*(?P<key>{_NAME})\s*\)*"
+    forward = re.compile(rf"^{prop}=(?![=~])(?P<value>.*)$")
+    reverse = re.compile(rf"^(?P<value>[^=]*?)(?<![<>!=])=\s*{prop}$")
     names: set[str] = set()
-    prefix = re.compile(rf"^\(*\s*{re.escape(variable)}\s*\.\s*(?P<key>{_NAME})\s*=(?![=~])")
     for conjunct in _AND.split(condition):
-        if match := prefix.match(conjunct.strip()):
+        match = forward.match(conjunct.strip()) or reverse.match(conjunct.strip())
+        if match and not _names_variable(variable, match.group("value")):
             names.add(_unquote(match.group("key")))
     return names
 
@@ -463,10 +501,12 @@ def infer_index_lookups(operators: list[PlanOperator], query: str, indexes: list
     """Read the label scans of ArcadeDB's fallback plan that an index answers as index lookups.
 
     The fallback executor answers `(n:Label {key: …})`, and `n.key = …` in a
-    filter, from an index on `Label(key)`, but prints both as
+    filter, from an index on `Label(key)` when the value is known before the
+    node is read (it does not read `n`), but prints both as
     `MATCH NODE (n:Label)`, without the map. A step is read as a lookup when
     its own filter requires every property of one of the label's equality
-    indexes, or does together with a map the query's text ties it to.
+    indexes to equal such a value, or does together with a map the query's
+    text ties it to.
 
     The plan does not say which pattern a step came from, and a variable can be
     bound afresh in another UNION branch, a subquery or after a ``WITH``. So the

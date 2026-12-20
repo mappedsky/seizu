@@ -24,8 +24,8 @@ logs and returns an error naming the value to set:
 GRAPH_DB_ENGINE is 'neo4j', but the server at bolt://graph:7687 identifies as 'Neo4j/5.26.0 compatible (ArcadeDB 26.12.1)': set GRAPH_DB_ENGINE=arcadedb
 ```
 
-It also refuses an ArcadeDB older than 26.12.1, the first release whose Bolt server holds a session
-to read access and enforces the transaction timeout.
+It also refuses an ArcadeDB older than 26.12.1, the first release whose Bolt server enforces the
+client's transaction timeout (`NEO4J_QUERY_TIMEOUT`).
 
 An unreachable server does not stop startup: the check runs again before the first query. A server
 that passed is not checked again while Seizu runs, so restart the web app and the Temporal worker
@@ -47,7 +47,8 @@ both. These are the differences users and operators can see:
 
 `graph__query` refuses risky plans on both engines alike. Where ArcadeDB's plan leaves out an index
 lookup, Seizu treats the step as a lookup when the query matches that node on every property of an
-index of its label, everywhere the query gives that variable that label;
+index of its label, to values that do not depend on the node itself, everywhere the query gives that
+variable that label;
 `MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS=false` treats it as a scan instead.
 
 ArcadeDB's estimates also ignore a `LIMIT`. Seizu sizes a scan that streams straight into a `LIMIT`
@@ -100,4 +101,7 @@ them. Each engine keeps its own volume, so switching loses no data; run the `mak
 fill a new one.
 
 `make test_graph_live` runs the validator's and the per-engine integration tests against whichever
-engine is selected. CI runs them on Neo4j 5.26, the newest Neo4j tested, and ArcadeDB.
+engine is selected. CI runs them on Neo4j 5.26, the newest Neo4j tested, and ArcadeDB. The tests that
+check what graph sync's and cartography's users may do get those users from
+`docker-compose.graph-tests.yml`, which the target adds for that run only; the `seizu` service is
+never given them.

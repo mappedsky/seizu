@@ -16,16 +16,18 @@ COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE) $(KM
 # Every profile a toggle above can turn on.
 OPTIONAL_PROFILES := --profile auth --profile external-mcp --profile tracing --profile kms
 
-# Graph credentials from .env, which `make arcadedb` fills in, as Compose resolves
-# them (quoting, comments, interpolation, shell overrides), so they match what the
-# services are given. Neo4j runs without authentication in dev and ignores them.
+# Cartography's graph user from .env, which `make arcadedb` fills in, as Compose
+# resolves it (quoting, comments, interpolation, shell overrides), so it matches
+# what the services are given. Neo4j runs without authentication in dev and
+# ignores it. Not exported: Make 4.4 hands an exported variable being expanded
+# to $(shell) empty, and Compose would take that empty value over .env's.
 compose_env = $(shell docker compose config --environment 2>/dev/null | sed -n 's/^$(1)=//p' | tail -n 1)
-# The writer identities, for the integration tests that check what each may do.
-# Exported to the recipe and passed by name, so no password is on a command line.
-GRAPH_WRITER_IDENTITIES := GRAPH_SYNC_NEO4J_USER GRAPH_SYNC_NEO4J_PASSWORD CARTOGRAPHY_NEO4J_USER CARTOGRAPHY_NEO4J_PASSWORD
-GRAPH_IDENTITY_ENV := $(foreach key,$(GRAPH_WRITER_IDENTITIES),-e $(key))
 # Expanded only by the recipes that use it.
 CARTOGRAPHY_NEO4J_USER = $(call compose_env,CARTOGRAPHY_NEO4J_USER)
+# The integration tests that check what each graph identity may do get the
+# writer identities from docker-compose.graph-tests.yml, which Compose fills in
+# from .env: this prefix adds it to the files .env selects, for one command.
+GRAPH_TESTS_COMPOSE = COMPOSE_FILE="$$(docker compose config --environment | sed -n 's/^COMPOSE_FILE=//p' | tail -n 1 | grep . || echo docker-compose.yml):docker-compose.graph-tests.yml"
 # Manual cartography runs sign in as cartography's identity when one is set.
 CARTOGRAPHY_AUTH_ARGS = $(if $(CARTOGRAPHY_NEO4J_USER),--neo4j-user=$(CARTOGRAPHY_NEO4J_USER) --neo4j-password-env-var=NEO4J_PASSWORD,)
 
@@ -63,22 +65,18 @@ test_mutations: build
 # Against whichever graph database the dev stack runs (make neo4j_current,
 # neo4j_latest or arcadedb).
 .PHONY: test_integration
-test_integration test_query_validator_live test_graph_live: export GRAPH_SYNC_NEO4J_USER = $(call compose_env,GRAPH_SYNC_NEO4J_USER)
-test_integration test_query_validator_live test_graph_live: export GRAPH_SYNC_NEO4J_PASSWORD = $(call compose_env,GRAPH_SYNC_NEO4J_PASSWORD)
-test_integration test_query_validator_live test_graph_live: export CARTOGRAPHY_NEO4J_USER = $(call compose_env,CARTOGRAPHY_NEO4J_USER)
-test_integration test_query_validator_live test_graph_live: export CARTOGRAPHY_NEO4J_PASSWORD = $(call compose_env,CARTOGRAPHY_NEO4J_PASSWORD)
 test_integration: config_setup
-	docker compose run --rm -e TEST_POSTGRES_URL=postgresql://seizu:seizu@postgres:5432/seizu $(GRAPH_IDENTITY_ENV) seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration -v
+	$(GRAPH_TESTS_COMPOSE) docker compose run --rm -e TEST_POSTGRES_URL=postgresql://seizu:seizu@postgres:5432/seizu seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration -v
 
 .PHONY: test_query_validator_live
 test_query_validator_live: config_setup
-	docker compose run --rm $(GRAPH_IDENTITY_ENV) -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py -v
+	$(GRAPH_TESTS_COMPOSE) docker compose run --rm -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py -v
 
 # The validator and per-engine tests, against whichever graph database
 # `make neo4j_current|neo4j_latest|arcadedb` selected.
 .PHONY: test_graph_live
 test_graph_live: config_setup
-	docker compose run --rm $(GRAPH_IDENTITY_ENV) -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py tests/integration/reporting/services/graph_engine_test.py -v
+	$(GRAPH_TESTS_COMPOSE) docker compose run --rm -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py tests/integration/reporting/services/graph_engine_test.py -v
 
 # Verifies every cartography_sync registry flag exists in the pinned image's
 # CLI — run after bumping the Dockerfile.cartography pin.

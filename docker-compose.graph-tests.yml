@@ -1,0 +1,13 @@
+# Test-only: hands the graph's writer identities to the test container, for the
+# integration tests that check what each may do (make test_integration,
+# test_query_validator_live, test_graph_live). Compose interpolates them from
+# .env, as it does for the services that use them, and the Makefile adds this
+# file to COMPOSE_FILE for those targets only: the seizu service is never given
+# them. Neo4j runs without authentication in dev and ignores them.
+services:
+  seizu:
+    environment:
+      - GRAPH_SYNC_NEO4J_USER=${GRAPH_SYNC_NEO4J_USER:-}
+      - GRAPH_SYNC_NEO4J_PASSWORD=${GRAPH_SYNC_NEO4J_PASSWORD:-}
+      - CARTOGRAPHY_NEO4J_USER=${CARTOGRAPHY_NEO4J_USER:-}
+      - CARTOGRAPHY_NEO4J_PASSWORD=${CARTOGRAPHY_NEO4J_PASSWORD:-}

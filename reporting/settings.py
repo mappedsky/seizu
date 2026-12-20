@@ -325,8 +325,9 @@ MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS = _cartesian_product_policy_from_env()
 # uses an index for a pattern's property map or an `=` filter on an indexed
 # property, but prints the step as a scan of the label. When true, such a step
 # is treated as an index lookup if the query matches that variable on every
-# property of an index of its label, everywhere it gives that variable that
-# label. False treats every such step as a scan.
+# property of an index of its label, to values that do not read the node itself,
+# everywhere it gives that variable that label. False treats every such step as
+# a scan.
 MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS = bool_env("MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True)
 # ArcadeDB only. Its plan does not lower a scan's estimate for a LIMIT, though
 # the scan stops once the LIMIT is met. When true (the default), a scan of one label (or of

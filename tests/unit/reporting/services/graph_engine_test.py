@@ -394,6 +394,34 @@ def _inferred(query: str, step: str) -> str:
             "MATCH NODE (n:Big) [filter: (n.key = 1 OR n.x = 2)]",
             "NodeByLabelScan",
         ),
+        # A value known before the node is read: reversed, a parameter's function, an earlier variable.
+        ("MATCH (n:Big) WHERE 2 = n.key", "MATCH NODE (n:Big) [filter: 2 = n.key]", "NodeIndexSeek"),
+        (
+            "MATCH (n:Big) WHERE n.key = toInteger($v)",
+            "MATCH NODE (n:Big) [filter: n.key = toInteger($v)]",
+            "NodeIndexSeek",
+        ),
+        ("MATCH (n:Big) WHERE n.key = s.ref", "MATCH NODE (n:Big) [filter: n.key = s.ref]", "NodeIndexSeek"),
+        ("MATCH (n:Big) WHERE n.key = $n", "MATCH NODE (n:Big) [filter: n.key = $n]", "NodeIndexSeek"),
+        ("MATCH (n:Big) WHERE n.key = 'n.x'", "MATCH NODE (n:Big) [filter: n.key = 'n.x']", "NodeIndexSeek"),
+        # A value read from the candidate node itself: ArcadeDB scans to evaluate it.
+        ("MATCH (n:Big) WHERE n.key = n.ref", "MATCH NODE (n:Big) [filter: n.key = n.ref]", "NodeByLabelScan"),
+        (
+            "MATCH (n:Big) WHERE n.key = n.other + 0",
+            "MATCH NODE (n:Big) [filter: n.key = n.other + 0]",
+            "NodeByLabelScan",
+        ),
+        ("MATCH (n:Big) WHERE n.ref = n.key", "MATCH NODE (n:Big) [filter: n.ref = n.key]", "NodeByLabelScan"),
+        (
+            "MATCH (n:Big) WHERE (n.key = n.ref AND n.x = 1)",
+            "MATCH NODE (n:Big) [filter: (n.key = n.ref AND n.x = 1)]",
+            "NodeByLabelScan",
+        ),
+        ("MATCH (n:Big {key: n.ref}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Big {key: coalesce(n.ref, 1)}) RETURN n", "MATCH NODE (n:Big)", "NodeByLabelScan"),
+        ("MATCH (n:Big {x: 1, key: [1, 2][0]}) RETURN n", "MATCH NODE (n:Big)", "NodeIndexSeek"),
+        ("MATCH (n:Big) WHERE n.key >= 1", "MATCH NODE (n:Big) [filter: n.key >= 1]", "NodeByLabelScan"),
+        ("MATCH (n:Big) WHERE 1 <= n.key", "MATCH NODE (n:Big) [filter: 1 <= n.key]", "NodeByLabelScan"),
         ("MATCH (n:Big) WHERE n.key <> 1", "MATCH NODE (n:Big) [filter: n.key <> 1]", "NodeByLabelScan"),
         ("MATCH (n:Big) WHERE n.key =~ 'a'", "MATCH NODE (n:Big) [filter: n.key =~ 'a']", "NodeByLabelScan"),
         # The map belongs to another variable, another label, or a string.

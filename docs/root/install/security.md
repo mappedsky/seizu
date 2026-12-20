@@ -189,9 +189,9 @@ Seizu validates Cypher before execution:
 - The graph database's `EXPLAIN` must classify the query as read-only.
 - `LOAD CSV`, `USE`, administration commands, APOC's dynamic Cypher functions, and every procedure not on the engine's allowlist are blocked.
 - The validator scans original, comment-stripped, and Cypher Unicode-decoded forms to catch common obfuscation.
-- Queries run in read-only sessions, which both engines enforce.
+- Queries run in sessions opened in read access mode. That mode tells the driver where to route them; it is not access control, and a write sent in it is not guaranteed to be refused.
 
-This validation is a guardrail, not the only control. The database's own permissions hold even if a query gets past the validator, so give Seizu's queries a read-only database user (see the section for your engine below). Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access. Datasets enabled for [graph sync](graph-sync.md) are part of what those users can read.
+This validation is the application's control, not the only one. The database's own permissions are the boundary that holds if a query gets past the validator, so give Seizu's queries a read-only database user (see the section for your engine below). Query-capable users can still read data they are allowed to query. Do not give Query Console or MCP graph-query permissions to users who should not have broad graph read access. Datasets enabled for [graph sync](graph-sync.md) are part of what those users can read.
 With the current split between execution paths:
 
 - `POST /api/v1/query/adhoc` is for trusted ad-hoc exploration and always records query history.
@@ -304,7 +304,7 @@ NEO4J_PASSWORD=<strong-password>
 
 With Neo4j Enterprise, give Seizu's user the built-in `reader` role, or a role with no more than read access to the graph, and give graph sync its own user with the role in [graph sync](graph-sync.md). Keep operational administrator accounts separate from application accounts.
 
-Neo4j Community has no roles, so every user can write. There, Seizu's validator and its read-only sessions are the only protection against writes: keep `query:execute` and MCP graph queries to trusted users.
+Neo4j Community has no roles, so every user can write. There, Seizu's validator is the only control against writes (the read access mode of its sessions is a routing hint, not a guarantee): keep `query:execute` and MCP graph queries to trusted users.
 
 ### LOAD CSV and SSRF
 

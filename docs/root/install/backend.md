@@ -248,8 +248,9 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
 * ``MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS``: ArcadeDB only; default: ``True``.
   ArcadeDB's plan leaves out the index lookups of queries its optimizer does not
   plan. When true, ``graph__query`` treats such a step as an index lookup if the
-  query matches that node on every property of an index of its label, everywhere
-  it gives that variable that label; when false, it treats the step as a scan of
+  query matches that node on every property of an index of its label, to values
+  that do not depend on the node itself (``n.key = n.other`` reads every node),
+  everywhere it gives that variable that label; when false, it treats the step as a scan of
   the whole label.
 * ``MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS``: ArcadeDB only; default: ``True``.
   ArcadeDB's plan sizes a scan by its whole label even when a ``LIMIT`` stops it

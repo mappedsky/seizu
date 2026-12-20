@@ -83,15 +83,19 @@ async def _size_scans(operators: list[PlanOperator]) -> list[PlanOperator]:
     return sized
 
 
-def _children(operators: list[PlanOperator], index: int) -> list[int]:
-    """The positions of the operators that feed ``operators[index]`` directly."""
-    depth = operators[index].depth
-    children: list[int] = []
-    for position in range(index + 1, len(operators)):
-        if operators[position].depth <= depth:
-            break
-        if operators[position].depth == depth + 1:
-            children.append(position)
+def _child_links(operators: list[PlanOperator]) -> list[list[int]]:
+    """Per position, the positions of the operators that feed it directly: those one level deeper beneath it.
+
+    Operators are listed parent first, so one pass with a stack of open ancestors finds them all.
+    """
+    children: list[list[int]] = [[] for _ in operators]
+    ancestors: list[int] = []
+    for position, operator in enumerate(operators):
+        while ancestors and operators[ancestors[-1]].depth >= operator.depth:
+            ancestors.pop()
+        if ancestors and operators[ancestors[-1]].depth == operator.depth - 1:
+            children[ancestors[-1]].append(position)
+        ancestors.append(position)
     return children
 
 
@@ -120,7 +124,7 @@ _PASSES_ROWS_ON = frozenset(
 )
 
 
-def _product_estimates(operators: list[PlanOperator]) -> set[int]:
+def _product_estimates(operators: list[PlanOperator], children: list[list[int]]) -> set[int]:
     """The positions whose estimate is a cartesian product's rows: the product, and the steps that pass them on.
 
     The cartesian product rule judges those rows, whatever its policy; the row
@@ -130,36 +134,42 @@ def _product_estimates(operators: list[PlanOperator]) -> set[int]:
     # Operators are listed parent first, so walking backwards meets children first.
     for index in reversed(range(len(operators))):
         operator = operators[index]
-        children = _children(operators, index)
+        fed_by = children[index]
         if operator.operator_type == "CartesianProduct" or (
-            operator.operator_type in _PASSES_ROWS_ON and children and all(child in owned for child in children)
+            operator.operator_type in _PASSES_ROWS_ON and fed_by and all(child in owned for child in fed_by)
         ):
             owned.add(index)
     return owned
 
 
-def _input_rows(operators: list[PlanOperator], index: int) -> tuple[float | None, bool]:
-    """The rows the scans under ``operators[index]`` feed it, and whether there is any such scan.
+def _input_rows(operators: list[PlanOperator], children: list[list[int]]) -> list[tuple[float | None, bool]]:
+    """Per position, the rows the scans under it feed it, and whether there is any such scan.
 
     A cartesian product multiplies its inputs; any other operator passes on its
     largest input. A non-index scan contributes the rows it reads, and anything
     else, an index lookup included, one row. None when a scan is unsized.
     """
-    operator = operators[index]
-    inputs = [_input_rows(operators, child) for child in _children(operators, index)]
-    any_scan = operator.is_unindexed_scan or any(has_scan for _, has_scan in inputs)
-    sizes = [rows for rows, _ in inputs]
-    if operator.is_unindexed_scan:
-        sizes.append(operator.estimated_rows)
-    if None in sizes:
-        return None, any_scan
-    known = [rows for rows in sizes if rows is not None]
-    if operator.operator_type == "CartesianProduct":
-        product = 1.0
-        for rows in known:
-            product *= max(rows, 1.0)
-        return product, any_scan
-    return max([1.0, *known]), any_scan
+    found: list[tuple[float | None, bool]] = [(None, False)] * len(operators)
+    # Walking backwards meets every operator's children before it.
+    for index in reversed(range(len(operators))):
+        operator = operators[index]
+        inputs = [found[child] for child in children[index]]
+        any_scan = operator.is_unindexed_scan or any(has_scan for _, has_scan in inputs)
+        sizes = [rows for rows, _ in inputs]
+        if operator.is_unindexed_scan:
+            sizes.append(operator.estimated_rows)
+        if None in sizes:
+            found[index] = (None, any_scan)
+            continue
+        known = [rows for rows in sizes if rows is not None]
+        if operator.operator_type == "CartesianProduct":
+            product = 1.0
+            for rows in known:
+                product *= max(rows, 1.0)
+            found[index] = (product, any_scan)
+        else:
+            found[index] = (max([1.0, *known]), any_scan)
+    return found
 
 
 def _too_many(rows: float | None) -> bool:
@@ -167,16 +177,19 @@ def _too_many(rows: float | None) -> bool:
     return rows is None or limit <= 0 or rows > limit
 
 
-def _cartesian_rejections(operators: list[PlanOperator], warnings: list[str]) -> list[dict[str, Any]]:
+def _cartesian_rejections(
+    operators: list[PlanOperator], children: list[list[int]], warnings: list[str]
+) -> list[dict[str, Any]]:
     """The cartesian products MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS refuses, each with the rows its scans feed it."""
     policy = settings.MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS
     if policy == settings.CartesianProductPolicy.ALLOW:
         return []
     rejected: list[dict[str, Any]] = []
+    fed = _input_rows(operators, children) if any(op.operator_type == "CartesianProduct" for op in operators) else []
     for index, operator in enumerate(operators):
         if operator.operator_type != "CartesianProduct":
             continue
-        rows, any_scan = _input_rows(operators, index)
+        rows, any_scan = fed[index]
         if policy == settings.CartesianProductPolicy.REJECT or (any_scan and _too_many(rows)):
             rejected.append({"details": operator.details, "scanned_rows_product": rows})
     if (
@@ -203,7 +216,8 @@ async def _handle_query(args: dict[str, Any], current_user: CurrentUser | None) 
         operators = await _size_scans(await _read_operators(validation.plan, cypher))
         unindexed_scans = [operator for operator in operators if operator.is_unindexed_scan]
         # A cartesian product's rows are judged by its own rule below.
-        product_estimates = _product_estimates(operators)
+        children = _child_links(operators)
+        product_estimates = _product_estimates(operators, children)
         max_estimated_rows = max(
             [0.0]
             + [
@@ -215,7 +229,7 @@ async def _handle_query(args: dict[str, Any], current_user: CurrentUser | None) 
         unindexed_plan_too_large = bool(unindexed_scans) and (
             _too_many(max_estimated_rows) or any(scan.estimated_rows is None for scan in unindexed_scans)
         )
-        cartesian_products = _cartesian_rejections(operators, validation.performance_warnings)
+        cartesian_products = _cartesian_rejections(operators, children, validation.performance_warnings)
         other_warnings = [
             warning
             for warning in validation.performance_warnings

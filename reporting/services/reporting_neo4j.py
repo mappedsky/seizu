@@ -95,10 +95,11 @@ def _get_sync_neo4j_client() -> Driver:
 
 
 def _read_session(driver: neo4j.AsyncDriver) -> neo4j.AsyncSession:
-    """A session the server holds to reads.
+    """A session in read access mode, which routes its queries to a cluster's readers.
 
-    Seizu runs only validated read queries here (WF-019); the access mode makes
-    the server refuse a write that got past validation, on either engine.
+    The mode is not access control, and a server need not refuse a write sent in
+    it: the validator and a read-only database user are what hold Seizu's
+    queries to reads (WF-019).
     """
     return driver.session(default_access_mode=neo4j.READ_ACCESS)
 

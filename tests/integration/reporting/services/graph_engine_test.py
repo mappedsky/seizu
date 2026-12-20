@@ -56,6 +56,9 @@ async def fresh_drivers(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 
 def _auth(user_env: str, password_env: str) -> tuple[str, str] | None:
+    """A writer identity from the environment; Seizu's own on Neo4j, which runs without auth in dev."""
+    if ENGINE is GraphEngine.ARCADEDB and not (os.environ.get(user_env) and os.environ.get(password_env)):
+        pytest.fail(f"{user_env} and {password_env} are not set: run the live tests through make, which passes them")
     user = os.environ.get(user_env) or settings.NEO4J_USER
     password = os.environ.get(password_env) or settings.NEO4J_PASSWORD
     return (user, password) if user or password else None
@@ -158,6 +161,10 @@ async def test_results_carry_string_element_ids_that_link_up(probe: str) -> None
 
 
 async def test_user_queries_cannot_write_even_past_validation(probe: str) -> None:
+    """Refused on either dev server: by the read-only user on ArcadeDB, by the read access mode on Neo4j.
+
+    The access mode is a routing hint no server has to honour; what a deployment relies on is the user.
+    """
     with pytest.raises(neo4j.exceptions.Neo4jError) as refused:
         await reporting_neo4j.run_query("CREATE (:EngineProbeRepo {probe_run: $run, probe_id: 'w'})", {"run": probe})
     assert "AccessMode" in (refused.value.code or "") or "Forbidden" in (refused.value.code or "")
@@ -252,6 +259,8 @@ async def test_the_guard_allows_index_lookups_and_counts(probe: str, strict_guar
     [
         "MATCH (r:EngineProbeRepo) WHERE r.probe_name = 'repo-a' RETURN r.probe_id",
         "MATCH (a:EngineProbeRepo), (c:EngineProbeCve) RETURN a.probe_id, c.probe_score",
+        # An indexed property compared with the node's own: answered by reading every node.
+        "UNWIND ['a'] AS k MATCH (r:EngineProbeRepo) WHERE r.probe_id = r.probe_name RETURN r.probe_id",
     ],
 )
 async def test_the_guard_refuses_scans_it_sizes_past_the_limit(probe: str, strict_guard: None, query: str) -> None:
