@@ -23,7 +23,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from reporting import settings
+from reporting.services import graph_engine
 from reporting.services.deployment import deployment_id
+from reporting.services.graph_engine import GraphEngine
 from reporting.services.graph_sync import neo4j_client
 from reporting.services.graph_sync.datasets import ALL_LABELS
 from reporting.services.graph_sync.projection import NodeProjection
@@ -129,11 +131,8 @@ RELATIONSHIP_TYPES: frozenset[str] = frozenset(
 
 # --- Schema -----------------------------------------------------------------
 
-#: Constraints and indexes, then the relationship types: Neo4j Enterprise
-#: refuses the statement that first uses a relationship type, even to a role
-#: granted it by name, so each type exists before graph sync writes one (WF-022).
-#: Every statement is idempotent.
-SCHEMA_STATEMENTS: tuple[str, ...] = (
+#: Constraints and indexes. Every statement is idempotent.
+CONSTRAINT_AND_INDEX_STATEMENTS: tuple[str, ...] = (
     "CREATE CONSTRAINT seizu_instance_key IF NOT EXISTS FOR (n:SeizuInstance) REQUIRE n.deployment_id IS UNIQUE",
     *(
         f"CREATE CONSTRAINT seizu_{_snake(spec.label)}_key IF NOT EXISTS "
@@ -145,8 +144,30 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         for spec in NODE_SPECS.values()
         for link in spec.links
     ),
-    *(f"CALL db.createRelationshipType('{rel}')" for rel in sorted(RELATIONSHIP_TYPES)),
 )
+
+#: Neo4j Enterprise refuses the statement that first uses a relationship type,
+#: even to a role granted it by name, so each type exists before graph sync
+#: writes one (WF-022). Idempotent.
+RELATIONSHIP_TYPE_STATEMENTS: tuple[str, ...] = tuple(
+    f"CALL db.createRelationshipType('{rel}')" for rel in sorted(RELATIONSHIP_TYPES)
+)
+
+#: The whole schema on Neo4j: constraints and indexes, then the relationship types.
+SCHEMA_STATEMENTS: tuple[str, ...] = CONSTRAINT_AND_INDEX_STATEMENTS + RELATIONSHIP_TYPE_STATEMENTS
+
+
+def schema_statements(engine: GraphEngine) -> tuple[str, ...]:
+    """Graph sync's schema on ``engine``.
+
+    ArcadeDB has no procedure to create a relationship type and needs none: it
+    creates the type with the first relationship written, for any user its
+    group lets write that type (GE-004).
+    """
+    if engine is GraphEngine.ARCADEDB:
+        return CONSTRAINT_AND_INDEX_STATEMENTS
+    return SCHEMA_STATEMENTS
+
 
 # --- The installation -------------------------------------------------------
 
@@ -394,7 +415,7 @@ async def ensure_schema() -> None:
     """
     if not settings.GRAPH_SYNC_MANAGE_SCHEMA:
         return
-    for statement in SCHEMA_STATEMENTS:
+    for statement in schema_statements(graph_engine.configured_engine()):
         # One transaction each: Neo4j refuses schema changes mixed with others.
         await neo4j_client.run_write([(statement, {})])
 

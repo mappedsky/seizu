@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "allowReads": false,
+  "allowInsert": false,
+  "allowUpdate": false,
+  "allowDelete": false,
+  "allowSchemaChange": false,
+  "allowAdmin": false,
+  "profile": "all",
+  "allowedUsers": [],
+  "allowedOrigins": []
+}

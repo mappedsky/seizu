@@ -1,0 +1,44 @@
+# ArcadeDB in place of Neo4j, selected with `make arcadedb` (`make neo4j_current`
+# switches back). It keeps the `neo4j` service name and Bolt port 7687, so every
+# service connects exactly as before, and has its own volume.
+#
+# Locked down for dev:
+# - Bolt only, on the compose `database` network; no host ports.
+# - The HTTP server (always started; Studio and the readiness check) listens on
+#   the container's loopback only, so other containers cannot reach it.
+# - Users come from .compose/arcadedb/config/server-users.jsonl, hashed by
+#   `make arcadedb`, so no password is on the command line or in the
+#   environment. Each service has its own user, in a group from
+#   server-groups.json: Seizu's queries read only.
+# - LOAD CSV can read neither local files nor URLs; the polyglot (JavaScript)
+#   engine and the MCP plugin are off.
+# - `test` server mode, so clients receive error messages, with the WAL flush
+#   production mode would set (GE-005, GE-007).
+volumes:
+  arcadedb_data:
+
+services:
+  neo4j:
+    image: arcadedata/arcadedb:26.12.1@sha256:6d1f66511614d59c8d696963eefb6be176bc65d23986df2c66d99871c02f4892
+    volumes: !override
+      - arcadedb_data:/home/arcadedb/databases
+      - ./.compose/arcadedb/config/server-users.jsonl:/home/arcadedb/config/server-users.jsonl:ro
+      - ./.compose/arcadedb/config/server-groups.json:/home/arcadedb/config/server-groups.json:ro
+      - ./.compose/arcadedb/config/mcp-config.json:/home/arcadedb/config/mcp-config.json:ro
+    environment: !override
+      - >-
+        ARCADEDB_SETTINGS=-Darcadedb.server.mode=test
+        -Darcadedb.txWalFlush=1
+        -Darcadedb.server.plugins=Bolt:com.arcadedb.bolt.BoltProtocolPlugin
+        -Darcadedb.server.defaultDatabases=neo4j[]
+        -Darcadedb.bolt.defaultDatabase=neo4j
+        -Darcadedb.server.httpIncomingHost=127.0.0.1
+        -Darcadedb.opencypher.loadCsv.allowFileUrls=false
+        -Darcadedb.opencypher.loadCsv.allowRemoteUrls=false
+        -Darcadedb.polyglotEngineEnabled=false
+    healthcheck: !override
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2480/api/v1/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s

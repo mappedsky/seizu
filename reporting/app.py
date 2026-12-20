@@ -44,7 +44,7 @@ from reporting.routes import toolsets as toolsets_routes
 from reporting.routes import users as users_routes
 from reporting.routes import validate as validate_routes
 from reporting.routes import workflows as workflows_routes
-from reporting.services import encryption, oauth_client, report_store, telemetry
+from reporting.services import encryption, oauth_client, report_store, reporting_neo4j, telemetry
 from reporting.services.chat_graph import (
     close_chat_checkpoints,
     initialize_chat_checkpoints,
@@ -296,6 +296,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Fails startup on a wrong KMS key, region or policy rather than at the
     # first login; a no-op for purposes that use local keys.
     await encryption.check_kms(session=True, delegated_token=True)
+    await reporting_neo4j.check_engine_at_startup()
     await report_store.initialize()
     # Not inside the chat guard: the per-request HTTP spans need the tracer
     # provider installed whether or not chat is enabled. `configure` gates

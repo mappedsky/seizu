@@ -27,6 +27,23 @@ def _external_plugin_url_match_mode_from_env() -> ExternalPluginURLMatchMode:
         raise RuntimeError(f"MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE must be one of: {choices}") from exc
 
 
+class CartesianProductPolicy(StrEnum):
+    """When graph__query refuses a plan with a cartesian product (MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS)."""
+
+    REJECT = "reject"
+    SIZE = "size"
+    ALLOW = "allow"
+
+
+def _cartesian_product_policy_from_env() -> CartesianProductPolicy:
+    raw = str_env("MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", CartesianProductPolicy.SIZE.value)
+    try:
+        return CartesianProductPolicy(raw)
+    except ValueError as exc:
+        choices = ", ".join(policy.value for policy in CartesianProductPolicy)
+        raise RuntimeError(f"MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS must be one of: {choices}") from exc
+
+
 def _core_tools_from_env() -> list[str]:
     """``SANDBOX_CORE_TOOLS``, where *set but empty* means an empty list.
 
@@ -201,6 +218,13 @@ DEVELOPMENT_ONLY_AUTH_USER_EMAIL = str_env(
 # URI to connect to neo4j
 NEO4J_URI = str_env("NEO4J_URI", "bolt://localhost:7687")
 
+# Which graph database NEO4J_URI points at: `neo4j`, or `arcadedb` (ArcadeDB
+# with its Bolt plugin). Seizu adapts its schema introspection, plan checks,
+# procedure allowlist and graph sync schema to it, and refuses to query a
+# server that identifies as the other engine. Graph sync's own connection
+# (GRAPH_SYNC_NEO4J_URI) must be the same engine.
+GRAPH_DB_ENGINE = str_env("GRAPH_DB_ENGINE", "neo4j")
+
 # Minimum severity level for Neo4j query notifications logged by the driver.
 # Valid values: WARNING (default), INFORMATION, OFF.
 # Set to OFF to suppress schema warnings about missing labels/properties when
@@ -224,6 +248,12 @@ NEO4J_PASSWORD = str_env("NEO4J_PASSWORD")
 # Maximum duration in seconds a driver will keep a connection before being
 # removed from its connection pool.
 NEO4J_MAX_CONNECTION_LIFETIME = int_env("NEO4J_MAX_CONNECTION_LIFETIME", 3600)
+
+# Seconds a pooled connection may sit idle before the driver checks it is still
+# open, with one round trip, before using it. A connection the server, a proxy
+# or a firewall closed while idle is then replaced instead of failing the query.
+# 0 checks before every use; a negative value never checks.
+NEO4J_LIVENESS_CHECK_TIMEOUT = int_env("NEO4J_LIVENESS_CHECK_TIMEOUT", 60)
 
 # Timeout in seconds for establishing a Neo4j TCP connection.
 NEO4J_CONNECTION_TIMEOUT = int_env("NEO4J_CONNECTION_TIMEOUT", 10)
@@ -278,12 +308,41 @@ GRAPH_SYNC_NEO4J_NO_AUTH = bool_env("GRAPH_SYNC_NEO4J_NO_AUTH", False)
 # identity: `python -m reporting.commands.graph_sync_schema` prints them.
 GRAPH_SYNC_MANAGE_SCHEMA = bool_env("GRAPH_SYNC_MANAGE_SCHEMA", True)
 
-# Refuse graph__query calls when Neo4j reports a performance warning, or when a
-# non-index scan participates in a plan whose estimated row count crosses the
-# threshold below. The rejection returns the plan so an MCP caller can rewrite
-# the query. This does not apply to REST queries or Cypher-backed toolset tools.
+# Refuse graph__query calls whose plan is risky: when the graph database reports
+# a performance warning, when a non-index scan participates in a plan whose
+# estimated row count crosses the threshold below, or for a cartesian product
+# as MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS says. The rejection returns the plan so
+# an MCP caller can rewrite the query. This does not apply to REST queries or
+# Cypher-backed toolset tools.
 MCP_GRAPH_QUERY_REJECT_UNINDEXED = bool_env("MCP_GRAPH_QUERY_REJECT_UNINDEXED", True)
+# A scan's size is the engine's estimate of the rows it reads, or a count of its
+# label where the engine gives none. 0 rejects every non-index scan.
 MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS = int_env("MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000)
+# When a cartesian product (disconnected patterns in one query) is refused:
+#   size   -- (default) when the product of the non-index scans feeding it
+#             exceeds MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS; an index
+#             lookup counts as one row, so joining two lookups is allowed.
+#   reject -- every cartesian product, however small.
+#   allow  -- never for a cartesian product (its warning is still returned).
+# Under every policy, the product's rows, and those of the steps above it that
+# only pass them on, are judged here rather than by the row limit above.
+MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS = _cartesian_product_policy_from_env()
+# ArcadeDB only. Its fallback executor (for queries its optimizer does not plan)
+# uses an index for a pattern's property map or an `=` filter on an indexed
+# property, but prints the step as a scan of the label. When true, such a step
+# is treated as an index lookup if the query matches that variable on every
+# property of an index of its label, in its map or in its WHERE equalities, to
+# values ArcadeDB can look up (not read from the node, rand(), a clock, a pattern
+# or a subquery), everywhere it gives that variable that label. False treats every such step as
+# a scan.
+MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS = bool_env("MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True)
+# ArcadeDB only. Its plan does not lower a scan's estimate for a LIMIT, though
+# the scan stops once the LIMIT is met. When true (the default), a scan of one label (or of
+# all nodes) with no filter and no property map counts as SKIP + LIMIT rows, if
+# a literal LIMIT follows it with only plain projections between. A filter,
+# expansion, ORDER BY, aggregation, DISTINCT or UNWIND before the LIMIT, or
+# another pattern, leaves the scan sized in full. False sizes every scan in full.
+MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS = bool_env("MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", True)
 
 # Procedures the Cypher query validator permits, in addition to the built-in
 # read-only schema procedures allowed by default (db.labels, db.propertyKeys,

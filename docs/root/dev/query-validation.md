@@ -23,7 +23,7 @@ The regex guard currently blocks:
 
 ## Procedure allowlist
 
-The default procedure allowlist is intentionally small. It permits read-only schema introspection procedures such as `db.labels`, `db.relationshipTypes`, `db.propertyKeys`, and `db.schema.*`.
+The default procedure allowlist is intentionally small, a list of exact names per graph engine (`graph_engine.default_allowed_procedures`). It permits read-only schema introspection: `db.labels`, `db.relationshipTypes`, `db.propertyKeys` and `db.schema.visualization` on both engines, with `db.schema.nodeTypeProperties`/`relTypeProperties` on Neo4j and `meta.nodetypeproperties`/`meta.reltypeproperties` on ArcadeDB. Each engine refuses the other's. ArcadeDB's unprefixed APOC-style procedures (`do.when`, `merge.node`, `refactor.*`, `algo.*`) are outside every allowlist; `tests/query_validator_cases.py` holds cases for them.
 
 Operators can allow extra procedures with `QUERY_VALIDATOR_ALLOWED_PROCEDURES`. The setting is a comma-separated list:
 
@@ -102,25 +102,22 @@ Run the generated fuzz tests when changing regex guards or keyword scanning:
 docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest tests/unit/reporting/fuzz/query_validator_fuzz_test.py -q
 ```
 
-Run the live Neo4j-backed suite when the change depends on real Cypher parsing, query classification, Neo4j version behavior, or plugin behavior:
+Run the live suite when the change depends on real Cypher parsing, query classification, engine or version behavior, or plugin behavior. `make test_graph_live` adds the per-engine integration tests (`tests/integration/reporting/services/graph_engine_test.py`):
 
 ```bash
 make test_query_validator_live
+make test_graph_live
 ```
 
-To compare the configured development Neo4j version with the latest supported Neo4j image, switch versions and rerun the live suite:
+CI runs `make test_graph_live` on Neo4j 5.26, the latest supported Neo4j image, and ArcadeDB. To run it on each locally, switch the dev graph and rerun:
 
 ```bash
-make neo4j_current
+make neo4j_current   # or neo4j_latest, or arcadedb
 make down && make up
-make test_query_validator_live
-
-make neo4j_latest
-make down && make up
-make test_query_validator_live
+make test_graph_live
 ```
 
-The latest-version target uses a separate Neo4j data volume so the normal development database is not upgraded in place.
+Each target uses its own data volume, so the normal development database is not upgraded in place. Cases that are engine-specific go in `NEO4J_ALLOWED_PROCEDURE_CASES` or `ARCADEDB_ALLOWED_PROCEDURE_CASES`; the live suite runs each on its engine and expects the other engine to refuse it.
 
 Before opening a pull request, run the normal project checks:
 

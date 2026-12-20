@@ -1,16 +1,19 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import neo4j
 import pytest
 
 from reporting import settings
 from reporting.schema.mcp_config import ToolParamDef
-from reporting.services import query_validator
+from reporting.services import graph_engine, query_hints, query_validator
 from reporting.services.query_validator import ValidationResult, validate_query, validate_tool_cypher
 from tests.query_validator_cases import (
     ADMIN_COMMAND_FUZZ_CASES,
     ALLOWED_PROCEDURE_CASES,
+    ARCADEDB_ALLOWED_PROCEDURE_CASES,
     DANGEROUS_READ_PATH_FUZZ_CASES,
     DISALLOWED_PROCEDURE_CASES,
+    NEO4J_ALLOWED_PROCEDURE_CASES,
     READ_ONLY_CALL_SUBQUERY_CASES,
     USE_CLAUSE_FALSE_POSITIVE_CASES,
     USE_CLAUSE_FUZZ_CASES,
@@ -157,6 +160,93 @@ async def test_allowed_procedure_cases_are_permitted(mocker, query):
     assert not result.has_errors
 
 
+@pytest.mark.parametrize("engine", ["neo4j", "arcadedb"])
+@pytest.mark.parametrize("query", DISALLOWED_PROCEDURE_CASES)
+async def test_disallowed_procedure_cases_are_blocked_on_either_engine(mocker, engine, query):
+    """No engine's default allowlist admits these, ArcadeDB's unprefixed write procedures included."""
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", engine)
+    _mock_cyver(mocker)
+    result = await validate_query(query)
+    assert result.errors and "not permitted" in result.errors[0]
+
+
+@pytest.mark.parametrize("query", NEO4J_ALLOWED_PROCEDURE_CASES)
+async def test_neo4j_schema_procedures_are_allowed_on_neo4j_only(mocker, query):
+    _mock_cyver(mocker)
+    assert not (await validate_query(query)).has_errors
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    assert (await validate_query(query)).has_errors
+
+
+@pytest.mark.parametrize("query", ARCADEDB_ALLOWED_PROCEDURE_CASES)
+async def test_arcadedb_schema_procedures_are_allowed_on_arcadedb_only(mocker, query):
+    _mock_cyver(mocker)
+    assert (await validate_query(query)).has_errors
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    assert not (await validate_query(query)).has_errors
+
+
+_ARCADEDB_CARTESIAN_PLAN = {
+    "operatorType": "ArcadeDB.OpenCypher.Plan",
+    "args": {
+        "string-representation": (
+            "Physical Plan:\n"
+            "+ CartesianProduct [compact buffer] [cost=7.00, rows=2]\n"
+            "  + NodeByLabelScan(a:PX) [cost=2.00, rows=2]\n"
+            "  + NodeByLabelScan(b:PZ) [cost=1.00, rows=1]\n"
+        )
+    },
+}
+
+
+async def test_arcadedb_cartesian_product_is_a_performance_warning(mocker):
+    """Neo4j sends this warning with its plan; for ArcadeDB it is read from the plan."""
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    _mock_cyver(mocker, plan=_ARCADEDB_CARTESIAN_PLAN)
+    result = await validate_query("MATCH (a:PX), (b:PZ) RETURN a, b")
+    assert not result.has_errors
+    assert result.performance_warnings and "cartesian product" in result.performance_warnings[0]
+    assert result.performance_warnings[0] in result.warnings
+
+
+async def test_neo4j_cartesian_product_is_read_from_the_plan_too(mocker):
+    """Neo4j sends this warning below the drivers' severity floor, so its plan is read as well."""
+    plan = {"operatorType": "ProduceResults@neo4j", "children": [{"operatorType": "CartesianProduct@neo4j"}]}
+    _mock_cyver(mocker, plan=plan)
+    result = await validate_query("MATCH (a:PX), (b:PZ) RETURN a, b")
+    assert result.performance_warnings == [graph_engine.CARTESIAN_PRODUCT_WARNING]
+
+
+async def test_neo4j_plan_adds_no_missing_parameter_warning_of_its_own(mocker):
+    """Neo4j sends that warning itself (01N60); a second one would repeat it."""
+    _mock_cyver(mocker)
+    result = await validate_query("MATCH (n) WHERE n.id = $x RETURN n")
+    assert result.warnings == []
+
+
+async def test_arcadedb_missing_parameter_is_a_warning_not_an_error(mocker):
+    mocker.patch.object(settings, "GRAPH_DB_ENGINE", "arcadedb")
+    _mock_cyver(mocker)
+    result = await validate_query("MATCH (n) WHERE n.id = $id AND n.name = $name RETURN n", params={"id": 1})
+    assert not result.has_errors
+    assert result.warnings == [
+        "The query uses parameter(s) $name, which were not provided; it cannot run without them."
+    ]
+
+
+async def test_engine_mismatch_is_reported_as_the_validation_error(mocker):
+    from reporting.services import graph_engine
+
+    _mock_cyver(mocker)
+    mocker.patch.object(
+        graph_engine,
+        "ensure_verified",
+        AsyncMock(side_effect=graph_engine.GraphEngineMismatchError("set GRAPH_DB_ENGINE=arcadedb")),
+    )
+    result = await validate_query("MATCH (n) RETURN n")
+    assert result.errors == ["set GRAPH_DB_ENGINE=arcadedb"]
+
+
 class TestProcedureAllowlist:
     """QUERY_VALIDATOR_ALLOWED_PROCEDURES extends the default procedure allowlist."""
 
@@ -257,6 +347,36 @@ async def test_validate_query_syntax_exception_is_error(mocker):
     assert len(result.errors) == 1
 
 
+def _client_error(message: str) -> neo4j.exceptions.Neo4jError:
+    return neo4j.exceptions.Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message=message)
+
+
+async def test_a_query_the_database_cannot_plan_gets_hints_from_its_text(mocker):
+    _mock_cyver(mocker, syntax_exception=_client_error("Invalid input 'RETRN'"))
+    hints = mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=["No label `Cve` in this graph."]))
+    result = await validate_query("MATCH (n:Cve) RETRN n")
+    assert result.errors == ["Invalid input 'RETRN'"]
+    assert result.warnings == ["No label `Cve` in this graph."]
+    hints.assert_awaited_once_with("MATCH (n:Cve) RETRN n")
+
+
+async def test_a_concealed_failure_is_reported_by_its_kind(mocker):
+    _mock_cyver(mocker, syntax_exception=_client_error("The request failed. Check the server log for the details"))
+    mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=[]))
+    result = await validate_query("MATCH (n RETURN n")
+    assert len(result.errors) == 1
+    assert "not valid Cypher" in result.errors[0]
+    assert "Check the server log" not in result.errors[0]
+
+
+async def test_a_query_that_plans_gets_no_text_hints(mocker):
+    _mock_cyver(mocker)
+    hints = mocker.patch.object(query_hints, "hints_for", AsyncMock(return_value=["x"]))
+    result = await validate_query("MATCH (n) RETURN n")
+    assert not result.has_errors
+    hints.assert_not_awaited()
+
+
 async def test_validate_query_syntax_error_stops_further_validation(mocker):
     """When syntax fails, schema and property validators are not called."""
     _mock_cyver(
@@ -322,6 +442,18 @@ async def test_validate_query_preserves_performance_notifications(mocker):
 
     assert result.warnings == [description]
     assert result.performance_warnings == [description]
+
+
+async def test_neo4j_gql_parameter_missing_is_a_warning(mocker):
+    """Current Neo4j words it "parameter missing … Provide the parameter(s)"; its status says what it is."""
+    description = (
+        "warn: parameter missing. The query plan cannot be cached and is not executable without 'EXPLAIN' "
+        "due to the undefined parameter(s) $`absent`. Provide the parameter(s)."
+    )
+    _mock_cyver(mocker, syntax_notifications=[{"code": "01N60", "description": description, "category": "GENERIC"}])
+    result = await validate_query("MATCH (n) WHERE n.id = $absent RETURN n")
+    assert not result.has_errors
+    assert result.warnings == [description]
 
 
 def test_current_gql_status_api_does_not_read_deprecated_notifications() -> None:

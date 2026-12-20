@@ -21,6 +21,9 @@ def _clear_client_cache():
 
 
 def test__get_neo4j_client(mocker):
+    # Without credentials, whatever the developer's .env holds (`make arcadedb` sets them).
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_USER", "")
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_PASSWORD", "")
     db_mock = mocker.MagicMock
     driver_ctor = mocker.patch(
         "reporting.services.reporting_neo4j.AsyncGraphDatabase.driver",
@@ -31,6 +34,7 @@ def test__get_neo4j_client(mocker):
         reporting_neo4j.settings.NEO4J_URI,
         auth=None,
         max_connection_lifetime=reporting_neo4j.settings.NEO4J_MAX_CONNECTION_LIFETIME,
+        liveness_check_timeout=reporting_neo4j.settings.NEO4J_LIVENESS_CHECK_TIMEOUT,
         connection_timeout=reporting_neo4j.settings.NEO4J_CONNECTION_TIMEOUT,
         notifications_min_severity=reporting_neo4j.settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,
     )
@@ -43,6 +47,9 @@ def test__get_neo4j_client_with_cache(mocker):
 
 
 def test__get_sync_neo4j_client(mocker):
+    # Without credentials, whatever the developer's .env holds (`make arcadedb` sets them).
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_USER", "")
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_PASSWORD", "")
     db_mock = mocker.MagicMock
     driver_ctor = mocker.patch(
         "reporting.services.reporting_neo4j.GraphDatabase.driver",
@@ -53,9 +60,28 @@ def test__get_sync_neo4j_client(mocker):
         reporting_neo4j.settings.NEO4J_URI,
         auth=None,
         max_connection_lifetime=reporting_neo4j.settings.NEO4J_MAX_CONNECTION_LIFETIME,
+        liveness_check_timeout=reporting_neo4j.settings.NEO4J_LIVENESS_CHECK_TIMEOUT,
         connection_timeout=reporting_neo4j.settings.NEO4J_CONNECTION_TIMEOUT,
         notifications_min_severity=reporting_neo4j.settings.NEO4J_NOTIFICATIONS_MIN_SEVERITY,
     )
+
+
+@pytest.mark.parametrize(("setting", "timeout"), [(60, 60), (0, 0), (-1, None)])
+def test_a_negative_liveness_check_timeout_turns_the_check_off(mocker, setting, timeout):
+    mocker.patch.object(reporting_neo4j.settings, "NEO4J_LIVENESS_CHECK_TIMEOUT", setting)
+    assert reporting_neo4j.driver_pool_options()["liveness_check_timeout"] == timeout
+
+
+def test_graph_sync_builds_its_driver_with_the_same_pool_options(mocker):
+    from reporting.services.graph_sync import neo4j_client
+
+    mocker.patch.object(neo4j_client, "_DRIVER", None)
+    mocker.patch.object(neo4j_client, "resolve_auth", return_value=None)
+    mocker.patch.object(neo4j_client, "uses_query_identity", return_value=False)
+    driver_ctor = mocker.patch("reporting.services.graph_sync.neo4j_client.AsyncGraphDatabase.driver")
+    neo4j_client._driver()
+    for option, value in reporting_neo4j.driver_pool_options().items():
+        assert driver_ctor.call_args.kwargs[option] == value
 
 
 async def test_run_query(mocker):
@@ -85,6 +111,8 @@ async def test_run_query(mocker):
     assert query_arg.text == "MATCH (n) RETURN n"
     assert query_arg.timeout == reporting_neo4j.settings.NEO4J_QUERY_TIMEOUT
     assert kwargs == {"parameters": None}
+    # The server refuses a write that got past validation, on either engine.
+    driver_mock.session.assert_called_once_with(default_access_mode=reporting_neo4j.neo4j.READ_ACCESS)
 
 
 async def test_explain_query_prefixes_explain_and_returns_plan(mocker):
@@ -316,6 +344,49 @@ async def test_fetch_graph_schema_concurrent_callers_introspect_once(mocker):
     assert started == 1
 
 
+_INDEX = {
+    "name": "big_key",
+    "type": "RANGE",
+    "entity_type": "NODE",
+    "labels_or_types": ["Big"],
+    "properties": ["key"],
+    "state": "ONLINE",
+}
+
+
+async def test_fetch_indexes_runs_only_the_index_query_and_caches_it(mocker):
+    record = {
+        "name": "big_key",
+        "type": "RANGE",
+        "entityType": "NODE",
+        "labelsOrTypes": ["Big"],
+        "properties": ["key"],
+        "state": "ONLINE",
+    }
+    run_query = mocker.patch("reporting.services.reporting_neo4j.run_query", new=AsyncMock(return_value=[record]))
+    mocker.patch("reporting.settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS", 300)
+
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+
+    # No property introspection, which can read every node.
+    assert [call.args[0] for call in run_query.await_args_list] == [reporting_neo4j._INDEXES_QUERY]
+
+
+async def test_fetch_indexes_reads_a_fresh_schema(mocker):
+    mocker.patch(
+        "reporting.services.reporting_neo4j._fetch_graph_schema_uncached",
+        new=AsyncMock(return_value={"labels": ["Big"], "indexes": [_INDEX]}),
+    )
+    run_query = mocker.patch("reporting.services.reporting_neo4j.run_query", new=AsyncMock())
+    mocker.patch("reporting.settings.GRAPH_SCHEMA_CACHE_TTL_SECONDS", 300)
+
+    await reporting_neo4j.fetch_graph_schema()
+
+    assert await reporting_neo4j.fetch_indexes() == [_INDEX]
+    run_query.assert_not_awaited()
+
+
 # --- run_query_streamed: the limiter that closes the memory path ---------------
 
 
@@ -349,7 +420,7 @@ def _streaming_session(records, *, fail_first: bool = False):
             return False
 
     driver = MagicMock()
-    driver.session = lambda: _Session()
+    driver.session = lambda **kwargs: _Session()
     return driver, state
 
 
@@ -450,3 +521,62 @@ async def test_streamed_byte_accounting_is_a_source_bound_not_a_response_bound(m
     # Row bodies alone fit the budget; the serialized list around them does not,
     # which is why the caller re-bounds the assembled payload.
     assert len(json.dumps(kept, indent=2).encode()) > 10
+
+
+def _schema_run_query(answers: dict[str, list[dict]]):
+    """A run_query answering each schema query from ``answers`` by a fragment of its text."""
+
+    async def run_query(cypher, parameters=None):
+        for fragment, rows in answers.items():
+            if fragment in cypher:
+                return rows
+        raise AssertionError(f"unexpected query: {cypher}")
+
+    return run_query
+
+
+_SCHEMA_COMMON = {
+    "db.labels()": [{"label": "CVE"}],
+    "db.relationshipTypes()": [{"type": "AFFECTS"}],
+    "SHOW INDEXES": [],
+}
+
+
+async def test_neo4j_schema_lists_its_property_tokens(mocker):
+    mocker.patch.object(
+        reporting_neo4j,
+        "run_query",
+        side_effect=_schema_run_query({**_SCHEMA_COMMON, "db.propertyKeys()": [{"key": "name"}, {"key": "id"}]}),
+    )
+    schema = await reporting_neo4j._fetch_graph_schema_uncached()
+    assert schema["engine"] == "neo4j"
+    assert schema["property_keys"] == ["id", "name"]
+    assert "dialect" not in schema
+
+
+async def test_arcadedb_schema_reads_property_keys_from_the_data(mocker):
+    """ArcadeDB's db.propertyKeys() lists declared properties only, which Cypher never declares."""
+    mocker.patch.object(reporting_neo4j.settings, "GRAPH_DB_ENGINE", "arcadedb")
+    mocker.patch.object(
+        reporting_neo4j,
+        "run_query",
+        side_effect=_schema_run_query(
+            {
+                **_SCHEMA_COMMON,
+                "meta.nodetypeproperties()": [{"key": "name"}, {"key": "id"}],
+                "meta.reltypeproperties()": [{"key": "since"}, {"key": "id"}],
+            }
+        ),
+    )
+    schema = await reporting_neo4j._fetch_graph_schema_uncached()
+    assert schema["engine"] == "arcadedb"
+    assert schema["property_keys"] == ["id", "name", "since"]
+    assert "meta.nodetypeproperties" in schema["dialect"]
+
+
+async def test_count_nodes_quotes_the_label(mocker):
+    run_query = mocker.patch.object(reporting_neo4j, "run_query", AsyncMock(return_value=[{"count": 3}]))
+    assert await reporting_neo4j.count_nodes("We`ird") == 3
+    assert run_query.await_args.args[0] == "MATCH (n:`We``ird`) RETURN count(n) AS count"
+    assert await reporting_neo4j.count_nodes(None) == 3
+    assert run_query.await_args.args[0] == "MATCH (n) RETURN count(n) AS count"

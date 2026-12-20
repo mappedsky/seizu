@@ -15,7 +15,7 @@ from reporting.schema.query import (
     ReportQueryRequest,
     ValidationResponse,
 )
-from reporting.services import report_store, reporting_neo4j
+from reporting.services import graph_engine, report_store, reporting_neo4j
 from reporting.services.query_validator import validate_query
 from reporting.services.report_query_tokens import QueryTokenExpiredError, resolve_report_query_request
 
@@ -31,18 +31,24 @@ _QUERY_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 
 def _serialize_neo4j_value(value: Any) -> Any:
+    """A JSON-ready copy of a query result value.
+
+    Nodes and relationships are identified by their element id, a string on
+    every engine: ArcadeDB's legacy integer ids exceed what a JavaScript number
+    holds exactly, and Neo4j's are deprecated (GE-002).
+    """
     if isinstance(value, Node):
         return {
-            "id": value.id,
+            "id": value.element_id,
             "labels": list(value.labels),
             "properties": {k: _serialize_neo4j_value(v) for k, v in value.items()},
         }
     elif isinstance(value, Relationship):
         return {
-            "id": value.id,
+            "id": value.element_id,
             "type": value.type,
-            "start_node_id": value.start_node.id if value.start_node is not None else None,
-            "end_node_id": value.end_node.id if value.end_node is not None else None,
+            "start_node_id": value.start_node.element_id if value.start_node is not None else None,
+            "end_node_id": value.end_node.element_id if value.end_node is not None else None,
             "properties": {k: _serialize_neo4j_value(v) for k, v in value.items()},
         }
     elif isinstance(value, Path):
@@ -104,7 +110,7 @@ async def _execute_query(
         )
         return JSONResponse(
             content={
-                "errors": [exc.message],
+                "errors": [graph_engine.error_message(exc)],
                 "warnings": [str(warning) for warning in validation.warnings],
             },
             status_code=400,
@@ -115,7 +121,7 @@ async def _execute_query(
             content={
                 "error": "Query execution failed",
                 "code": e.code,
-                "details": e.message,
+                "details": graph_engine.error_message(e),
             },
             status_code=500,
         )

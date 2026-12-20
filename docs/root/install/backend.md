@@ -65,13 +65,15 @@ Report and dashboard configurations are stored in PostgreSQL. Use ``seizu seed``
 
 ### Neo4j configuration
 
+* ``GRAPH_DB_ENGINE``: the graph database behind ``NEO4J_URI``, ``neo4j`` or ``arcadedb``; Seizu refuses to query a server that is the other one. See [graph engines](graph-engines.md); default: ``neo4j``
 * ``NEO4J_URI``: the URL to connect to neo4j; default: ``bolt://localhost:7687``
 * ``NEO4J_USER``: the username to use to connect; default: ``None``
 * ``NEO4J_PASSWORD``: the password to use to connect; default: ``None``
 * ``NEO4J_MAX_CONNECTION_LIFETIME``: maximum duration in seconds a driver will keep a connection before removing it from its pool; default: ``3600``
+* ``NEO4J_LIVENESS_CHECK_TIMEOUT``: seconds a pooled connection may sit idle before the driver checks it is still open before using it, so a connection closed while idle (by the server, a proxy or a firewall) is replaced instead of failing a query; ``0`` checks before every use, a negative value never checks; default: ``60``
 * ``NEO4J_NOTIFICATIONS_MIN_SEVERITY``: minimum severity for Neo4j query notifications logged by the driver (``WARNING``, ``INFORMATION``, ``OFF``). Set to ``OFF`` to suppress schema warnings when the database is not fully populated; default: ``WARNING``
 * ``GRAPH_SCHEMA_CACHE_TTL_SECONDS``: how long the introspected graph schema (labels, relationship types, property keys, indexes) is cached process-wide. The schema is graph-wide rather than per-user, so one cache serves the schema route, the ``graph__schema`` tool, MCP and the sandbox sub-agent; agents re-introspect constantly, so this turns a per-call cost into a per-TTL one. Lower it if a sync must make new labels visible immediately; ``0`` disables caching; default: ``300``
-* ``QUERY_VALIDATOR_ALLOWED_PROCEDURES``: comma-separated list of extra Neo4j procedures the Cypher validator permits in addition to Seizu's built-in read-only schema procedures. Entries are normalized lowercase and may be exact names such as ``apoc.meta.stats`` or namespace prefixes ending in a dot such as ``apoc.`` or ``gds.``. This setting only permits ``CALL`` procedure invocations; dangerous function namespaces such as ``apoc.cypher.*`` and ``gds.*`` remain blocked. Empty by default.
+* ``QUERY_VALIDATOR_ALLOWED_PROCEDURES``: comma-separated list of extra procedures the Cypher validator permits in addition to Seizu's built-in read-only schema procedures for the configured engine. Entries are normalized lowercase and may be exact names such as ``apoc.meta.stats`` or namespace prefixes ending in a dot such as ``apoc.`` or ``gds.``. This setting only permits ``CALL`` procedure invocations; dangerous function namespaces such as ``apoc.cypher.*`` and ``gds.*`` remain blocked. Empty by default.
 
 ### Report storage configuration
 
@@ -230,8 +232,37 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   Cypher-backed toolset tools.
 * ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``: When a plan contains a
   non-index scan, reject it if any operator exceeds this estimated row count;
-  default: ``100000``. Set to ``0`` to reject every non-index scan, or disable
-  ``MCP_GRAPH_QUERY_REJECT_UNINDEXED`` to permit them.
+  default: ``100000``. A scan counts the rows it reads, counted from its label
+  where the engine gives no estimate. Set to ``0`` to reject every non-index
+  scan, or disable ``MCP_GRAPH_QUERY_REJECT_UNINDEXED`` to permit them.
+* ``MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS``: When ``graph__query`` rejects a
+  cartesian product (disconnected patterns in one query); default: ``size``.
+
+  * ``size`` — when the product of the non-index scans feeding it exceeds
+    ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``. An index lookup counts as
+    one row, so joining two lookups is allowed.
+  * ``reject`` — every cartesian product, however small.
+  * ``allow`` — never for a cartesian product. Its warning is still returned.
+
+  Under every policy, the rows a product passes up the plan are judged by this
+  setting, not by ``MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS``.
+* ``MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS``: ArcadeDB only; default: ``True``.
+  ArcadeDB's plan leaves out the index lookups of queries its optimizer does not
+  plan. When true, ``graph__query`` treats such a step as an index lookup if the
+  query matches that node on every property of an index of its label, in its
+  property map or in its ``WHERE`` equalities, to values ArcadeDB can look up
+  (``n.key = n.other`` or ``n.key = rand()`` reads every node), everywhere it
+  gives that variable that label; when false, it treats the step as a scan of
+  the whole label.
+* ``MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS``: ArcadeDB only; default: ``True``.
+  ArcadeDB's plan sizes a scan by its whole label even when a ``LIMIT`` stops it
+  early. When true, such a scan counts as its ``SKIP`` plus ``LIMIT`` rows, if it has no
+  filter or property map and only plain projections come between it and a
+  literal ``LIMIT``. A filter, expansion, ``ORDER BY``, aggregation, ``DISTINCT``
+  or ``UNWIND`` before the ``LIMIT`` still sizes the scan in full, because those
+  can read the whole label to find the rows. When false, every scan is sized
+  by its whole label, so ``MATCH (n:Big) RETURN n LIMIT 5`` is refused on a
+  large label.
 
 * ``MCP_EXTERNAL_ENABLED``: Enables external MCP discovery and invocation;
   default: ``False``. In local development, use ``make external_mcp_enable`` or

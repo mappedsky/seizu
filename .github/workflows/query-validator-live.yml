@@ -1,4 +1,4 @@
-name: Live Query Validator
+name: Live Graph Tests
 
 on:
   pull_request:
@@ -14,7 +14,7 @@ permissions: {}
 
 jobs:
   live-query-validator:
-    name: Neo4j ${{ matrix.neo4j }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,24 +22,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - neo4j: current
+          - name: Neo4j current
             target: neo4j_current
-          - neo4j: latest
+            plugins: true
+          - name: Neo4j latest
             target: neo4j_latest
+            plugins: true
+          - name: ArcadeDB
+            target: arcadedb
+            plugins: false
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Select Neo4j version
+      - name: Select the graph database
         run: make ${{ matrix.target }}
 
       - name: Enable Neo4j security-test plugins
+        if: matrix.plugins
         run: perl -pi -e 's/^NEO4J_PLUGINS=.*/NEO4J_PLUGINS=["apoc","graph-data-science"]/' .env
 
       - name: Build Seizu dev test image
         run: docker compose build seizu
 
-      - name: Run live query validator tests
-        run: make test_query_validator_live
+      - name: Run live graph tests
+        run: make test_graph_live
 
       - name: Show service logs on failure
         if: failure()

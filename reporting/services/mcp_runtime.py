@@ -32,7 +32,14 @@ from reporting.authnz.permissions import Permission
 from reporting.routes.query import _serialize_neo4j_value
 from reporting.schema.confirmations import ActionConfirmation, ActionConfirmationTarget, ConfirmationSource
 from reporting.schema.mcp_config import render_skill_parts
-from reporting.services import action_confirmations, external_mcp, report_store, reporting_neo4j, telemetry
+from reporting.services import (
+    action_confirmations,
+    external_mcp,
+    graph_engine,
+    report_store,
+    reporting_neo4j,
+    telemetry,
+)
 from reporting.services.mcp_builtins import find_builtin, list_builtin_tools
 from reporting.services.mcp_builtins.base import BuiltinTool
 from reporting.services.payload_bounds import json_size_bytes, largest_prefix_within_bytes
@@ -182,8 +189,7 @@ def text_response(payload: Any) -> list[TextContent]:
 
 def _neo4j_error_message(exc: neo4j.exceptions.Neo4jError) -> str:
     """A concise, bounded human-readable message from a Neo4j error."""
-    message = getattr(exc, "message", None) or str(exc)
-    return message[:500]
+    return graph_engine.error_message(exc)[:500]
 
 
 def _format_validation_error(exc: Exception) -> str:

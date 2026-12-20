@@ -222,6 +222,43 @@ def cypher_parameter_names(cypher: str) -> set[str]:
     return names
 
 
+def masked_cypher(cypher: str) -> str:
+    """The query with each string literal emptied to ``''`` and each comment blanked to a space.
+
+    Backtick-quoted names are kept whole. The same single pass as
+    :func:`cypher_parameter_names`, so a quote inside a comment, or a comment
+    marker inside a string, hides nothing that follows it.
+    """
+    parts: list[str] = []
+    start = index = 0
+    while index < len(cypher):
+        char = cypher[index]
+        next_char = cypher[index + 1] if index + 1 < len(cypher) else ""
+        if char == "/" and next_char in ("*", "/"):
+            parts.append(cypher[start:index])
+            if next_char == "*":
+                close_index = cypher.find("*/", index + 2)
+                index = len(cypher) if close_index == -1 else close_index + 2
+            else:
+                newline_index = cypher.find("\n", index + 2)
+                index = len(cypher) if newline_index == -1 else newline_index
+            parts.append(" ")
+            start = index
+            continue
+        if char in ("'", '"'):
+            parts.append(cypher[start:index])
+            index = _skip_cypher_quoted(cypher, index, char)
+            parts.append("''")
+            start = index
+            continue
+        if char == "`":
+            index = _skip_cypher_quoted(cypher, index, char)
+            continue
+        index += 1
+    parts.append(cypher[start:])
+    return "".join(parts)
+
+
 def undeclared_cypher_parameters(cypher: str, parameters: list[ToolParamDef]) -> list[str]:
     """Cypher ``$parameters`` not declared in the tool's parameter list.
 

@@ -759,32 +759,473 @@ async def test_call_tool_query_allows_small_bounded_scan():
     execute.assert_awaited_once()
 
 
-async def test_call_tool_query_rejects_neo4j_performance_warning():
+@pytest.mark.parametrize(
+    ("warning", "policy", "rejected"),
+    [
+        ("The query contains a cartesian product", "reject", True),
+        # Sized from the plan under the default policy, and this plan has none.
+        ("The query contains a cartesian product", "size", False),
+        ("The query contains a cartesian product", "allow", False),
+        ("The provided pattern is unbounded, consider adding an upper limit", "size", True),
+        ("The provided pattern is unbounded, consider adding an upper limit", "allow", True),
+    ],
+)
+async def test_call_tool_query_rejects_a_performance_warning(warning, policy, rejected):
     from reporting.services.query_validator import ValidationResult
 
     plan = {"operatorType": "ProduceResults", "args": {"EstimatedRows": 1}, "children": []}
-    execute = AsyncMock()
+    execute = AsyncMock(return_value=([], ""))
     with (
         patch(
             "reporting.services.mcp_builtins.graph.validate_query",
             new_callable=AsyncMock,
-            return_value=ValidationResult(
-                warnings=["The query contains a cartesian product"],
-                performance_warnings=["The query contains a cartesian product"],
-                plan=plan,
-            ),
+            return_value=ValidationResult(warnings=[warning], performance_warnings=[warning], plan=plan),
         ),
         patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
         patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", policy),
     ):
         server = _build_mcp_server()
         result = await _call_tool(server, "graph__query", {"query": "MATCH (a), (b) RETURN a, b"})
         data = json.loads(result[0].text)
 
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    if rejected:
+        assert data["performance_warnings"] == [warning]
+        assert data["plan"] == plan
+        execute.assert_not_awaited()
+    else:
+        execute.assert_awaited_once()
+
+
+def _neo4j_operator(operator_type: str, rows: float, details: str = "", children: list | None = None) -> dict:
+    return {
+        "operatorType": f"{operator_type}@neo4j",
+        "args": {"EstimatedRows": rows, "Details": details},
+        "children": children or [],
+    }
+
+
+# Two lookups of one node each, joined: the cheapest cartesian product there is.
+_NEO4J_CARTESIAN_OF_LOOKUPS = _neo4j_operator(
+    "ProduceResults",
+    1,
+    children=[
+        _neo4j_operator(
+            "CartesianProduct",
+            1,
+            children=[
+                _neo4j_operator("NodeIndexSeek", 1, "a:Big(key) WHERE key = 1"),
+                _neo4j_operator("NodeIndexSeek", 1, "b:Big(key) WHERE key = 2"),
+            ],
+        )
+    ],
+)
+# Two scans of 1,000 nodes each: a million rows.
+_NEO4J_CARTESIAN_OF_SCANS = _neo4j_operator(
+    "CartesianProduct",
+    1_000_000,
+    children=[_neo4j_operator("NodeByLabelScan", 1_000, "a:A"), _neo4j_operator("NodeByLabelScan", 1_000, "b:B")],
+)
+# A scan of 50 joined to a lookup: 50 rows.
+_NEO4J_CARTESIAN_OF_SCAN_AND_LOOKUP = _neo4j_operator(
+    "CartesianProduct",
+    50,
+    children=[_neo4j_operator("NodeByLabelScan", 50, "a:A"), _neo4j_operator("NodeIndexSeek", 1, "b:Big")],
+)
+
+
+# As Neo4j plans `MATCH (a:A), (b:B) RETURN a, b`: the product's rows reach
+# ProduceResults too. Two scans of 50,000 nodes each, under the row limit alone.
+_NEO4J_RESULTS_OF_SCANS = _neo4j_operator(
+    "ProduceResults",
+    2_500_000_000,
+    children=[
+        _neo4j_operator(
+            "CartesianProduct",
+            2_500_000_000,
+            children=[
+                _neo4j_operator("NodeByLabelScan", 50_000, "a:A"),
+                _neo4j_operator("NodeByLabelScan", 50_000, "b:B"),
+            ],
+        )
+    ],
+)
+# A scan of 50,000 joined to a lookup Neo4j estimates at 100 rows: one row per lookup.
+_NEO4J_RESULTS_OF_SCAN_AND_LOOKUP = _neo4j_operator(
+    "ProduceResults",
+    5_000_000,
+    children=[
+        _neo4j_operator(
+            "CartesianProduct",
+            5_000_000,
+            children=[
+                _neo4j_operator("NodeByLabelScan", 50_000, "a:A"),
+                _neo4j_operator("NodeIndexSeek", 100, "b:Big(key) WHERE key = 1"),
+            ],
+        )
+    ],
+)
+# An expansion over the product of two small scans adds rows of its own.
+_NEO4J_EXPANSION_OVER_SCANS = _neo4j_operator(
+    "ProduceResults",
+    5_000_000,
+    children=[
+        _neo4j_operator(
+            "Expand(All)",
+            5_000_000,
+            "(a)-[:R]->(c)",
+            children=[
+                _neo4j_operator(
+                    "CartesianProduct",
+                    2_500,
+                    children=[
+                        _neo4j_operator("NodeByLabelScan", 50, "a:A"),
+                        _neo4j_operator("NodeByLabelScan", 50, "b:B"),
+                    ],
+                )
+            ],
+        )
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    ("plan", "policy", "rejected"),
+    [
+        (_NEO4J_CARTESIAN_OF_LOOKUPS, "size", False),
+        (_NEO4J_CARTESIAN_OF_SCAN_AND_LOOKUP, "size", False),
+        (_NEO4J_CARTESIAN_OF_SCANS, "size", True),
+        (_NEO4J_CARTESIAN_OF_LOOKUPS, "reject", True),
+        (_NEO4J_CARTESIAN_OF_SCANS, "allow", False),
+        (_NEO4J_RESULTS_OF_SCANS, "allow", False),
+        (_NEO4J_RESULTS_OF_SCANS, "size", True),
+        (_NEO4J_RESULTS_OF_SCAN_AND_LOOKUP, "size", False),
+        (_NEO4J_EXPANSION_OVER_SCANS, "allow", True),
+        (_NEO4J_EXPANSION_OVER_SCANS, "size", True),
+    ],
+)
+async def test_call_tool_query_judges_a_cartesian_product_by_its_policy(plan, policy, rejected):
+    from reporting.services import graph_engine
+    from reporting.services.query_validator import ValidationResult
+
+    warning = graph_engine.CARTESIAN_PRODUCT_WARNING
+    execute = AsyncMock(return_value=([], ""))
+    with (
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(warnings=[warning], performance_warnings=[warning], plan=plan),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", policy),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (a), (b) RETURN a, b"})
+        data = json.loads(result[0].text)
+
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    if rejected:
+        # An expansion is refused by the row limit, not as a product.
+        assert bool(data["cartesian_products"]) is (plan is not _NEO4J_EXPANSION_OVER_SCANS)
+        execute.assert_not_awaited()
+    else:
+        execute.assert_awaited_once()
+        # The warning is still returned with the results.
+        assert data["warnings"] == [warning]
+
+
+def test_cartesian_product_policy_setting_is_validated(monkeypatch):
+    from reporting import settings
+
+    monkeypatch.setenv("MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", "sometimes")
+    with pytest.raises(RuntimeError, match="must be one of: reject, size, allow"):
+        settings._cartesian_product_policy_from_env()
+    monkeypatch.setenv("MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", "reject")
+    assert settings._cartesian_product_policy_from_env() is settings.CartesianProductPolicy.REJECT
+
+
+_ARCADEDB_ALL_NODES_PLAN = {
+    "operatorType": "ArcadeDB.OpenCypher.Plan",
+    "args": {"string-representation": "Execution Plan:\n+ MATCH NODE (n)\n+ PROJECT RETURN n\n"},
+    "children": [],
+}
+_ARCADEDB_LABEL_SCAN_PLAN = {
+    "operatorType": "ArcadeDB.OpenCypher.Plan",
+    "args": {"string-representation": "Execution Plan:\n+ MATCH NODE (c:`CVE`) [filter: c.x = 1]\n"},
+    "children": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("plan", "counted", "count", "rejected"),
+    [
+        (_ARCADEDB_ALL_NODES_PLAN, None, 200_000, True),
+        (_ARCADEDB_ALL_NODES_PLAN, None, 50, False),
+        (_ARCADEDB_LABEL_SCAN_PLAN, "CVE", 50, False),
+        (_ARCADEDB_LABEL_SCAN_PLAN, "CVE", 200_000, True),
+    ],
+)
+async def test_call_tool_query_sizes_an_unestimated_arcadedb_scan_by_counting(plan, counted, count, rejected):
+    """ArcadeDB's fallback plans carry no estimates; the scan is as large as what it reads."""
+    from reporting.services.query_validator import ValidationResult
+
+    count_nodes = AsyncMock(return_value=count)
+    execute = AsyncMock(return_value=([], ""))
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=plan),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes", count_nodes),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[]),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (n) RETURN n"})
+        data = json.loads(result[0].text)
+
+    count_nodes.assert_awaited_once_with(counted)
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    if rejected:
+        assert data["unindexed_operators"][0]["estimated_rows"] == count
+        execute.assert_not_awaited()
+
+
+async def test_call_tool_query_rejects_an_arcadedb_scan_it_cannot_size():
+    from reporting.services.query_validator import ValidationResult
+
+    execute = AsyncMock()
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=_ARCADEDB_ALL_NODES_PLAN),
+        ),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes",
+            AsyncMock(side_effect=RuntimeError("timed out")),
+        ),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[]),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (n) RETURN n"})
+        data = json.loads(result[0].text)
+
     assert data["code"] == "query_plan_rejected"
-    assert data["performance_warnings"] == ["The query contains a cartesian product"]
-    assert data["plan"] == plan
+    assert data["unindexed_operators"] == [{"operator_type": "AllNodesScan", "details": "n", "estimated_rows": None}]
     execute.assert_not_awaited()
+
+
+def _arcadedb_text_plan(text: str) -> dict:
+    return {"operatorType": "ArcadeDB.OpenCypher.Plan", "args": {"string-representation": text}, "children": []}
+
+
+_BIG_KEY_INDEX = {
+    "name": "big_key",
+    "type": "RANGE",
+    "entity_type": "NODE",
+    "labels_or_types": ["Big"],
+    "properties": ["key"],
+}
+
+
+async def _guard_arcadedb(
+    text: str,
+    query: str,
+    *,
+    count: int = 150_000,
+    infer: bool = True,
+    policy: str = "size",
+    limit_bounds: bool = False,
+):
+    """Run graph__query on ArcadeDB with a plan text, a Big label of ``count`` nodes and an index on Big(key)."""
+    from reporting.services import graph_engine
+    from reporting.services.query_validator import ValidationResult
+
+    plan = _arcadedb_text_plan(text)
+    operators = graph_engine.plan_operators(plan, graph_engine.GraphEngine.ARCADEDB)
+    warnings = graph_engine.plan_performance_warnings(operators, [])
+    count_nodes = AsyncMock(return_value=count)
+    execute = AsyncMock(return_value=([], ""))
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(warnings=warnings, performance_warnings=warnings, plan=plan),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.count_nodes", count_nodes),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[_BIG_KEY_INDEX]),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", infer),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS", policy),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", limit_bounds),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": query})
+        data = json.loads(result[0].text)
+    return data, count_nodes, execute
+
+
+async def test_call_tool_query_does_not_read_a_plan_arcadedb_set_aside():
+    """`count(n)` is answered from the type's statistics; the scan printed below it never runs."""
+    text = (
+        "Using Count Push-Down\n\nExecution Plan:\n+ TYPE COUNT OPTIMIZATION (Big)\n\n"
+        "Using Cost-Based Query Optimizer (superseded by the count push-down above)\n\n"
+        "Physical Plan:\n+ NodeByLabelScan(n:Big) [cost=150000.00, rows=150000]\n"
+    )
+    data, count_nodes, execute = await _guard_arcadedb(text, "MATCH (n:Big) RETURN count(n)")
+    assert "code" not in data
+    count_nodes.assert_not_awaited()
+    execute.assert_awaited_once()
+
+
+async def test_call_tool_query_sizes_a_filtered_arcadedb_scan_by_what_it_reads():
+    """ArcadeDB's estimate for a filtered scan is what the filter keeps; the scan reads the whole label."""
+    text = "Physical Plan:\n+ NodeByLabelScan(n:Big) [filter: n.other = 1] [cost=15000.00, rows=15000]\n"
+    data, count_nodes, execute = await _guard_arcadedb(text, "MATCH (n:Big) WHERE n.other = 1 RETURN n")
+    assert data["code"] == "query_plan_rejected"
+    assert data["unindexed_operators"][0]["estimated_rows"] == 150_000
+    count_nodes.assert_awaited_once_with("Big")
+    execute.assert_not_awaited()
+
+
+_FALLBACK_LOOKUP = (
+    "Using Traditional Execution (Non-Optimized)\n\nExecution Plan:\n"
+    "+ DUMMY ROW (for standalone expressions)\n+ UNWIND [1,2,3] AS k\n+ MATCH NODE (n:Big)\n"
+    "+ PROJECT RETURN n.key\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "infer", "rejected"),
+    [
+        ("UNWIND [1, 2, 3] AS k MATCH (n:Big {key: k}) RETURN n.key", True, False),
+        ("UNWIND [1, 2, 3] AS k MATCH (n:Big {key: k}) RETURN n.key", False, True),
+        ("UNWIND [1, 2, 3] AS k MATCH (n:Big {other: k}) RETURN n.key", True, True),
+    ],
+)
+async def test_call_tool_query_reads_a_fallback_lookup_an_index_answers(query, infer, rejected):
+    data, _, execute = await _guard_arcadedb(_FALLBACK_LOOKUP, query, infer=infer)
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    assert execute.await_count == (0 if rejected else 1)
+
+
+async def test_call_tool_query_explain_reads_a_fallback_lookup_an_index_answers():
+    from reporting.services.query_validator import ValidationResult
+
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "arcadedb"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=_arcadedb_text_plan(_FALLBACK_LOOKUP)),
+        ),
+        patch(
+            "reporting.services.mcp_builtins.graph.reporting_neo4j.fetch_indexes",
+            AsyncMock(return_value=[_BIG_KEY_INDEX]),
+        ),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_INFER_INDEX_LOOKUPS", True),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(
+            server, "graph__explain", {"query": "UNWIND [1, 2, 3] AS k MATCH (n:Big {key: k}) RETURN n.key"}
+        )
+        data = json.loads(result[0].text)
+
+    assert [o["operator_type"] for o in data["operators"]][2] == "NodeIndexSeek"
+
+
+_LIMITED_SCAN = (
+    "Physical Plan:\n+ NodeByLabelScan(n:Big) [cost=150000.00, rows=150000]\n\n"
+    "Steps After the Optimized Match:\n+ PROJECT RETURN n\n+ LIMIT 5\n+ FINAL PROJECTION [n]\n"
+)
+
+
+@pytest.mark.parametrize(("limit_bounds", "rejected"), [(False, True), (True, False)])
+async def test_call_tool_query_bounds_an_arcadedb_scan_by_its_limit_when_configured(limit_bounds, rejected):
+    data, count_nodes, execute = await _guard_arcadedb(
+        _LIMITED_SCAN, "MATCH (n:Big) RETURN n LIMIT 5", limit_bounds=limit_bounds
+    )
+    assert (data.get("code") == "query_plan_rejected") is rejected
+    assert execute.await_count == (0 if rejected else 1)
+    count_nodes.assert_not_awaited()
+
+
+async def test_call_tool_query_does_not_bound_a_filtered_arcadedb_scan_by_its_limit():
+    text = (
+        "Physical Plan:\n+ NodeByLabelScan(n:Big) [filter: n.other = 99] [cost=15000.00, rows=15000]\n\n"
+        "Steps After the Optimized Match:\n+ PROJECT RETURN n\n+ LIMIT 5\n"
+    )
+    data, count_nodes, _ = await _guard_arcadedb(text, "MATCH (n:Big {other: 99}) RETURN n LIMIT 5", limit_bounds=True)
+    assert data["code"] == "query_plan_rejected"
+    count_nodes.assert_awaited_once_with("Big")
+
+
+async def test_call_tool_query_leaves_neo4j_limits_to_neo4j():
+    """Neo4j's own estimates already account for a LIMIT; the setting changes nothing there."""
+    from reporting.services.query_validator import ValidationResult
+
+    plan = {
+        "operatorType": "ProduceResults@neo4j",
+        "args": {"EstimatedRows": 5},
+        "children": [{"operatorType": "NodeByLabelScan@neo4j", "args": {"EstimatedRows": 150_000, "Details": "n:Big"}}],
+    }
+    execute = AsyncMock(return_value=([], ""))
+    with (
+        patch("reporting.services.mcp_builtins.graph.settings.GRAPH_DB_ENGINE", "neo4j"),
+        patch(
+            "reporting.services.mcp_builtins.graph.validate_query",
+            new_callable=AsyncMock,
+            return_value=ValidationResult(plan=plan),
+        ),
+        patch("reporting.services.mcp_builtins.graph.reporting_neo4j.run_query_streamed", execute),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_REJECT_UNINDEXED", True),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_UNINDEXED_MAX_ESTIMATED_ROWS", 100_000),
+        patch("reporting.services.mcp_builtins.graph.settings.MCP_GRAPH_QUERY_LIMIT_BOUNDS_SCANS", True),
+    ):
+        server = _build_mcp_server()
+        result = await _call_tool(server, "graph__query", {"query": "MATCH (n:Big) RETURN n LIMIT 5"})
+        data = json.loads(result[0].text)
+
+    assert data["code"] == "query_plan_rejected"
+    execute.assert_not_awaited()
+
+
+async def test_call_tool_query_joins_arcadedb_lookups_whatever_their_estimate():
+    """ArcadeDB estimates an equality lookup at a tenth of its type; a lookup still counts as one row."""
+    text = (
+        "Physical Plan:\n+ CartesianProduct [compact buffer] [cost=112548010.00, rows=225000000]\n"
+        "  + NodeIndexSeek(a:Big) [index=big_key, key=1, filter: a.key = 1, cost=1505.00, rows=15000]\n"
+        "  + NodeIndexSeek(b:Big) [index=big_key, key=2, filter: b.key = 2, cost=1505.00, rows=15000]\n"
+    )
+    query = "MATCH (a:Big {key: 1}), (b:Big {key: 2}) RETURN a.key, b.key"
+    data, _, execute = await _guard_arcadedb(text, query)
+    assert "code" not in data
+    execute.assert_awaited_once()
+    data, _, execute = await _guard_arcadedb(text, query, policy="reject")
+    assert data["code"] == "query_plan_rejected"
 
 
 async def test_call_tool_query_can_allow_a_risky_plan_by_configuration():
@@ -908,6 +1349,7 @@ async def test_call_tool_explain_returns_plan():
         data = json.loads(result[0].text)
         assert data["plan"] == plan
         assert data["warnings"] == ["unindexed scan"]
+        assert data["operators"] == [{"operator_type": "NodeByLabelScan", "details": None, "estimated_rows": None}]
 
 
 async def test_call_tool_explain_blocks_invalid_query_before_planning():

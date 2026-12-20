@@ -22,6 +22,7 @@ works that way*.
 | `QV` | [Query validation](query-validation.md) | The three validator layers and the fuzzing corpus |
 | `AUTH` | [Authentication](authentication.md) | Identity resolution and the OIDC configuration guards |
 | `UI` | [Frontend state](frontend-state.md) | StrictMode, derived state, the effect lint rule |
+| `GE` | [Graph engines](graph-engines.md) | Neo4j and ArcadeDB: the engine setting, element ids, plan reading, the dev lockdown |
 
 ## Finding a decision
 

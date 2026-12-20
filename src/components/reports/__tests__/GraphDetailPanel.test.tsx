@@ -10,7 +10,7 @@ describe('GraphDetailPanel', () => {
         type="node"
         data={{
           id: 'domain-alert-id',
-          neo4j_id: 42,
+          neo4j_id: '#12:42',
           labels: ['GitHubDependabotAlert'],
           properties: {
             id: 'domain-alert-id',
@@ -26,8 +26,8 @@ describe('GraphDetailPanel', () => {
     expect(screen.getByText('Properties')).toBeInTheDocument();
     expect(screen.getAllByText('Key')).toHaveLength(2);
     expect(screen.getAllByText('Value')).toHaveLength(2);
-    expect(screen.getByText('Neo4j ID')).toBeInTheDocument();
-    expect(screen.getByText('42')).toBeInTheDocument();
+    expect(screen.getByText('Element ID')).toBeInTheDocument();
+    expect(screen.getByText('#12:42')).toBeInTheDocument();
     expect(screen.getByText('domain-alert-id')).toBeInTheDocument();
     expect(screen.getByText('openssl')).toBeInTheDocument();
     expect(screen.getByRole('list')).toBeInTheDocument();
