@@ -330,7 +330,7 @@ config field must be `True` to validate (used for explicit acknowledgements).
 **Cartography sync** is a bundled workflow plugin, `seizu-cartography-worker-plugin`.
 It holds the module registry, which is the security boundary (WF-003). The image that
 runs cartography, from `mappedsky/seizu-cartography-worker`, installs the same package
-and enforces it ([WF-026](docs/root/dev/decisions/wf/wf-026.md)). Change either in its
+and enforces it, for its own exact version only ([WF-026](docs/root/dev/decisions/wf/wf-026.md)). Change either in its
 own repository; nothing here imports the plugin or lists cartography's modules. To ship
 another cartography, move the plugin in `uv.lock` and both cartography images in
 `docker-compose.yml` together (`tests/unit/cartography_versions_test.py`). Docs:

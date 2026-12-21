@@ -25,7 +25,9 @@ workflow ── cartography_sync activity ──> Temporal server
 | The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package; can be upgraded |
 | Cartography and the worker | [seizu-cartography-worker](https://github.com/mappedsky/seizu-cartography-worker), published as `ghcr.io/mappedsky/seizu-cartography-worker` | Yours to choose |
 
-Both are versioned by the cartography release they are for, such as `0.145.0`, with a fourth number for later fixes to the same release. **Run a plugin and a worker for the same cartography release.** Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
+Both are versioned by the cartography release they are for, such as `0.145.0`, with a fourth number for later fixes to the same release. **The worker runs only what the same version of the plugin sent**, all four numbers included, so a saved sync never runs with another version's options and defaults. Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
+
+**Upgrade the two together.** Until both are on the new version, a sync fails at its next module run, with an error naming both versions. The next scheduled run after the upgrade works as usual; run the workflow by hand if you can't wait for it.
 
 ## Setting it up
 
@@ -39,18 +41,16 @@ To limit what syncs may run, set `CARTOGRAPHY_ENABLED_MODULES` on Seizu's web se
 
 Newer than the one your Seizu release includes, for example:
 
-1. Build an image with the plugin for that release, and use it for Seizu's web service and Temporal worker:
+1. Build an image with the plugin version for that release, and use it for Seizu's web service and Temporal worker:
 
    ```dockerfile
    FROM ghcr.io/mappedsky/seizu:<version>
    USER root
-   RUN uv pip install --system seizu-cartography-worker-plugin==<cartography release>
+   RUN uv pip install --system seizu-cartography-worker-plugin==<version>
    USER seizu
    ```
 
-2. Run `ghcr.io/mappedsky/seizu-cartography-worker` with the tag for that release.
-
-They need not be deployed at the same moment. The worker refuses a module or option it does not have, and the run's error names both versions. A worker newer than the plugin keeps running the modules the plugin knows.
+2. In the same deployment, run `ghcr.io/mappedsky/seizu-cartography-worker` with the same tag.
 
 ## Configuring a scheduled sync
 
@@ -80,6 +80,7 @@ On Seizu's **web service** and **Temporal worker**:
 | `CARTOGRAPHY_TASK_QUEUE` | `seizu-cartography` | The task queue the cartography worker polls |
 | `CARTOGRAPHY_MODULE_TIMEOUT_SECONDS` | `3600` | Default limit for one module run |
 | `CARTOGRAPHY_MODULE_WAIT_SECONDS` | `3600` | How long a run waits for an overlapping run of the same module |
+| `CARTOGRAPHY_QUEUE_WAIT_SECONDS` | `600` | How long a module run waits for a cartography worker to pick it up, on each attempt. The sync then fails |
 | `CARTOGRAPHY_SYNC_RETRY_ATTEMPTS` | `2` | Attempts per module run; configuration errors never retry |
 
 The worker's own settings are in [its README](https://github.com/mappedsky/seizu-cartography-worker#configuration).
@@ -94,8 +95,8 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 
 | Symptom | What to check |
 |---|---|
-| A run waits and never starts | A cartography worker is running, and `CARTOGRAPHY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides |
-| `unknown cartography module` or `does not allow param`, naming two versions | The plugin and the worker are for different cartography releases |
+| `no cartography worker picked up module` | A cartography worker is running, and `CARTOGRAPHY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides. If it only restarts slowly, raise `CARTOGRAPHY_QUEUE_WAIT_SECONDS` |
+| `not run: Seizu has seizu-cartography-worker-plugin …` | The plugin and the worker are different versions. Finish the upgrade |
 | `is not in this worker's CARTOGRAPHY_ENABLED_MODULES allowlist` | The setting differs between Seizu and the cartography worker |
 | `requires env vars not set on the sync worker` | The module's credentials on the cartography worker |
 

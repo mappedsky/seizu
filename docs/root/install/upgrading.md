@@ -40,7 +40,10 @@ cartography release. Your saved workflows, settings, credentials and mounts stay
 3. If you built the image from Seizu's repository (`Dockerfile.cartography`,
    `make build_cartography_worker`), build it from the worker's repository instead.
 
-Seizu and the worker can be upgraded in either order; the former image keeps running syncs.
+Upgrade Seizu and the worker in the same deployment. The new worker refuses runs from the former Seizu.
+The former worker doesn't check versions and would keep running syncs from the new one, so don't leave
+it in place. From here on, the plugin in Seizu and the worker must always be
+[the same version](cartography-sync.md).
 
 ### Query results identify nodes by element id
 
