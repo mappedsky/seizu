@@ -19,16 +19,13 @@ sandbox and must not import it. See ``docs/root/dev/workflow-plugins.md``.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from reporting.schema.report_config import ActionConfigFieldDef
 from reporting.temporal_workflows import WorkflowInputContext, WorkflowSpec
 from reporting.temporal_workflows.shared import STATUS_COMPLETED, STATUS_COMPLETED_WITH_ERRORS
-
-if TYPE_CHECKING:
-    from temporalio.client import Client
 
 __all__ = [
     "API_VERSION",
@@ -38,7 +35,6 @@ __all__ = [
     "ActionConfigFieldDef",
     "WorkflowInputContext",
     "WorkflowPlugin",
-    "WorkflowPluginHost",
     "WorkflowSpec",
 ]
 
@@ -48,17 +44,6 @@ ENTRY_POINT_GROUP = "seizu.workflow_plugins"
 
 def _none() -> Sequence[Any]:
     return ()
-
-
-@dataclass(frozen=True)
-class WorkflowPluginHost:
-    """What Seizu lends a plugin's ``refresh`` hook."""
-
-    # Returns the process's shared Temporal client. Never close it.
-    temporal_client: Callable[[], Awaitable[Client]]
-    # The queue the Seizu Temporal worker polls, where the plugin's own
-    # workflows and activities run.
-    task_queue: str
 
 
 @dataclass(frozen=True)
@@ -77,9 +62,3 @@ class WorkflowPlugin:
     # workflows, and any ``@activity.defn`` functions to run in that worker.
     temporal_workflows: Callable[[], Sequence[type]] = _none
     temporal_activities: Callable[[], Sequence[Callable[..., Any]]] = _none
-    # Keeps state the synchronous ``config_fields`` and ``config_validator``
-    # callables read, such as what a remote worker supports. Awaited in every
-    # web and Temporal worker process, at startup and then every
-    # ``refresh_seconds``. It may raise: the failure is logged and retried.
-    refresh: Callable[[WorkflowPluginHost], Awaitable[None]] | None = None
-    refresh_seconds: float = 300.0

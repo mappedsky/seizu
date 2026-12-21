@@ -3,7 +3,7 @@ import base64
 import os
 import secrets
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
@@ -44,14 +44,7 @@ from reporting.routes import toolsets as toolsets_routes
 from reporting.routes import users as users_routes
 from reporting.routes import validate as validate_routes
 from reporting.routes import workflows as workflows_routes
-from reporting.services import (
-    encryption,
-    oauth_client,
-    report_store,
-    reporting_neo4j,
-    telemetry,
-    workflow_plugin_refresh,
-)
+from reporting.services import encryption, oauth_client, report_store, reporting_neo4j, telemetry
 from reporting.services.chat_graph import (
     close_chat_checkpoints,
     initialize_chat_checkpoints,
@@ -323,7 +316,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # After startup, not in it: building can take long, and a worker that has
     # not finished starting is restarted by gunicorn (STO-021).
     search_indexes = asyncio.create_task(report_store.maintain_search_indexes(), name="search-indexes")
-    plugin_refresh = asyncio.create_task(workflow_plugin_refresh.run(), name="workflow-plugin-refresh")
     try:
         mcp_session_manager = getattr(app.state, "mcp_session_manager", None)
         if mcp_session_manager is not None:
@@ -333,8 +325,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
     finally:
         search_indexes.cancel()
-        plugin_refresh.cancel()
-        await asyncio.gather(search_indexes, plugin_refresh, return_exceptions=True)
+        with suppress(asyncio.CancelledError):
+            await search_indexes
         if settings.CHAT_ENABLED:
             await close_chat_checkpoints()
 
