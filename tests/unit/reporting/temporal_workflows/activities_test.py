@@ -42,6 +42,7 @@ from reporting.temporal_workflows.shared import (
     CiFixInput,
     CodeWorkflowInputRequest,
     CodeWorkflowOutputRequest,
+    ConfiguredActivityInput,
     ConfiguredQueryInput,
     ConfiguredWorkflowInvocation,
     ConflictFixInput,
@@ -308,6 +309,28 @@ async def test_load_configured_workflow_resolves_code_workflow_row_requirement(m
     assert migrated.code_workflow_name == "cartography_sync"
     assert result.stages[1].activities[0].requires_rows is True
     assert result.stages[1].activities[0].code_workflow_name == "cve_repo_report"
+
+
+async def test_load_configured_workflow_names_a_type_nothing_installed_provides(mocker):
+    # A stored workflow outlives the plugin that provided its activity type.
+    item = _workflow_item(
+        stages=[{"activities": [{"type": "removed_plugin_sync", "output": "sync", "parameters": {}}]}],
+    )
+    mocker.patch(
+        "reporting.temporal_workflows.activities.report_store.get_scheduled_query",
+        mocker.AsyncMock(return_value=item),
+    )
+    # Loads, because only a failure after that is recorded on the workflow.
+    loaded = await load_configured_workflow(ConfiguredWorkflowInvocation(workflow_id="workflow-1"))
+    activity = loaded.stages[0].activities[0]
+    assert (activity.type, activity.code_workflow_name, activity.maximum_attempts) == ("removed_plugin_sync", None, 1)
+    with pytest.raises(ApplicationError, match="removed_plugin_sync.*installed workflow plugin") as raised:
+        await execute_configured_activity(
+            ConfiguredActivityInput(
+                workflow_id="workflow-1", activity_type="removed_plugin_sync", output_id="sync", parameters={}
+            )
+        )
+    assert raised.value.non_retryable is True
 
 
 async def test_normalize_code_workflow_output_reports_partial_failure(mocker):

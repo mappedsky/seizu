@@ -1245,6 +1245,8 @@ export default function WorkflowDialog({
       .filter(([output, sourceStage]) => output && sourceStage < stageIndex)
       .map(([output]) => output);
     const inputDisabled = availableOutputs.length === 0;
+    const typeUnavailable =
+      Boolean(activity.type) && !activityTypes.includes(activity.type);
     const settingFields = fields.filter(
       (field) => field.type !== 'parameters' && field.type !== 'module_runs',
     );
@@ -1356,8 +1358,20 @@ export default function WorkflowDialog({
                   {type}
                 </MenuItem>
               ))}
+              {typeUnavailable && (
+                <MenuItem value={activity.type} disabled>
+                  {activity.type}
+                </MenuItem>
+              )}
             </Select>
           </FormControl>
+          {typeUnavailable && (
+            <Alert severity="warning" sx={{ mt: 1 }}>
+              Nothing installed provides this activity type. If it comes from a
+              workflow plugin, the plugin is not installed or is disabled. Runs
+              of this workflow fail until it is available.
+            </Alert>
+          )}
           {definition?.description && (
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
               {definition.description}

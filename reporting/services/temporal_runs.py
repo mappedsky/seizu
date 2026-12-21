@@ -30,7 +30,7 @@ from reporting.schema.report_config import (
     WorkflowRunDetail,
     WorkflowRunSummary,
 )
-from reporting.temporal_workflows import WORKFLOW_REGISTRY
+from reporting.temporal_workflows import workflow_registry
 
 if TYPE_CHECKING:
     import temporalio.api.common.v1
@@ -108,7 +108,7 @@ def workflow_id_matches(sq_id: str, workflow_id: str) -> bool:
     ):
         return True
     parts = workflow_id.split(":", 3)
-    return len(parts) == 4 and parts[0] == "seizu" and parts[1] in WORKFLOW_REGISTRY and parts[2] == sq_id
+    return len(parts) == 4 and parts[0] == "seizu" and parts[1] in workflow_registry() and parts[2] == sq_id
 
 
 def _workflow_name(workflow_id: str, configured_name: str | None = None) -> str:
@@ -245,7 +245,7 @@ async def list_workflow_runs(
 
     if '"' in sq_id or "\\" in sq_id:
         return []
-    prefixes = [f"seizu:{name}:{sq_id}:" for name in sorted(WORKFLOW_REGISTRY)]
+    prefixes = [f"seizu:{name}:{sq_id}:" for name in sorted(workflow_registry())]
     if watch_polling:
         # Watch schedules now use a separate poll workflow. Only its triggered
         # child has the :run: prefix, so poll executions never enter this list.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -25,9 +24,10 @@ from reporting.services import model_profiles, report_store, workflow_schedules
 from reporting.services.activity_config import config_json_schema, validate_config
 from reporting.services.query_validator import validate_query
 from reporting.temporal_workflows import (
-    WORKFLOW_REGISTRY,
     enabled_workflow_names,
     get_enabled_workflow_spec,
+    get_workflow_spec,
+    workflow_registry,
 )
 
 LEGACY_QUERY_OUTPUT = "query"
@@ -86,42 +86,6 @@ def _legacy_stages(item: ScheduledQueryItem | ScheduledQueryVersion) -> list[Wor
     return stages
 
 
-def _migrate_cartography_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
-    """Convert a superseded cartography config (modules/pipeline) to module_runs.
-
-    Materializes the previously-implicit create-indexes (first) and analysis
-    (last) runs so migrated schedules keep their behavior. A pipeline's
-    within-stage parallelism is conservatively flattened to sequential order —
-    parallelism now belongs to top-level workflow stages. Unparseable configs
-    are returned untouched; validation and dispatch report them clearly.
-    """
-    if "module_runs" in parameters:
-        return parameters
-    modules = parameters.get("modules")
-    pipeline = parameters.get("pipeline")
-    runs: list[dict[str, Any]] | None = None
-    if isinstance(modules, list) and modules and all(isinstance(module, str) for module in modules):
-        runs = [{"module": module, "params": {}} for module in modules]
-    elif isinstance(pipeline, str) and pipeline.strip():
-        try:
-            runs = [
-                {"module": run["module"], "params": dict(run.get("params") or {})}
-                for stage in json.loads(pipeline)["stages"]
-                for run in stage["runs"]
-            ]
-        except (json.JSONDecodeError, TypeError, KeyError):
-            runs = None
-    if runs is None:
-        return parameters
-    migrated = {key: value for key, value in parameters.items() if key not in ("modules", "pipeline")}
-    migrated["module_runs"] = [
-        {"module": "create-indexes", "params": {}},
-        *runs,
-        {"module": "analysis", "params": {}},
-    ]
-    return migrated
-
-
 def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
     """Read-time migration of the superseded ``workflow`` dispatcher shape.
 
@@ -135,9 +99,9 @@ def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
         return activity
     parameters = dict(activity.parameters)
     workflow_name = parameters.pop("workflow", None)
-    if not isinstance(workflow_name, str) or workflow_name not in WORKFLOW_REGISTRY:
+    spec = get_workflow_spec(workflow_name) if isinstance(workflow_name, str) else None
+    if spec is None:
         return activity
-    spec = WORKFLOW_REGISTRY[workflow_name]
     if not spec.requires_rows:
         # The old dispatcher's base schema always exposed max_rows and
         # query_return_attribute, regardless of whether the selected workflow
@@ -147,9 +111,9 @@ def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
         # input by the strict activity config model.
         parameters.pop("max_rows", None)
         parameters.pop("query_return_attribute", None)
-    if workflow_name == "cartography_sync":
-        parameters = _migrate_cartography_parameters(parameters)
-    return activity.model_copy(update={"type": workflow_name, "parameters": parameters})
+    if spec.migrate_parameters is not None:
+        parameters = spec.migrate_parameters(parameters)
+    return activity.model_copy(update={"type": spec.name, "parameters": parameters})
 
 
 def normalized_stages(item: ScheduledQueryItem | ScheduledQueryVersion) -> list[WorkflowStage]:
@@ -347,7 +311,7 @@ def activity_definitions() -> dict[str, dict[str, Any]]:
     # Reject collisions against every registered workflow, enabled or not: a
     # module named after a disabled workflow would look valid in the editor
     # but be classified as that child workflow at dispatch and fail at runtime.
-    collisions = set(definitions) & set(WORKFLOW_REGISTRY)
+    collisions = set(definitions) & set(workflow_registry())
     if collisions:
         raise ValueError(f"Activity modules collide with code-defined workflow names: {sorted(collisions)}")
     for name in enabled_workflow_names():
@@ -412,7 +376,10 @@ async def validate_definition(body: CreateWorkflowRequest) -> str | None:
             label = f"Stage {stage_position} activity {activity_position} ('{activity.type}')"
             definition = definitions.get(activity.type)
             if definition is None:
-                return f"{label} has an unknown type. Valid types: {sorted(definitions)}."
+                return (
+                    f"{label} has an unknown type. If a workflow plugin provides it, the plugin is not"
+                    f" installed or is disabled. Valid types: {sorted(definitions)}."
+                )
             if bool(definition["input_required"]) and activity.input is None:
                 return f"{label} requires an input."
             config_fields = [ActionConfigFieldDef.model_validate(field) for field in definition["config_fields"]]
@@ -559,4 +526,6 @@ def project_legacy_version(version: ScheduledQueryVersion) -> ScheduledQueryVers
 
 
 def has_code_workflow(item: ScheduledQueryItem | ScheduledQueryVersion) -> bool:
-    return any(activity.type in WORKFLOW_REGISTRY for stage in normalized_stages(item) for activity in stage.activities)
+    return any(
+        activity.type in workflow_registry() for stage in normalized_stages(item) for activity in stage.activities
+    )

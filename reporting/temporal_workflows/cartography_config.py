@@ -14,6 +14,7 @@ activities in one top-level workflow stage. Structural stages
 explicitly.
 """
 
+import json
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -187,3 +188,39 @@ def build_input(context: WorkflowInputContext) -> CartographySyncInput:
         retry_attempts=settings.CARTOGRAPHY_SYNC_RETRY_ATTEMPTS,
         stop_on_failure=context.action_config.get("stop_on_failure") is True,
     )
+
+
+def migrate_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
+    """Convert a superseded cartography config (modules/pipeline) to module_runs.
+
+    Materializes the previously-implicit create-indexes (first) and analysis
+    (last) runs so migrated schedules keep their behavior. A pipeline's
+    within-stage parallelism is conservatively flattened to sequential order —
+    parallelism now belongs to top-level workflow stages. Unparseable configs
+    are returned untouched; validation and dispatch report them clearly.
+    """
+    if "module_runs" in parameters:
+        return parameters
+    modules = parameters.get("modules")
+    pipeline = parameters.get("pipeline")
+    runs: list[dict[str, Any]] | None = None
+    if isinstance(modules, list) and modules and all(isinstance(module, str) for module in modules):
+        runs = [{"module": module, "params": {}} for module in modules]
+    elif isinstance(pipeline, str) and pipeline.strip():
+        try:
+            runs = [
+                {"module": run["module"], "params": dict(run.get("params") or {})}
+                for stage in json.loads(pipeline)["stages"]
+                for run in stage["runs"]
+            ]
+        except (json.JSONDecodeError, TypeError, KeyError):
+            runs = None
+    if runs is None:
+        return parameters
+    migrated = {key: value for key, value in parameters.items() if key not in ("modules", "pipeline")}
+    migrated["module_runs"] = [
+        {"module": "create-indexes", "params": {}},
+        *runs,
+        {"module": "analysis", "params": {}},
+    ]
+    return migrated

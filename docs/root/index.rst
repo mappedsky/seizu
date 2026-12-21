@@ -82,6 +82,7 @@ Documentation
     dev/test
     dev/query-validation
     dev/sandbox-image-protocol
+    dev/workflow-plugins
     dev/decisions/index
     dev/contributing
 

@@ -50,7 +50,7 @@ from reporting.services.reporting_neo4j import (
     run_query_bounded_with_retry,
 )
 from reporting.services.schedule_spec import schedule_due
-from reporting.temporal_workflows import WORKFLOW_REGISTRY, WorkflowInputContext, get_enabled_workflow_spec
+from reporting.temporal_workflows import WorkflowInputContext, get_enabled_workflow_spec, get_workflow_spec
 from reporting.temporal_workflows.shared import (
     AgentChatInput,
     AgentChatResult,
@@ -122,6 +122,15 @@ async def _run_agent_activity(
         raise ApplicationError(str(exc), non_retryable=True) from exc
 
 
+def _activity_retry_attempts(activity_type: str) -> int:
+    try:
+        return scheduled_query_modules.get_activity_retry_attempts(activity_type)
+    except KeyError:
+        # Nothing installed provides it. Left to execute_configured_activity,
+        # because a failure to load a workflow is not recorded on it.
+        return 1
+
+
 @activity.defn
 async def load_configured_workflow(
     invocation: "ConfiguredWorkflowInvocation",
@@ -168,7 +177,7 @@ async def load_configured_workflow(
             if value.type == "query":
                 parameters.setdefault("max_rows", settings.WORKFLOW_QUERY_MAX_ROWS)
                 parameters.setdefault("max_bytes", settings.WORKFLOW_RESULT_MAX_BYTES)
-            code_spec = WORKFLOW_REGISTRY.get(value.type)
+            code_spec = get_workflow_spec(value.type)
             activities.append(
                 ConfiguredActivity(
                     type=value.type,
@@ -181,7 +190,7 @@ async def load_configured_workflow(
                     maximum_attempts=(
                         3
                         if value.type in ("query", "workflow") or code_spec is not None
-                        else scheduled_query_modules.get_activity_retry_attempts(value.type)
+                        else _activity_retry_attempts(value.type)
                     ),
                     code_workflow_name=code_spec.name if code_spec is not None else None,
                 )
@@ -291,7 +300,15 @@ async def execute_configured_query(input: ConfiguredQueryInput) -> ConfiguredAct
 
 @activity.defn
 async def execute_configured_activity(input: ConfiguredActivityInput) -> ConfiguredActivityOutput:
-    module = scheduled_query_modules.get_module(input.activity_type)
+    try:
+        module = scheduled_query_modules.get_module(input.activity_type)
+    except KeyError:
+        raise ApplicationError(
+            f"Unknown activity type '{input.activity_type}': no workflow, activity module or installed workflow"
+            " plugin provides it",
+            type="UnknownActivityType",
+            non_retryable=True,
+        ) from None
     input_value = input.input_value
     if isinstance(input_value, list):
         configured_max_rows = input.parameters.get("max_rows")

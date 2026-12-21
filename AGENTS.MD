@@ -304,11 +304,20 @@ changing the lifecycle, what is bound, or result-file routing.** Docs:
 `ConfiguredWorkflow` (`configured_workflow.py`) runs ordered stages
 sequentially, with parallel activities per stage that publish named outputs
 consumable by later stages. Workflows are deterministic — **all I/O belongs in
-`activities.py`** (WF-001). Each code-defined workflow in `WORKFLOW_REGISTRY`
+`activities.py`** (WF-001). Each code-defined workflow in `workflow_registry()`
 is its own top-level activity type (WF-002), may declare `config_fields`, a
 `config_validator` and `requires_rows`, and is allowlisted by
 `TEMPORAL_ENABLED_WORKFLOWS`. Docs: `docs/root/install/workflows.md`,
 `docs/root/install/built-in-workflows.md`.
+
+**Workflow plugins** (`reporting/workflow_plugins.py` is the whole API;
+`temporal_workflows/plugin_loader.py` loads them): installed distributions add
+workflows through the `seizu.workflow_plugins` entry point group. Unrelated to
+Agent Plugins, so always say "workflow plugin". Read the registry through
+`workflow_registry()`, never at import time, and move `API_VERSION` when an
+exported name changes incompatibly
+([WF-025](docs/root/dev/decisions/wf/wf-025.md)). Docs:
+`docs/root/dev/workflow-plugins.md`.
 
 Housekeeping jobs (session reap, remediation reconcile, graph sync) run on
 fixed-id Schedules built and reconciled by `services/fixed_schedules.py`; each

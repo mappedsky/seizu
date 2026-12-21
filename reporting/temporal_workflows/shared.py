@@ -13,6 +13,7 @@ from typing import Any
 # it deliberately chose not to raise for (e.g. a per-dependency remediation
 # error, a cartography module failure) — as opposed to "completed", meaning
 # every unit of work the workflow reports on actually succeeded.
+STATUS_COMPLETED = "completed"
 STATUS_COMPLETED_WITH_ERRORS = "completed_with_errors"
 
 

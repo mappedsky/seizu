@@ -11,8 +11,9 @@ This module is imported by the web process for the activity config schema, so
 it must stay free of ``temporalio`` (and other heavy) imports.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from cartography_sync.shared import STATUS_COMPLETED, CartographySyncResult
@@ -99,6 +100,9 @@ class WorkflowSpec:
     # "completed". Workflows without one (the dict[str, Any] default output
     # type) are assumed always fully successful when they return at all.
     summarize_output: Callable[[Any], str] | None = None
+    # Rewrites the parameters of an activity stored in a superseded shape. Runs
+    # on read, so it must leave current parameters unchanged and never raise.
+    migrate_parameters: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def build_input(self, context: WorkflowInputContext) -> object:
         return self.input_factory(context)
@@ -117,6 +121,12 @@ def _cartography_config_fields() -> list["ActionConfigFieldDef"]:
     from reporting.temporal_workflows import cartography_config
 
     return cartography_config.config_fields()
+
+
+def _cartography_migrate_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
+    from reporting.temporal_workflows import cartography_config
+
+    return cartography_config.migrate_parameters(parameters)
 
 
 def _cartography_config_validator(action_config: dict[str, Any]) -> str | None:
@@ -192,7 +202,7 @@ def _agent_chat_summary(value: AgentChatResult) -> str:
     return "completed" if value.status in _AGENT_CHAT_OK_STATUSES else STATUS_COMPLETED_WITH_ERRORS
 
 
-WORKFLOW_REGISTRY: dict[str, WorkflowSpec] = {
+BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
     "agent_chat": WorkflowSpec(
         name="agent_chat",
         description=(
@@ -252,12 +262,25 @@ WORKFLOW_REGISTRY: dict[str, WorkflowSpec] = {
         config_validator=_cartography_config_validator,
         output_type=CartographySyncResult,
         summarize_output=_cartography_sync_summary,
+        migrate_parameters=_cartography_migrate_parameters,
     ),
 }
 
 
+@cache
+def workflow_registry() -> Mapping[str, WorkflowSpec]:
+    """Every registered workflow by name: Seizu's own and installed plugins'.
+
+    Never call this while importing: plugins import this package, and Temporal's
+    workflow sandbox imports it again for every workflow it loads.
+    """
+    from reporting.temporal_workflows.plugin_loader import plugin_workflow_specs
+
+    return {**BUILTIN_WORKFLOWS, **plugin_workflow_specs()}
+
+
 def get_workflow_spec(name: str) -> WorkflowSpec | None:
-    return WORKFLOW_REGISTRY.get(name)
+    return workflow_registry().get(name)
 
 
 def enabled_workflow_names() -> list[str]:
@@ -274,12 +297,12 @@ def enabled_workflow_names() -> list[str]:
 
     configured = settings.TEMPORAL_ENABLED_WORKFLOWS
     if not configured:
-        return sorted(WORKFLOW_REGISTRY)
-    return sorted(name for name in configured if name in WORKFLOW_REGISTRY)
+        return sorted(workflow_registry())
+    return sorted(name for name in configured if name in workflow_registry())
 
 
 def get_enabled_workflow_spec(name: str) -> WorkflowSpec | None:
     """Return the spec only when it is both registered and operator-enabled."""
     if name not in enabled_workflow_names():
         return None
-    return WORKFLOW_REGISTRY.get(name)
+    return workflow_registry().get(name)

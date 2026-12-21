@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Workflow plugins.** An installed Python distribution can add code-defined
+  Temporal workflows as activity types, through the `seizu.workflow_plugins`
+  entry point group. See
+  [workflow plugins](docs/root/dev/workflow-plugins.md) and
+  [WF-025](docs/root/dev/decisions/wf/wf-025.md). A saved workflow whose activity
+  type nothing installed provides now says so in the editor, and its runs fail
+  at once instead of retrying a `KeyError`.
+
 - **Cartography 0.145.0.** The sync worker image and the manual `cartography`
   service now pin Cartography 0.145.0, and scheduled syncs can run its 21 new
   intel modules: `bbot`, `bitbucket`, `huntress`, `jira`, `langsmith`,
