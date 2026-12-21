@@ -487,6 +487,21 @@ async def test_a_code_workflows_own_failure_message_is_recorded():
     assert _recorded_results[-1]["error"] == "the two sides have different versions"
 
 
+async def test_why_saved_parameters_cannot_run_is_recorded(mocker):
+    from reporting.temporal_workflows import WorkflowConfigError, WorkflowSpec
+    from reporting.temporal_workflows import activities as real
+
+    def refuse(context):
+        raise WorkflowConfigError("set the address on the worker")
+
+    spec = WorkflowSpec(name="example", description="", input_factory=refuse, requires_rows=False)
+    mocker.patch.object(real, "get_enabled_workflow_spec", return_value=spec)
+    _recorded_results.clear()
+    with pytest.raises(WorkflowFailureError):
+        await _execute(_load_code, real.build_code_workflow_input, _query, _normalize_code, _record_capturing)
+    assert _recorded_results[-1]["error"] == "set the address on the worker"
+
+
 async def test_an_activitys_error_text_is_not_recorded():
     _recorded_results.clear()
     with pytest.raises(WorkflowFailureError):

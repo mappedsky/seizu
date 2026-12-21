@@ -32,7 +32,8 @@ For every production upgrade:
 Applies if you run `cartography_sync` activities. `ghcr.io/mappedsky/seizu-cartography` is no longer
 published. Its replacement, `ghcr.io/mappedsky/seizu-cartography-worker`, is built in
 [its own repository](https://github.com/mappedsky/seizu-cartography-worker) and versioned by
-cartography release. Your saved workflows, settings, credentials and mounts stay as they are.
+cartography release. Your settings, credentials and mounts stay as they are, and so do saved workflows,
+except for service addresses you changed (step 4).
 
 1. Replace the image with `ghcr.io/mappedsky/seizu-cartography-worker:0.145.0`. In the Helm chart, set
    `cartographyWorker.image.repository` and `cartographyWorker.image.tag`.
@@ -40,10 +41,23 @@ cartography release. Your saved workflows, settings, credentials and mounts stay
 3. If you built the image from Seizu's repository (`Dockerfile.cartography`,
    `make build_cartography_worker`), build it from the worker's repository instead.
 
+4. Move custom service addresses to the worker. A module's address, such as a self-hosted GitLab's URL
+   or the Wiz API endpoint, is no longer an option of the workflow, because cartography sends the
+   module's credentials to it. For each workflow that sets one:
+
+   - Set the variable on the worker: the old option's name in capitals after `CARTOGRAPHY_`, so
+     `gitlab_url` becomes `CARTOGRAPHY_GITLAB_URL`. The
+     [module list](https://github.com/mappedsky/seizu-cartography-worker-plugin/blob/main/docs/modules.md)
+     has them all, and says which modules need one.
+   - In the workflow, remove that module's run and add it again without the address.
+
+   Until then the sync fails with an error naming the variable. An address left at its default needs
+   nothing. The worker has one address for each module, as it has one
+   credential.
+
 Upgrade Seizu and the worker in the same deployment. The new worker refuses runs from the former Seizu.
 The former worker doesn't check versions and would keep running syncs from the new one, so don't leave
-it in place. From here on, the plugin in Seizu and the worker must always be
-[the same version](cartography-sync.md).
+it in place. For later upgrades, [upgrade the worker first](cartography-sync.md).
 
 ### Query results identify nodes by element id
 

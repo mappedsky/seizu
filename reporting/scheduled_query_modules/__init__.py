@@ -123,20 +123,24 @@ def get_module_names() -> list[str]:
     return list(_MODULES.keys())
 
 
-def get_configured_action_names() -> list[str]:
-    """Return the action_name() for all available modules.
+def get_configured_action_owners() -> dict[str, str]:
+    """Return each available module's action_name() and the module defining it.
 
     Includes built-in modules plus those listed in WORKFLOW_ACTIVITY_MODULES.
     Imports without calling setup(), so this is safe to call from the web process.
     """
-    names = []
+    owners: dict[str, str] = {}
     for module_name in _configured_module_names():
         try:
-            module = _import_module(module_name)
-            names.append(module.action_name())
+            owners.setdefault(_import_module(module_name).action_name(), module_name)
         except Exception:
             pass
-    return names
+    return owners
+
+
+def get_configured_action_names() -> list[str]:
+    """Return the action_name() for all available modules."""
+    return list(get_configured_action_owners())
 
 
 def get_module(action_name: str) -> ModuleInterface:

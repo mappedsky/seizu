@@ -73,12 +73,17 @@ def _cve_dependency_remediation_input(context: WorkflowInputContext) -> CveDepen
     )
 
 
+class WorkflowConfigError(ValueError):
+    """A stored activity's parameters cannot run. Its text is shown to users."""
+
+
 @dataclass(frozen=True)
 class WorkflowSpec:
     """A code-defined workflow exposed as a top-level workflow activity type."""
 
     name: str
     description: str
+    # Raises WorkflowConfigError when the stored parameters can no longer run.
     input_factory: Callable[[WorkflowInputContext], object]
     # Whether the workflow needs a referenced-output row list. When False the
     # activity dispatches even without an input reference (e.g. a sync that runs

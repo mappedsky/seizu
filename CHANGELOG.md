@@ -141,7 +141,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin),
   included in Seizu's image and package. Both are versioned by cartography
   release, so a deployment can move to another cartography without waiting for a
-  Seizu release. Saved workflows and settings are unchanged. See
+  Seizu release. The address a module connects to, such as `gitlab_url` or
+  `wiz_auth_url`, is now a `CARTOGRAPHY_*` setting of the worker rather than a
+  workflow option, because the module's credentials are sent there: a workflow
+  with a custom address must be changed. Other saved workflows and settings are
+  unchanged. See
   [the upgrade steps](docs/root/install/upgrading.md#the-cartography-worker-is-a-separate-image)
   and [WF-026](docs/root/dev/decisions/wf/wf-026.md).
 

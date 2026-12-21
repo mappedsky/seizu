@@ -12,6 +12,7 @@ from collections.abc import Callable
 from functools import cache
 from typing import Any
 
+from reporting import scheduled_query_modules
 from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowSpec
 from reporting.workflow_plugins import API_VERSION, ENTRY_POINT_GROUP, WorkflowPlugin
 
@@ -74,6 +75,24 @@ def workflow_plugins() -> tuple[WorkflowPlugin, ...]:
             extra={"plugin": plugin.name, "workflows": [spec.name for spec in plugin.workflows]},
         )
     return tuple(plugins.values())
+
+
+def check_workflow_plugins() -> None:
+    """Raise :class:`WorkflowPluginError` for an unusable plugin or a name used twice.
+
+    For the startup of the web and worker processes. Workflows and activity modules
+    are both activity types, so they share one namespace. Disabled workflows count:
+    a module named after one would be dispatched as that workflow.
+    """
+    owners = {
+        spec.name: f"workflow plugin '{plugin.name}'" for plugin in workflow_plugins() for spec in plugin.workflows
+    }
+    owners.update(dict.fromkeys(BUILTIN_WORKFLOWS, "Seizu's own workflows"))
+    for name, module in scheduled_query_modules.get_configured_action_owners().items():
+        if name in owners:
+            raise WorkflowPluginError(
+                f"Activity type '{name}' is defined by both {owners[name]} and activity module '{module}'"
+            )
 
 
 def plugin_workflow_specs() -> dict[str, WorkflowSpec]:

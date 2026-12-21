@@ -50,8 +50,14 @@ from reporting.services.reporting_neo4j import (
     run_query_bounded_with_retry,
 )
 from reporting.services.schedule_spec import schedule_due
-from reporting.temporal_workflows import WorkflowInputContext, get_enabled_workflow_spec, get_workflow_spec
+from reporting.temporal_workflows import (
+    WorkflowConfigError,
+    WorkflowInputContext,
+    get_enabled_workflow_spec,
+    get_workflow_spec,
+)
 from reporting.temporal_workflows.shared import (
+    WORKFLOW_CONFIG_ERROR,
     AgentChatInput,
     AgentChatResult,
     ChatTurnInvocation,
@@ -400,15 +406,18 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
             max_rows=max_rows,
             max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
         )
-    built = spec.build_input(
-        WorkflowInputContext(
-            scheduled_query_id=input.workflow_id,
-            creator_user_id=input.creator_user_id,
-            rows=rows,
-            chat_timeout_seconds=settings.TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS,
-            action_config=input.parameters,
+    try:
+        built = spec.build_input(
+            WorkflowInputContext(
+                scheduled_query_id=input.workflow_id,
+                creator_user_id=input.creator_user_id,
+                rows=rows,
+                chat_timeout_seconds=settings.TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS,
+                action_config=input.parameters,
+            )
         )
-    )
+    except WorkflowConfigError as exc:
+        raise ApplicationError(str(exc), type=WORKFLOW_CONFIG_ERROR, non_retryable=True) from exc
     if isinstance(built, AgentChatInput):
         try:
             profile = await model_profiles.resolve(built.model_profile_id)

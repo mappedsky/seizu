@@ -16,6 +16,9 @@ from typing import Any
 STATUS_COMPLETED = "completed"
 STATUS_COMPLETED_WITH_ERRORS = "completed_with_errors"
 
+# ApplicationError.type of a WorkflowConfigError.
+WORKFLOW_CONFIG_ERROR = "WorkflowConfigError"
+
 
 @dataclass
 class ConfiguredWorkflowInvocation:
