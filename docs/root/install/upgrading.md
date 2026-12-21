@@ -35,7 +35,7 @@ published. Its replacement, `ghcr.io/mappedsky/seizu-cartography-worker`, is bui
 cartography release. Your settings, credentials and mounts stay as they are, and so do saved workflows,
 except for service addresses you changed (step 4).
 
-1. Replace the image with `ghcr.io/mappedsky/seizu-cartography-worker:0.145.0`. In the Helm chart, set
+1. Replace the image with `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0`. In the Helm chart, set
    `cartographyWorker.image.repository` and `cartographyWorker.image.tag`.
 2. Remove any `command` or `args` naming `cartography_sync.worker`: the image's default command is new.
 3. If you built the image from Seizu's repository (`Dockerfile.cartography`,
@@ -58,6 +58,42 @@ except for service addresses you changed (step 4).
 Upgrade Seizu and the worker in the same deployment. The new worker refuses runs from the former Seizu.
 The former worker doesn't check versions and would keep running syncs from the new one, so don't leave
 it in place. For later upgrades, [upgrade the worker first](cartography-sync.md).
+
+### Cartography 0.146.0 changes CVE data
+
+Applies to every graph cartography fills. Cartography migrates the graph as each module next syncs.
+
+- **A `CVE` node is now shared by the findings that report it.** `CVE` is still the label to query for a
+  vulnerability from any source, but each Dependabot, Semgrep, SentinelOne, Wiz, Orca or Inspector finding
+  used to be a `CVE` node of its own. Those sources now have one `CVE` node for each vulnerability, and
+  their findings point to it with `HAS_VULNERABILITY`. The repository and the state stay on the finding. Seizu's own reports and
+  workflows are not affected. In your own reports, tools and workflows, change queries that match `CVE`
+  to reach a repository or a finding's fields:
+
+  ```cypher
+  // Before
+  MATCH (c:CVE)-[:FOUND_IN]->(repo:CodeRepository)
+  WHERE c.state = 'open'
+  RETURN repo._ont_fullname, c._ont_cve_id
+  // After
+  MATCH (c:CVE)<-[:HAS_VULNERABILITY]-(finding)-[:FOUND_IN]->(repo:CodeRepository)
+  WHERE finding.state = 'open'
+  RETURN repo._ont_fullname, c._ont_cve_id
+  ```
+
+- **If you use graph sync with its own Neo4j Enterprise role**, run this as an administrator before the
+  next sync. Otherwise remediations are also linked to CVEs that only other repositories report.
+
+  ```cypher
+  GRANT TRAVERSE ON GRAPH neo4j NODES * TO seizu_graph_sync;
+  ```
+
+- **BigFix now checks the server's certificate.** For a private CA, mount its PEM file in the cartography
+  worker and set `CARTOGRAPHY_BIGFIX_CA_BUNDLE` to its path.
+- **JumpCloud now uses `jumpcloud_org_id` to choose the organization**, so it must be the real ID.
+
+Cartography's [release notes](https://github.com/cartography-cncf/cartography/releases/tag/0.146.0) list
+the other changes.
 
 ### Query results identify nodes by element id
 

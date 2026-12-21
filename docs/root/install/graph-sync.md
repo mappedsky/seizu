@@ -87,20 +87,28 @@ the vulnerability:
 - `SEIZU_CHANGES` goes to the `CodeRepository` whose `_ont_url` is the pull request's repository.
 - `SEIZU_ADDRESSES` goes to every `CVE` node whose `_ont_cve_id` is one of the remediation's CVE ids,
   from any source (Dependabot, Trivy, CrowdStrike and others), except:
-  - a finding that belongs to a different `CodeRepository`, which this pull request does not fix;
+  - one reported only in other `CodeRepository` nodes, which this pull request does not fix;
   - a node of cartography's deprecated `cartography:cve` feed, which cartography deletes only while
     nothing else is linked to it.
 
 Graph sync only ever matches these nodes; it never creates, changes or deletes them. When cartography
 replaces a node, the relationship to it goes with it, and the next full check links the new node.
-For example, open findings with no remediation pull request yet:
+
+A `CVE` node can be shared by several repositories: each finding belongs to one repository, and points
+to the `CVE` with `HAS_VULNERABILITY`. A fix in one repository links to that shared node, so ask about
+the repository too. For example, CVEs found in a repository that has no open remediation pull request
+for them, from any source:
 
 ```cypher
-MATCH (c:CVE)-[:FOUND_IN]->(repo:CodeRepository)
-WHERE c.state = 'open'
-  AND NOT EXISTS { (:SeizuRemediation {state: 'open'})-[:SEIZU_ADDRESSES]->(c) }
-RETURN repo._ont_fullname AS repository, collect(c._ont_cve_id) AS unremediated
+MATCH (c:CVE)<-[:HAS_VULNERABILITY]-(finding)-[:FOUND_IN]->(repo:CodeRepository)
+WHERE NOT EXISTS {
+  (repo)<-[:SEIZU_CHANGES]-(:SeizuRemediation {state: 'open'})-[:SEIZU_ADDRESSES]->(c)
+}
+RETURN repo._ont_fullname AS repository, collect(DISTINCT c._ont_cve_id) AS unremediated
 ```
+
+Whether a finding is still open is not part of cartography's ontology for every source. To leave out
+closed ones, add the source's own condition, such as `finding.state = 'open'` for Dependabot.
 
 ### Several installations in one graph
 
@@ -154,13 +162,14 @@ On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_P
   `SeizuSubspace`, `SeizuWorkflow`, `SeizuToolset`, `SeizuTool`, `SeizuPlugin`, `SeizuSkill` and
   `SeizuRemediation`, and to `SEIZU_*` relationships;
 - for the Remediations dataset, read access to nodes labelled `CodeRepository` and `CVE` **and
-  traversal of every relationship type**;
+  traversal of every node and relationship type**, which shows that they exist but not their
+  properties;
 - the right to create constraints and indexes, unless an administrator creates them (see below).
 
-The traversal grant is not optional. A remediation is linked to a `CVE` finding only if the finding
-belongs to no other repository, which graph sync checks by following the finding's relationships
-(such as `FOUND_IN`) to a `CodeRepository`. A relationship the user cannot traverse is invisible to
-it, so without the grant a remediation is linked to other repositories' findings too.
+The traversal grants are not optional. A remediation is not linked to a `CVE` that only other
+repositories report, which graph sync checks by following relationships (such as `FOUND_IN`) from the
+`CVE`, through the findings that point to it, to a `CodeRepository`. What the user cannot traverse is
+invisible to it, so without the grants a remediation is linked to other repositories' CVEs too.
 
 As an administrator, create a role with those privileges. For a database named `neo4j`:
 
@@ -178,8 +187,8 @@ GRANT SET PROPERTY {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpa
 GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
 GRANT CREATE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
 GRANT DELETE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
-// Remediations: cartography's repositories and findings, and every relationship between them.
-GRANT TRAVERSE ON GRAPH neo4j NODES CodeRepository, CVE TO seizu_graph_sync;
+// Remediations: cartography's repositories and CVEs, and whatever connects them.
+GRANT TRAVERSE ON GRAPH neo4j NODES * TO seizu_graph_sync;
 GRANT READ {_ont_url} ON GRAPH neo4j NODES CodeRepository TO seizu_graph_sync;
 GRANT READ {_ont_cve_id, _module_name} ON GRAPH neo4j NODES CVE TO seizu_graph_sync;
 GRANT TRAVERSE ON GRAPH neo4j RELATIONSHIPS * TO seizu_graph_sync;

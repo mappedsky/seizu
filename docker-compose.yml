@@ -1062,7 +1062,7 @@ services:
   cartography:
     # For manual runs. The same release as seizu-cartography-worker and the
     # bundled plugin; tests/unit/cartography_versions_test.py checks all three.
-    image: ghcr.io/cartography-cncf/cartography:0.145.0@sha256:6b1e9e90a316542a15dce24ee2ade451b53f65a96941e78ceafc7de736313e63
+    image: ghcr.io/cartography-cncf/cartography:0.146.0@sha256:1ca56ec5fad0584b4d40fcbf13bd8b8361004b8cc533d90f7d7e16ce50f17b57
     user: "10001:10001"
     init: true
     # We call cartography directly, so make sure it doesn't try to start on up
@@ -1162,6 +1162,20 @@ services:
       - CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY
       - CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
       - CARTOGRAPHY_ZENDESK_OAUTH_TOKEN
+      - CARTOGRAPHY_ANTHROPIC_COMPLIANCE_API_KEY
+      - CARTOGRAPHY_BASETEN_API_KEY
+      - CARTOGRAPHY_DATADOG_API_KEY
+      - CARTOGRAPHY_DATADOG_APP_KEY
+      - CARTOGRAPHY_DEVIN_API_KEY
+      - CARTOGRAPHY_FIREWORKS_API_KEY
+      - CARTOGRAPHY_FIVETRAN_API_KEY
+      - CARTOGRAPHY_FIVETRAN_API_SECRET
+      - CARTOGRAPHY_HEX_API_TOKEN
+      - CARTOGRAPHY_OCI_REGISTRY_PASSWORD
+      - CARTOGRAPHY_PYLON_API_TOKEN
+      - CARTOGRAPHY_SWEET_API_KEY
+      - CARTOGRAPHY_SWEET_API_SECRET
+      - CARTOGRAPHY_ZITADEL_TOKEN
     networks:
       credentials:
           ipv4_address: "169.254.169.2"
@@ -1173,7 +1187,7 @@ services:
   # plugin in uv.lock; CARTOGRAPHY_WORKER_IMAGE runs another. Holds only cartography intel
   # credentials — no Seizu chat keys, report-store creds, or remediation tokens.
   seizu-cartography-worker:
-    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.145.0}
+    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.146.0}
     restart: on-failure
     user: "10001:10001"
     init: true
@@ -1300,6 +1314,20 @@ services:
       - CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY
       - CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
       - CARTOGRAPHY_ZENDESK_OAUTH_TOKEN
+      - CARTOGRAPHY_ANTHROPIC_COMPLIANCE_API_KEY
+      - CARTOGRAPHY_BASETEN_API_KEY
+      - CARTOGRAPHY_DATADOG_API_KEY
+      - CARTOGRAPHY_DATADOG_APP_KEY
+      - CARTOGRAPHY_DEVIN_API_KEY
+      - CARTOGRAPHY_FIREWORKS_API_KEY
+      - CARTOGRAPHY_FIVETRAN_API_KEY
+      - CARTOGRAPHY_FIVETRAN_API_SECRET
+      - CARTOGRAPHY_HEX_API_TOKEN
+      - CARTOGRAPHY_OCI_REGISTRY_PASSWORD
+      - CARTOGRAPHY_PYLON_API_TOKEN
+      - CARTOGRAPHY_SWEET_API_KEY
+      - CARTOGRAPHY_SWEET_API_SECRET
+      - CARTOGRAPHY_ZITADEL_TOKEN
       # Where each module connects, and so where its credentials are sent.
       - CARTOGRAPHY_AIRBYTE_API_URL
       - CARTOGRAPHY_DATABRICKS_WORKSPACE_URL
@@ -1340,6 +1368,15 @@ services:
       - CARTOGRAPHY_NEON_BASE_URL
       - CARTOGRAPHY_RAILWAY_BASE_URL
       - CARTOGRAPHY_NETLIFY_BASE_URL
+      - CARTOGRAPHY_DATADOG_SITE
+      - CARTOGRAPHY_DEVIN_API_URL
+      - CARTOGRAPHY_HEX_API_URL
+      - CARTOGRAPHY_OCI_REGISTRY_URL
+      - CARTOGRAPHY_PYLON_BASE_URL
+      - CARTOGRAPHY_SWEET_API_URL
+      - CARTOGRAPHY_ZITADEL_URL
+      # A mounted PEM file, for a BigFix server with a private CA.
+      - CARTOGRAPHY_BIGFIX_CA_BUNDLE
     networks:
       credentials:
           ipv4_address: "169.254.169.3"

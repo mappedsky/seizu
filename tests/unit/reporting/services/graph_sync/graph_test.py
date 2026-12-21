@@ -66,13 +66,15 @@ def test_a_cartography_node_is_only_ever_matched(name):
         assert not re.search(rf"\b(SET|REMOVE|DELETE)\s+{var}\b", statement), (name, var)
         assert not re.search(rf"MERGE\s*\(\s*{var}\s*:", statement), (name, var)
         assert not re.search(rf"\bSET\b[^\n]*\b{var}\b", statement), (name, var)
-        assert re.search(rf"MATCH\s*\(\s*{var}\s*:\s*{label}\b", statement) or var == "other", (name, var)
+        assert re.search(rf"MATCH\s*\(\s*{var}\s*:\s*{label}\b", statement) or var in ("own", "other"), (name, var)
 
 
 @pytest.mark.parametrize("name", sorted(_STATEMENTS))
 def test_every_relationship_type_is_seizu_prefixed(name):
     """No cartography cleanup job matches a SEIZU_ relationship type."""
-    types = {t for group in _REL_TYPES.findall(_STATEMENTS[name]) for t in group.split("|")}
+    # The shared rule only reads, and follows cartography's findings to their repositories.
+    statement = _STATEMENTS[name].replace(graph.ADDRESSES_FINDING, "")
+    types = {t for group in _REL_TYPES.findall(statement) for t in group.split("|")}
     assert all(t.startswith("SEIZU_") for t in types), (name, types)
 
 
@@ -112,6 +114,8 @@ def test_the_documented_grants_cover_every_label_and_relationship_type():
     for verb in ("MATCH {*}", "CREATE", "DELETE"):
         rels = next(g for g in grants if g.startswith(f"GRANT {verb} ON GRAPH neo4j RELATIONSHIPS SEIZU_"))
         assert set(re.findall(r"SEIZU_\w+", rels)) == graph.RELATIONSHIP_TYPES, verb
+    # The findings between a CVE and a repository have labels and relationship types of their own.
+    assert "GRANT TRAVERSE ON GRAPH neo4j NODES * TO seizu_graph_sync;" in grants
     assert "GRANT TRAVERSE ON GRAPH neo4j RELATIONSHIPS * TO seizu_graph_sync;" in grants
     assert "GRANT NAME MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;" in grants
 
@@ -345,7 +349,10 @@ def test_every_statement_about_addressed_findings_applies_the_same_rules(name):
 def test_the_shared_rules_exclude_deprecated_feed_nodes_and_other_repositories():
     """Cartography deletes a plain cartography:cve node only while nothing else links to it."""
     assert _DEPRECATED_FEED in graph.ADDRESSES_FINDING
-    assert "(c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url" in graph.ADDRESSES_FINDING
+    for pattern in ("(c)--({}:CodeRepository)", "(c)<-[:HAS_VULNERABILITY]-()--({}:CodeRepository)"):
+        assert f"{pattern.format('other')} WHERE other._ont_url <> m.repository_url" in graph.ADDRESSES_FINDING
+        # A CVE several repositories report is addressed by a fix in any of them.
+        assert f"{pattern.format('own')} WHERE own._ont_url = m.repository_url" in graph.ADDRESSES_FINDING
 
 
 def test_the_addressed_finding_statements_were_found():

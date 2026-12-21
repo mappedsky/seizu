@@ -16,22 +16,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   type nothing installed provides now says so in the editor, and its runs fail
   at once instead of retrying a `KeyError`.
 
-- **Cartography 0.145.0.** The sync worker image and the manual `cartography`
-  service now pin Cartography 0.145.0, and scheduled syncs can run its 21 new
-  intel modules: `bbot`, `bitbucket`, `huntress`, `jira`, `langsmith`,
-  `miradore`, `modal`, `neon`, `netlify`, `notion`, `onepassword`, `opsgenie`,
-  `orca`, `railway`, `sentra`, `snowflake`, `supabase`, `wiz`, `zendesk`,
-  `zizmor` and `zoom`. Their credentials are new `CARTOGRAPHY_*` settings in
+- **Cartography 0.146.0.** The sync worker image and the manual `cartography`
+  service now pin Cartography 0.146.0, and scheduled syncs can run its 32 new
+  intel modules: `baseten`, `bbot`, `bitbucket`, `datadog`, `devin`, `fireworks`,
+  `fivetran`, `hex`, `huntress`, `jira`, `langsmith`, `miradore`, `modal`,
+  `neon`, `netlify`, `notion`, `oci_registry`, `onepassword`, `opsgenie`,
+  `orca`, `pylon`, `railway`, `sentra`, `snowflake`, `supabase`, `sweet`,
+  `trufflehog`, `wiz`, `zendesk`, `zitadel`, `zizmor` and `zoom`. Their credentials are new `CARTOGRAPHY_*` settings in
   `.env.example`; report-driven modules read fixed directories under
   `/etc/cartography/reports/`. Existing modules gain their new options: AWS
-  public SSM parameters, Azure and Microsoft requested syncs, GCP organization
-  and folder exclusions, GKE clusters for the Kubernetes module, Databricks on
+  public SSM parameters and Inspector findings for images in use, CVE metadata
+  from KEV, Vulnrichment and EUVD, Azure and Microsoft requested syncs, GCP
+  organization and folder exclusions, GKE clusters for the Kubernetes module, Databricks on
   Azure, Okta OAuth service apps (`okta_client_id` with
   `CARTOGRAPHY_OKTA_PRIVATE_KEY`) and Anthropic workload identity federation.
   Delegated user authentication for Azure and Microsoft is not supported
   ([WF-024](docs/root/dev/decisions/wf/wf-024.md)).
   The dev permission maps in `.config/dev/cartography/`
-  are 0.145.0's; `make up` does not overwrite existing copies in `.compose/`.
+  are 0.146.0's; `make up` does not overwrite existing copies in `.compose/`.
+  **It changes data in the graph:** the findings that report a vulnerability,
+  such as Dependabot alerts, now share one `CVE` node instead of each being one.
+  See
+  [the upgrade steps](docs/root/install/upgrading.md#cartography-01460-changes-cve-data).
 
 - **Graph sync of workflows, toolsets, skills and remediations.** Four more
   datasets: workflow definitions (never their queries or settings), toolsets
@@ -133,6 +139,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   image itself is built outside this repository.
 
 ### Changed
+
+- **Graph sync links a remediation to a CVE that several repositories share**
+  when the pull request's own repository reports it, and not when only others
+  do. Cartography 0.146.0 stores CVEs this way. On Neo4j
+  Enterprise, graph sync's role needs one wider grant: see
+  [the upgrade steps](docs/root/install/upgrading.md#cartography-01460-changes-cve-data).
 
 - **Breaking: the cartography worker is a separately built image.**
   `ghcr.io/mappedsky/seizu-cartography` is replaced by
