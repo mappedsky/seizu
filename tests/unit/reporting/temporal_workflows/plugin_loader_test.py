@@ -196,7 +196,11 @@ def test_a_saved_workflow_survives_a_parameter_rename(mocker, activity_type, par
     assert item.model_dump() == before
 
 
-@pytest.mark.parametrize("migrate", [lambda parameters: parameters["missing"], lambda parameters: None])
+@pytest.mark.parametrize(
+    "migrate",
+    [lambda parameters: parameters["missing"], lambda parameters: None],
+    ids=["raises", "returns nothing"],
+)
 def test_a_failing_migration_leaves_the_saved_parameters(mocker, migrate):
     _install_renaming_plugin(mocker, migrate)
     (stage,) = workflows.normalized_stages(_stored("example_sync", {"target": "a"}))
