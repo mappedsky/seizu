@@ -4,101 +4,130 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [6.0.0] - 2026-12-21
+
+Search across everything in Seizu, a query console that writes Cypher from a
+question, and Seizu's own records in the graph beside cartography's. The graph
+can now be ArcadeDB as well as Neo4j, and chat sandboxes and CVE remediation can
+run on Amazon Bedrock AgentCore. Remediation follows its pull requests until
+they merge or close. Each user can connect external MCP gateways with their own
+account, and AWS KMS can hold the encryption keys.
+
+**This is a major release.** Cartography syncs need a new worker image, CVE
+remediation on E2B needs templates you build, and query results identify nodes
+by element id. Cartography 0.146.0 also changes how CVEs are stored in the
+graph, which can break your own queries. Read
+[the upgrade steps](docs/root/install/upgrading.md#600) first. Seven additive
+schema migrations (`0016` to `0022`) apply at startup.
 
 ### Added
 
-- **Workflow plugins.** An installed Python distribution can add code-defined
-  Temporal workflows as activity types, through the `seizu.workflow_plugins`
-  entry point group. See
-  [workflow plugins](docs/root/dev/workflow-plugins.md) and
-  [WF-025](docs/root/dev/decisions/wf/wf-025.md). A saved workflow whose activity
-  type nothing installed provides now says so in the editor, and its runs fail
-  at once instead of retrying a `KeyError`.
-
-- **Cartography 0.146.0.** The sync worker image and the manual `cartography`
-  service now pin Cartography 0.146.0, and scheduled syncs can run its 32 new
-  intel modules: `baseten`, `bbot`, `bitbucket`, `datadog`, `devin`, `fireworks`,
-  `fivetran`, `hex`, `huntress`, `jira`, `langsmith`, `miradore`, `modal`,
-  `neon`, `netlify`, `notion`, `oci_registry`, `onepassword`, `opsgenie`,
-  `orca`, `pylon`, `railway`, `sentra`, `snowflake`, `supabase`, `sweet`,
-  `trufflehog`, `wiz`, `zendesk`, `zitadel`, `zizmor` and `zoom`. Their credentials are new `CARTOGRAPHY_*` settings in
-  `.env.example`; report-driven modules read fixed directories under
-  `/etc/cartography/reports/`. Existing modules gain their new options: AWS
-  public SSM parameters and Inspector findings for images in use, CVE metadata
-  from KEV, Vulnrichment and EUVD, Azure and Microsoft requested syncs, GCP
-  organization and folder exclusions, GKE clusters for the Kubernetes module, Databricks on
-  Azure, Okta OAuth service apps (`okta_client_id` with
-  `CARTOGRAPHY_OKTA_PRIVATE_KEY`) and Anthropic workload identity federation.
-  Delegated user authentication for Azure and Microsoft is not supported
-  ([WF-024](docs/root/dev/decisions/wf/wf-024.md)).
-  The dev permission maps in `.config/dev/cartography/`
-  are 0.146.0's; `make up` does not overwrite existing copies in `.compose/`.
-  **It changes data in the graph:** the findings that report a vulnerability,
-  such as Dependabot alerts, now share one `CVE` node instead of each being one.
-  See
-  [the upgrade steps](docs/root/install/upgrading.md#cartography-01460-changes-cve-data).
-
-- **Graph sync of workflows, toolsets, skills and remediations.** Four more
-  datasets: workflow definitions (never their queries or settings), toolsets
-  and tools (never their Cypher), agent plugins and skills (never their
-  instructions or scripts), and CVE remediation pull requests. A remediation
-  links through cartography's ontology to the `CodeRepository` it changes and
-  the `CVE` findings it addresses in that repository, from any source, and to
-  the workflow that opened it. See [WF-021](docs/root/dev/decisions/wf/wf-021.md).
-  The install guide now gives graph sync's Neo4j role as `GRANT` statements,
-  verified on Neo4j Enterprise; it adds `NAME MANAGEMENT` and traversal of
-  every relationship type, which the Remediations dataset needs, and the schema
-  step now creates graph sync's relationship types
-  ([WF-022](docs/root/dev/decisions/wf/wf-022.md)).
-- **Search across Seizu.** The top bar's search box suggests reports,
-  spaces, workflows, toolsets and tools, plugins and skills, and your own
-  scheduled chats by name while you type, and opens `/app/search` on Enter.
-  The page has a tab for each section with its count; the All tab shows the
-  best few of each. Report results are cards showing where each report
-  matched, with the matched words highlighted and queries trimmed to the
-  lines around their match; other records are matched on name and
-  description. Each section is searched only with the permission its own page
-  needs. New `POST /api/v1/search` and `POST /api/v1/search/suggest`; report
-  search results now carry `segments` marking the matched words. The UI keeps
-  search terms out of URLs, posting them in request bodies, and Seizu's access
-  log and traces redact the terms of a `GET /api/v1/search/reports`. Search is
-  indexed: migration `0022` adds a stored search vector per table, kept by a
-  trigger, and after startup a background task fills it for existing records
-  and builds the indexes concurrently, without blocking writes. Autocomplete
-  uses the `pg_trgm` extension when Seizu's database user can install it,
-  scanning names otherwise. Suggestions start at three letters or
-  digits and stop after `SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1). The store
-  no longer quotes bound values in database errors. See
+- **Generate Cypher from a question** (#409). The query console's new Ask mode
+  turns a plain-language question into one read-only query, validates it,
+  repairs it once if needed, runs it, and saves it to your history with the
+  question. It makes one model call, or two with a repair, and creates no chat
+  session. On by default where chat is enabled (`QUERY_GENERATION_ENABLED`), for
+  users with `query:execute` and `chat:use`. Model profiles choose the model and
+  reasoning levels it offers. New `POST /api/v1/query/generate`. The console
+  also gains a **New query** button. See [query
+  console](docs/root/install/query-console.md).
+- **ArcadeDB as the graph database** (#438). Seizu runs on ArcadeDB 26.12.1 or
+  later over Bolt, with `GRAPH_DB_ENGINE=arcadedb`; Neo4j stays the default.
+  `make arcadedb` switches the dev stack. See [graph
+  engines](docs/root/install/graph-engines.md) and the [security
+  guide](docs/root/install/security.md) for each engine's hardening.
+- **Remediation follows up its pull requests** (#424). Seizu records every fork
+  and pull request CVE remediation creates, opens one pull request for each
+  package in a repository, and replaces it when a newer version is needed. A
+  Temporal Schedule then watches each one until it merges or closes: it resumes
+  CI fixes, resolves conflicts when the base branch moves, and closes pull
+  requests that are no longer needed. On by default wherever
+  `REMEDIATION_GITHUB_TOKEN` is set. New `GET
+  /api/v1/remediation/pull-requests`. See [the pull request
+  lifecycle](docs/root/install/cve-remediation.md#pull-request-lifecycle).
+- **CVE remediation on Amazon Bedrock** (#417). The coding agent can run on
+  AgentCore Runtime in your AWS account
+  (`SANDBOX_AGENT_SANDBOX_PROVIDER=bedrock`), and its model calls can go to
+  Amazon Bedrock (`SANDBOX_AGENT_MODEL_PROVIDER=bedrock`) with Claude Code,
+  Codex or opencode. See [running on
+  AgentCore](docs/root/install/cve-remediation.md#running-on-amazon-bedrock-agentcore).
+- **AWS KMS for encryption keys** (#415). Session cookies
+  (`SESSION_TOKEN_KMS_KEY_ID`) and the external MCP token vault
+  (`DELEGATED_TOKEN_KMS_KEY_ID`) can each use a KMS key instead of a local one.
+  `python -m reporting.commands.reseal_vault` moves existing vault rows to the
+  current key. See [KMS](docs/root/install/kms.md).
+- **Workflow plugins** (#440). An installed Python distribution can add
+  code-defined Temporal workflows as activity types, through the
+  `seizu.workflow_plugins` entry point group. See [workflow
+  plugins](docs/root/dev/workflow-plugins.md) and
+  [WF-025](docs/root/dev/decisions/wf/wf-025.md). A saved workflow whose
+  activity type nothing installed provides now says so in the editor, and its
+  runs fail at once instead of retrying a `KeyError`.
+- **Cartography 0.146.0** (#439, #442), up from 0.139.0. Scheduled syncs can run
+  32 new intel modules: `baseten`, `bbot`, `bitbucket`, `datadog`, `devin`,
+  `fireworks`, `fivetran`, `hex`, `huntress`, `jira`, `langsmith`, `miradore`,
+  `modal`, `neon`, `netlify`, `notion`, `oci_registry`, `onepassword`,
+  `opsgenie`, `orca`, `pylon`, `railway`, `sentra`, `snowflake`, `supabase`,
+  `sweet`, `trufflehog`, `wiz`, `zendesk`, `zitadel`, `zizmor` and `zoom`. Their
+  credentials are new `CARTOGRAPHY_*` settings in `.env.example`; report-driven
+  modules read fixed directories under `/etc/cartography/reports/`. Existing
+  modules gain their new options: AWS public SSM parameters and Inspector
+  findings for images in use, CVE metadata from KEV, Vulnrichment and EUVD,
+  Azure and Microsoft requested syncs, GCP organization and folder exclusions,
+  GKE clusters for the Kubernetes module, Databricks on Azure, Okta OAuth
+  service apps (`okta_client_id` with `CARTOGRAPHY_OKTA_PRIVATE_KEY`) and
+  Anthropic workload identity federation. Delegated user authentication for
+  Azure and Microsoft is not supported
+  ([WF-024](docs/root/dev/decisions/wf/wf-024.md)). The dev permission maps in
+  `.config/dev/cartography/` are 0.146.0's; `make up` does not overwrite
+  existing copies in `.compose/`. **It changes data in the graph:** the findings
+  that report a vulnerability, such as Dependabot alerts, now share one `CVE`
+  node instead of each being one. See [the upgrade
+  steps](docs/root/install/upgrading.md#cartography-changes-how-cves-are-stored).
+- **Search across Seizu** (#429, #432). The top bar's search box suggests
+  reports, spaces, workflows, toolsets and tools, plugins and skills, and your
+  own scheduled chats by name while you type, and opens `/app/search` on Enter.
+  The page has a tab for each section with its count; the All tab shows the best
+  few of each. Report results are cards showing where each report matched, with
+  the matched words highlighted and queries trimmed to the lines around their
+  match; other records are matched on name and description. Each section is
+  searched only with the permission its own page needs. New `POST
+  /api/v1/search` and `POST /api/v1/search/suggest`; report search results now
+  carry `segments` marking the matched words. The UI keeps search terms out of
+  URLs, posting them in request bodies, and Seizu's access log and traces redact
+  the terms of a `GET /api/v1/search/reports`. Search is indexed: migration
+  `0022` adds a stored search vector per table, kept by a trigger, and after
+  startup a background task fills it for existing records and builds the indexes
+  concurrently, without blocking writes. Autocomplete uses the `pg_trgm`
+  extension when Seizu's database user can install it, scanning names otherwise.
+  Suggestions start at three letters or digits and stop after
+  `SEARCH_SUGGEST_TIMEOUT_SECONDS` (default 1). The store no longer quotes bound
+  values in database errors. See
   [STO-019](docs/root/dev/decisions/sto/sto-019.md),
   [STO-020](docs/root/dev/decisions/sto/sto-020.md) and
   [STO-021](docs/root/dev/decisions/sto/sto-021.md).
-- **Report search.** `GET /api/v1/search/reports?query=…` and the `reports__search`
-  MCP tool search the current version of every report the caller can see:
-  names, row headings, captions, markdown and Cypher. Drafts are found only by
-  their owner. Runs on PostgreSQL full text; the index is kept in the same
-  transaction as each report write (migration `0021`) and built for existing
-  reports at startup. `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5) bounds one
-  search. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
-- **Graph sync.** Copies metadata of selected Seizu records into Neo4j as
-  `Seizu*` nodes, so they can be joined to cartography data; report contents
-  are never copied. Every node hangs from a `SeizuInstance` node and is keyed
-  by `SEIZU_DEPLOYMENT_ID` plus the record's own id (`report_id`, `space_id`,
-  `subspace_id`), so installations can share one graph. Graph sync writes as its own Neo4j user
-  (`GRAPH_SYNC_NEO4J_USER`, worker only) so the query user can stay read-only,
-  and can leave schema creation to an administrator
-  (`GRAPH_SYNC_MANAGE_SCHEMA=false`). Available with `GRAPH_SYNC_ENABLED=true` on the web service and the
-  Temporal worker. Each dataset (Reports, Spaces, Workflows, Toolsets, Skills,
-  Remediations) stays off until an admin
-  enables it on the new **Graph Sync** page (`graph_sync:read`,
-  `graph_sync:write`, admin-only). Enabling a dataset requires confirming that
-  every role able to read the graph may read its data. Only public reports'
-  current versions are synced; drafts never are. Changes are recorded in the
-  same transaction as each report and space write (migration `0020`) and
-  applied by a Temporal Schedule. See `docs/root/install/graph-sync.md` and
-  [WF-015 to WF-018](docs/root/dev/decisions/workflows.md).
-- **Per-user OAuth for external MCP gateways (`auth_mode: "user_oauth"`).** Each
-  user connects a gateway once from Chat Connections (**Connect**,
+- **Report search** (#428). `GET /api/v1/search/reports?query=…` and the
+  `reports__search` MCP tool search the current version of every report the
+  caller can see: names, row headings, captions, markdown and Cypher. Drafts are
+  found only by their owner. Runs on PostgreSQL full text; the index is kept in
+  the same transaction as each report write (migration `0021`) and built for
+  existing reports at startup. `REPORT_SEARCH_TIMEOUT_SECONDS` (default 5)
+  bounds one search. See [STO-018](docs/root/dev/decisions/sto/sto-018.md).
+- **Graph sync** (#428, #429, #442). Copies metadata of selected Seizu records
+  into the graph as `Seizu*` nodes, so they can be joined to cartography's data.
+  There are six datasets: public reports, spaces, workflows, toolsets, plugin
+  skills, and CVE remediation pull requests. Report contents, queries, workflow
+  settings and skill instructions are never copied, and neither are drafts. A
+  remediation links to the `CodeRepository` it changes and to the `CVE` nodes it
+  addresses there, from any source. Set `GRAPH_SYNC_ENABLED=true` on the web
+  service and the Temporal worker, then turn on each dataset on the new **Graph
+  Sync** page (`graph_sync:read` and `graph_sync:write`, admin-only), which asks
+  you to confirm that everyone who can read the graph may read its data.
+  Installations can share one graph, told apart by `SEIZU_DEPLOYMENT_ID`. Graph
+  sync can write as its own database user (`GRAPH_SYNC_NEO4J_USER`), so the
+  query user stays read-only. See [graph sync](docs/root/install/graph-sync.md).
+- **Per-user OAuth for external MCP gateways** (`auth_mode: "user_oauth"`,
+  #414). Each user connects a gateway once from Chat Connections (**Connect**,
   **Reconnect**, **Disconnect**), and every request Seizu then makes for that
   user, interactive or scheduled, carries the user's own access token. Seizu
   discovers the gateway's authorization server from its 401, registers itself
@@ -107,19 +136,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in one process at a time. New settings: `MCP_EXTERNAL_CA_FILE` (an extra CA
   for gateways, added to the system store) and the required
   `MCP_EXTERNAL_OAUTH_REDIRECT_URI`. Migration `0018` adds encrypted client
-  registrations. See `docs/root/install/external-mcp.md#per-user-oauth-user_oauth`.
-- **Token vault for delegated external MCP grants.** A new `delegated_tokens`
-  table (migration `0017`, applied automatically) stores each user's OAuth grant
-  for an external MCP gateway, encrypted with AES-256-GCM. It uses keys from the
-  new `DELEGATED_TOKEN_ENCRYPTION_KEYS` setting (`id:base64key[,…]`, first entry
-  current), which must differ from `SESSION_TOKEN_ENCRYPTION_KEY` and reach both
-  the web service and the Temporal worker. It is required only by `user_oauth`
-  proxies (below). The session and OAuth state cookies now encrypt
-  through the same swappable cipher interface, with an unchanged wire format, so
-  existing sessions stay valid. See
+  registrations. See
+  `docs/root/install/external-mcp.md#per-user-oauth-user_oauth`.
+- **Token vault for delegated external MCP grants** (#413). A new
+  `delegated_tokens` table (migration `0017`, applied automatically) stores each
+  user's OAuth grant for an external MCP gateway, encrypted with AES-256-GCM. It
+  uses keys from the new `DELEGATED_TOKEN_ENCRYPTION_KEYS` setting
+  (`id:base64key[,…]`, first entry current), which must differ from
+  `SESSION_TOKEN_ENCRYPTION_KEY` and reach both the web service and the Temporal
+  worker. It is required only by `user_oauth` proxies (below). The session and
+  OAuth state cookies now encrypt through the same swappable cipher interface,
+  with an unchanged wire format, so existing sessions stay valid. See
   [AGT-059](docs/root/dev/decisions/chat-agent.md) and
   [STO-015](docs/root/dev/decisions/report-store.md).
-- **Amazon Bedrock AgentCore Runtime as a sandbox provider.** Set
+- **Amazon Bedrock AgentCore Runtime as a sandbox provider** (#412). Set
   `SANDBOX_PROVIDER=bedrock` to run each conversation's chat sandbox as an
   AgentCore Runtime session in your own AWS account. Files persist between turns
   in AgentCore session storage (`SANDBOX_BEDROCK_STORAGE=session`) or in an S3
@@ -130,23 +160,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with Terraform), found by `SANDBOX_BEDROCK_RUNTIME_ARN` or name and invoked
   through `SANDBOX_BEDROCK_QUALIFIER`, so a new version can be tested on its own
   endpoint before production moves to it. Seizu checks that the version it is
-  served mounts the workspace it expects. CVE remediation still requires E2B. See
+  served mounts the workspace it expects. See
   `docs/root/install/sandbox.md#amazon-bedrock-agentcore-runtime`.
-- **Sandbox image protocol `seizu-sandbox/1`**, the contract a Bedrock sandbox
-  image implements: a spec (`docs/root/dev/sandbox-image-protocol.md`), a JSON
-  Schema (`schema/sandbox-protocol-v1.json`, regenerated by `make schema`) and a
-  standalone conformance checker (`scripts/sandbox_image_conformance.py`). The
-  image itself is built outside this repository.
+- **Sandbox image protocol `seizu-sandbox/1`** (#412), the contract a Bedrock
+  sandbox image implements: a spec (`docs/root/dev/sandbox-image-protocol.md`),
+  a JSON Schema (`schema/sandbox-protocol-v1.json`, regenerated by `make
+  schema`) and a standalone conformance checker
+  (`scripts/sandbox_image_conformance.py`). The image itself is built outside
+  this repository.
 
 ### Changed
 
-- **Graph sync links a remediation to a CVE that several repositories share**
-  when the pull request's own repository reports it, and not when only others
-  do. Cartography 0.146.0 stores CVEs this way. On Neo4j
-  Enterprise, graph sync's role needs one wider grant: see
-  [the upgrade steps](docs/root/install/upgrading.md#cartography-01460-changes-cve-data).
-
-- **Breaking: the cartography worker is a separately built image.**
+- **Breaking: the cartography worker is a separately built image** (#441).
   `ghcr.io/mappedsky/seizu-cartography` is replaced by
   [`ghcr.io/mappedsky/seizu-cartography-worker`](https://github.com/mappedsky/seizu-cartography-worker),
   and the `cartography_sync` activity moves to
@@ -157,56 +182,64 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `wiz_auth_url`, is now a `CARTOGRAPHY_*` setting of the worker rather than a
   workflow option, because the module's credentials are sent there: a workflow
   with a custom address must be changed. Other saved workflows and settings are
-  unchanged. See
-  [the upgrade steps](docs/root/install/upgrading.md#the-cartography-worker-is-a-separate-image)
+  unchanged. See [the upgrade
+  steps](docs/root/install/upgrading.md#the-cartography-worker-is-a-separate-image)
   and [WF-026](docs/root/dev/decisions/wf/wf-026.md).
-
+- **Breaking: query results identify nodes by element id** (#438). In `POST
+  /api/v1/query` results, the ids of nodes and relationships are the graph's
+  element id strings instead of integers. See [the upgrade
+  steps](docs/root/install/upgrading.md#query-results-identify-nodes-by-element-id).
 - **Breaking: CVE remediation on E2B runs from templates you build from
-  published images, as it does on Bedrock.** The new
+  published images, as it does on Bedrock** (#422). The new
   [mappedsky/seizu-e2b-sandbox-image](https://github.com/mappedsky/seizu-e2b-sandbox-image)
   publishes attested images for the coding agent (git, gh, Node.js, uv and the
   Claude Code, Codex and opencode CLIs, all pinned) and the credential proxy,
   with a builder that turns one into a template in your E2B team and checks it.
   `SANDBOX_AGENT_E2B_TEMPLATE` replaces `SANDBOX_AGENT_TEMPLATE` and is required
-  on E2B cloud: E2B's own `claude`/`codex`/`opencode` templates are no longer the
-  default, and the push sandbox now uses it too instead of downloading `gh`.
+  on E2B cloud: E2B's own `claude`/`codex`/`opencode` templates are no longer
+  the default, and the push sandbox now uses it too instead of downloading `gh`.
   `SANDBOX_AGENT_CREDENTIAL_PROXY_E2B_TEMPLATE` replaces
-  `SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE` and is required with the proxy.
-  A run is refused while a removed setting is still set. A self-hosted E2B
-  backend (`SANDBOX_DOMAIN`) needs no template and still installs the tools
-  itself. See `docs/root/install/upgrading.md#e2b-templates-for-cve-remediation`.
-- **Per-user external MCP access is no longer experimental.** The validation in
-  [#312](https://github.com/mappedsky/seizu/issues/312) is complete, so the
-  Chat Connections page drops its experimental banner and the docs drop the
-  designation. The page is redesigned: gateways are grouped by who has to act
-  (needs your action, not working, connected, not checked), each with its
-  status, recovery action and guidance, and a healthy connection's
+  `SANDBOX_AGENT_CREDENTIAL_PROXY_TEMPLATE` and is required with the proxy. A
+  run is refused while a removed setting is still set. A self-hosted E2B backend
+  (`SANDBOX_DOMAIN`) needs no template and still installs the tools itself. See
+  `docs/root/install/upgrading.md#e2b-templates-for-cve-remediation`.
+- **The MCP graph query rejects large cartesian products on Neo4j** (#438) and
+  returns the plan instead, as it already did for other unindexed scans.
+  `MCP_GRAPH_QUERY_CARTESIAN_PRODUCTS` sets the policy.
+- **Per-user external MCP access is no longer experimental** (#416). The
+  validation in [#312](https://github.com/mappedsky/seizu/issues/312) is
+  complete, so the Chat Connections page drops its experimental banner and the
+  docs drop the designation. The page is redesigned: gateways are grouped by who
+  has to act (needs your action, not working, connected, not checked), each with
+  its status, recovery action and guidance, and a healthy connection's
   **Reconnect** and **Disconnect** move into its row menu.
-- **Connect an external gateway from its toolset.** An external MCP toolset
-  whose gateway asks for authentication now shows what is wrong and how to fix
-  it (**Connect**, **Reconnect**, **Reauthorize** or **Check connection**) in
-  place of a placeholder `seizu_authenticate` tool, and a working one names its
-  connection status. A connection started there returns to that page; the
-  connect request takes an optional same-origin `return_to` under `/app/`.
-- **boto3/botocore 1.44.6**, for the AgentCore Runtime `s3BucketMount` API. The
-  release is admitted ahead of the one-week cooldown by a dated
-  `exclude-newer-package` entry, to be removed once the window passes it.
+- **Connect an external gateway from its toolset** (#416). An external MCP
+  toolset whose gateway asks for authentication now shows what is wrong and how
+  to fix it (**Connect**, **Reconnect**, **Reauthorize** or **Check
+  connection**) in place of a placeholder `seizu_authenticate` tool, and a
+  working one names its connection status. A connection started there returns to
+  that page; the connect request takes an optional same-origin `return_to` under
+  `/app/`.
+- **Workers wait for Temporal** (#436), retrying their connection instead of
+  exiting when it is not up yet.
+- **CI and the dev tools run on Python 3.14** (#437), as the image does. The
+  published packages still support 3.12, which CI now tests too.
 - **Agent Plugin scripts run through their shebang when the workspace does not
   keep the executable bit**, as on an S3-backed sandbox.
-- **Local development reaches every external MCP server through one gateway.**
-  The `external-mcp` Compose profile now runs Pomerium Core in front of the
-  GitHub, deps.dev, elicitation-tester and new whoami servers, and brings the
-  `auth` profile with it. `make external_mcp_enable` writes the matching
+- **Local development reaches every external MCP server through one gateway**
+  (#414). The `external-mcp` Compose profile now runs Pomerium Core in front of
+  the GitHub, deps.dev, elicitation-tester and new whoami servers, and brings
+  the `auth` profile with it. `make external_mcp_enable` writes the matching
   `user_oauth` proxy list, CA path and vault key into `.env`, keeping the old
   file as `.env.bak`; connect each gateway on Chat Connections afterwards.
 
 ### Removed
 
 - **The Obot OAuth proxy profile (`external-mcp-oauth`) and `make
-  external_mcp_login`.** Seizu's `user_oauth` connect flow replaces both.
+  external_mcp_login`** (#414). Seizu's `user_oauth` connect flow replaces both.
 - **`make build_proxy_template`, `make lock_proxy_requirements`, and the
-  credential proxy's run-time install.** The proxy's LiteLLM is now built into
-  the proxy image of
+  credential proxy's run-time install** (#422). The proxy's LiteLLM is now built
+  into the proxy image of
   [mappedsky/seizu-e2b-sandbox-image](https://github.com/mappedsky/seizu-e2b-sandbox-image),
   and the proxy runs only from a template of it, so it needs E2B cloud.
   `reporting/services/sandbox_proxy_requirements.txt` and
@@ -215,9 +248,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **List params in a workflow's cartography module runs.** The workflow editor
-  saved a list param such as `cve_metadata_src` as its comma-separated text,
-  which validation then rejected. It now saves a list.
+- **Back and forward work in the query console** (#434, issue #430). They
+  changed the address bar but not the page.
+- **A graph connection closed while idle no longer fails the next query**
+  (#438). Seizu checks a connection that sat idle for
+  `NEO4J_LIVENESS_CHECK_TIMEOUT` seconds (60 by default) before using it.
+- **Path results in the graph view** (#409) no longer lay out off-screen when
+  several paths share a relationship.
+- **List params in a workflow's cartography module runs** (#439). The workflow
+  editor saved a list param such as `cve_metadata_src` as its comma-separated
+  text, which validation then rejected. It now saves a list.
 - **External MCP tools that mirror arguments into headers.** On the 2026-07-28
   protocol, a call now lists the server's tools first, so arguments the tool
   marks with `x-mcp-header` are sent as `Mcp-Param-*` headers. GitHub's MCP
@@ -2353,6 +2393,7 @@ frontend, storage, auth, and integrations.
 Initial release of the original reporting tool that Seizu was built from —
 Dockerized build, GitHub Container Registry publishing, and quickstart docs.
 
+[6.0.0]: https://github.com/mappedsky/seizu/compare/v5.7.1...v6.0.0
 [5.7.1]: https://github.com/mappedsky/seizu/compare/v5.7.0...v5.7.1
 [5.7.0]: https://github.com/mappedsky/seizu/compare/v5.6.0...v5.7.0
 [5.6.0]: https://github.com/mappedsky/seizu/compare/v5.5.0...v5.6.0
