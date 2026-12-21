@@ -25,7 +25,22 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
-## Unreleased
+## 6.0.0
+
+Seven additive schema migrations (`0016` to `0022`) apply at startup. The first start also indexes the
+text of existing reports for search, and the other search indexes fill in the background after it,
+without blocking writes. No setting is required unless a section below applies to you.
+
+Before you upgrade, check whether you:
+
+- run cartography syncs: [replace the worker image](#the-cartography-worker-is-a-separate-image);
+- have your own queries that match `CVE` nodes:
+  [update them](#cartography-changes-how-cves-are-stored);
+- run CVE remediation on E2B cloud: [build its templates](#e2b-templates-for-cve-remediation);
+- run CVE remediation anywhere:
+  [Seizu now acts on open pull requests](#cve-remediation-follows-up-its-pull-requests);
+- read `POST /api/v1/query` results in your own code:
+  [ids are now strings](#query-results-identify-nodes-by-element-id).
 
 ### The cartography worker is a separate image
 
@@ -59,16 +74,16 @@ Upgrade Seizu and the worker in the same deployment. The new worker refuses runs
 The former worker doesn't check versions and would keep running syncs from the new one, so don't leave
 it in place. For later upgrades, [upgrade the worker first](cartography-sync.md).
 
-### Cartography 0.146.0 changes CVE data
+### Cartography changes how CVEs are stored
 
-Applies to every graph cartography fills. Cartography migrates the graph as each module next syncs.
+Applies to every graph cartography fills, from cartography 0.146.0. Cartography migrates the graph as each module next syncs.
 
 - **A `CVE` node is now shared by the findings that report it.** `CVE` is still the label to query for a
   vulnerability from any source, but each Dependabot, Semgrep, SentinelOne, Wiz, Orca or Inspector finding
   used to be a `CVE` node of its own. Those sources now have one `CVE` node for each vulnerability, and
-  their findings point to it with `HAS_VULNERABILITY`. The repository and the state stay on the finding. Seizu's own reports and
-  workflows are not affected. In your own reports, tools and workflows, change queries that match `CVE`
-  to reach a repository or a finding's fields:
+  their findings point to it with `HAS_VULNERABILITY`. The repository and the state stay on the finding.
+  Seizu's own reports and workflows are not affected. In your own reports, tools and workflows, change
+  queries that match `CVE` to reach a repository or a finding's fields:
 
   ```cypher
   // Before
@@ -79,13 +94,6 @@ Applies to every graph cartography fills. Cartography migrates the graph as each
   MATCH (c:CVE)<-[:HAS_VULNERABILITY]-(finding)-[:FOUND_IN]->(repo:CodeRepository)
   WHERE finding.state = 'open'
   RETURN repo._ont_fullname, c._ont_cve_id
-  ```
-
-- **If you use graph sync with its own Neo4j Enterprise role**, run this as an administrator before the
-  next sync. Otherwise remediations are also linked to CVEs that only other repositories report.
-
-  ```cypher
-  GRANT TRAVERSE ON GRAPH neo4j NODES * TO seizu_graph_sync;
   ```
 
 - **BigFix now checks the server's certificate.** For a private CA, mount its PEM file in the cartography
@@ -140,6 +148,24 @@ A self-hosted E2B backend (`SANDBOX_DOMAIN`) ignores templates and needs none:
 the run installs `gh` and the agent CLI as before. The credential proxy no
 longer runs there, because nothing installs LiteLLM at run time. Use
 `SANDBOX_AGENT_API_KEY_COMMAND` for short-lived keys instead.
+
+### CVE remediation follows up its pull requests
+
+Applies if the Temporal worker has `REMEDIATION_GITHUB_TOKEN`. Seizu now revisits its open remediation
+pull requests on its own, every hour and whenever their base branch moves. It resolves conflicts and
+failing CI with the coding agent, rebases a branch that must be up to date to merge, and closes a pull
+request whose vulnerability is gone. It only acts on pull requests that its own GitHub account opened.
+One opened before the upgrade is included once a run next reaches its dependency.
+
+To keep the former behavior, set `REMEDIATION_RECONCILE_INTERVAL_SECONDS=0`. See
+[the pull request lifecycle](cve-remediation.md#pull-request-lifecycle) for what it does and its limits.
+
+### User-visible behavior changes to announce
+
+- The query console offers to write queries from a question to everyone with `query:execute` and
+  `chat:use`, where chat is enabled. Each question is a model call. Set
+  `QUERY_GENERATION_ENABLED=false` to turn it off.
+- The top bar has a search box, which finds only what each user can already open.
 
 ## 5.7.0
 
