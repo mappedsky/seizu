@@ -453,6 +453,7 @@ services:
       - STATSD_HOST=telegraf
       - STATSD_CONSTANT_TAGS
       - CARTOGRAPHY_TASK_QUEUE
+      - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       - CARTOGRAPHY_MODULE_WAIT_SECONDS
       - CARTOGRAPHY_SYNC_RETRY_ATTEMPTS
@@ -1006,9 +1007,9 @@ services:
       # from Temporal.
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_NAMESPACE
-      # Cartography syncs: where to ask the cartography worker which modules it
-      # can run, and the default timeout shown in the workflow editor.
-      - CARTOGRAPHY_TASK_QUEUE
+      # Cartography syncs: the modules the workflow editor offers (empty → all),
+      # and the default timeout it shows.
+      - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       # In dev the project is bind-mounted here; the production image copies
       # the frontend build to /build via the Dockerfile nodebuilder stage.
@@ -1058,8 +1059,8 @@ services:
       proxy:
     command: bun run start
   cartography:
-    # For manual runs. Scheduled syncs use the cartography in
-    # seizu-cartography-worker, which has its own version.
+    # For manual runs. The same release as seizu-cartography-worker and the
+    # bundled plugin; tests/unit/cartography_versions_test.py checks all three.
     image: ghcr.io/cartography-cncf/cartography:0.145.0@sha256:6b1e9e90a316542a15dce24ee2ade451b53f65a96941e78ceafc7de736313e63
     user: "10001:10001"
     init: true
@@ -1167,11 +1168,11 @@ services:
       database:
   # Runs cartography for the cartography_sync workflow, which dispatches its
   # module runs to this worker's task queue. Built by
-  # mappedsky/seizu-cartography-worker; CARTOGRAPHY_WORKER_IMAGE runs another
-  # version, or a local build of that repository. Holds only cartography intel
+  # mappedsky/seizu-cartography-worker, for the same cartography release as the
+  # plugin in uv.lock; CARTOGRAPHY_WORKER_IMAGE runs another. Holds only cartography intel
   # credentials — no Seizu chat keys, report-store creds, or remediation tokens.
   seizu-cartography-worker:
-    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:1.0.0}
+    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.145.0}
     restart: on-failure
     user: "10001:10001"
     init: true

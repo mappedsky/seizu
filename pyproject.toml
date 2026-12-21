@@ -36,8 +36,9 @@ dependencies = [
     "rich>=15.0.0",
     "secure>=2.0.0",
     # The cartography_sync activity: a workflow plugin, loaded by entry point and
-    # never imported here (WF-026).
-    "seizu-cartography-worker-plugin>=1.0.0,<2",
+    # never imported here (WF-026). A minimum, so that an image built on Seizu's can
+    # install a newer one; uv.lock pins the version shipped.
+    "seizu-cartography-worker-plugin>=0.145.0",
     "shellingham>=1.5.0",
     "slack-sdk>=3.41.0",
     "sqlmodel>=0.0.38",

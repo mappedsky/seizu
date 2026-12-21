@@ -39,7 +39,7 @@ Primary code: `reporting/temporal_workflows/`,
 | [WF-023](wf/wf-023.md) | Workers wait for Temporal rather than exit when it is unreachable |
 | [WF-024](wf/wf-024.md) | Alternate cartography authentication is chosen by a run's params, and delegated user auth is unsupported |
 | [WF-025](wf/wf-025.md) | Workflow plugins are entry points against a small versioned API, and an unusable one stops startup |
-| [WF-026](wf/wf-026.md) | Cartography sync is a workflow plugin, tied to its worker by a protocol rather than a shared library |
+| [WF-026](wf/wf-026.md) | Cartography sync is a workflow plugin that its worker also installs |
 <!-- /decision-index -->
 
 ```{toctree}

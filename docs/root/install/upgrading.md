@@ -30,21 +30,17 @@ For every production upgrade:
 ### The cartography worker is a separate image
 
 Applies if you run `cartography_sync` activities. `ghcr.io/mappedsky/seizu-cartography` is no longer
-published. Its replacement, `ghcr.io/mappedsky/seizu-cartography-worker`, has its own releases and is
-built in [its own repository](https://github.com/mappedsky/seizu-cartography-worker). Your saved
-workflows, credentials, mounts and Temporal settings stay as they are.
+published. Its replacement, `ghcr.io/mappedsky/seizu-cartography-worker`, is built in
+[its own repository](https://github.com/mappedsky/seizu-cartography-worker) and versioned by
+cartography release. Your saved workflows, settings, credentials and mounts stay as they are.
 
-1. Replace the image: `ghcr.io/mappedsky/seizu-cartography-worker:1.0.0` has the same cartography,
-   0.145.0. Its default command is new, so remove any `command` or `args` naming
-   `cartography_sync.worker`. In the Helm chart, set `cartographyWorker.image.repository` and
-   `cartographyWorker.image.tag`.
-2. Set `CARTOGRAPHY_ENABLED_MODULES` on the cartography worker if you use it. Seizu's web service and
-   Temporal worker no longer read it.
-3. If you set `CARTOGRAPHY_TASK_QUEUE`, set it on the web service too.
-4. Deploy the new cartography worker and Seizu together. The former image runs syncs already saved, but
-   the workflow editor cannot list its modules and refuses to save a cartography activity.
-5. If you built the image from Seizu's repository (`Dockerfile.cartography`,
+1. Replace the image with `ghcr.io/mappedsky/seizu-cartography-worker:0.145.0`. In the Helm chart, set
+   `cartographyWorker.image.repository` and `cartographyWorker.image.tag`.
+2. Remove any `command` or `args` naming `cartography_sync.worker`: the image's default command is new.
+3. If you built the image from Seizu's repository (`Dockerfile.cartography`,
    `make build_cartography_worker`), build it from the worker's repository instead.
+
+Seizu and the worker can be upgraded in either order; the former image keeps running syncs.
 
 ### Query results identify nodes by element id
 

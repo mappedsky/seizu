@@ -16,24 +16,41 @@ workflow ── cartography_sync activity ──> Temporal server
                                               │ task queue: seizu-cartography
                                               ▼
                                    seizu-cartography-worker
-                              (cartography, its credentials, and
-                                  the list of what may be run)
+                              (cartography and its credentials;
+                                 checks every run, then runs it)
 ```
 
 | Part | Comes from | Version |
 |---|---|---|
-| The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package |
-| Cartography and the worker | [seizu-cartography-worker](https://github.com/mappedsky/seizu-cartography-worker), published as `ghcr.io/mappedsky/seizu-cartography-worker` | Yours to choose; independent of Seizu's |
+| The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package; can be upgraded |
+| Cartography and the worker | [seizu-cartography-worker](https://github.com/mappedsky/seizu-cartography-worker), published as `ghcr.io/mappedsky/seizu-cartography-worker` | Yours to choose |
 
-The worker tells Seizu which modules and options it supports, and the workflow editor offers those. To move to another cartography release, run another worker image; Seizu does not change.
+Both are versioned by the cartography release they are for, such as `0.145.0`, with a fourth number for later fixes to the same release. **Run a plugin and a worker for the same cartography release.** Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
 
 ## Setting it up
 
 1. Run the worker next to Seizu's Temporal worker. It needs `TEMPORAL_ADDRESS`, `CARTOGRAPHY_NEO4J_URI`, and the credentials of the modules you want. [Its README](https://github.com/mappedsky/seizu-cartography-worker#readme) lists every variable, module and file.
-2. If you change `CARTOGRAPHY_TASK_QUEUE` or `TEMPORAL_NAMESPACE`, set the same value on Seizu's web service, Seizu's Temporal worker and the cartography worker.
+2. If you change `CARTOGRAPHY_TASK_QUEUE` or `TEMPORAL_NAMESPACE`, set the same value on Seizu's Temporal worker and the cartography worker.
 3. Leave `TEMPORAL_ENABLED_WORKFLOWS` empty, or include `cartography_sync`.
 
-To limit what schedules may run, set `CARTOGRAPHY_ENABLED_MODULES` on the cartography worker.
+To limit what syncs may run, set `CARTOGRAPHY_ENABLED_MODULES` on Seizu's web service and Temporal worker, and on the cartography worker. In Seizu it limits what can be chosen and saved; the cartography worker enforces it.
+
+## Using another cartography release
+
+Newer than the one your Seizu release includes, for example:
+
+1. Build an image with the plugin for that release, and use it for Seizu's web service and Temporal worker:
+
+   ```dockerfile
+   FROM ghcr.io/mappedsky/seizu:<version>
+   USER root
+   RUN uv pip install --system seizu-cartography-worker-plugin==<cartography release>
+   USER seizu
+   ```
+
+2. Run `ghcr.io/mappedsky/seizu-cartography-worker` with the tag for that release.
+
+They need not be deployed at the same moment. The worker refuses a module or option it does not have, and the run's error names both versions. A worker newer than the plugin keeps running the modules the plugin knows.
 
 ## Configuring a scheduled sync
 
@@ -42,7 +59,7 @@ To limit what schedules may run, set `CARTOGRAPHY_ENABLED_MODULES` on the cartog
    - **Intel modules**: an ordered list of module runs, executed one at a time. Each run picks a module and shows that module's options.
    - **Stop on failure**: skip the remaining runs when one fails. Off by default: the failure is recorded and the list continues.
    - **Per-module timeout (minutes)**: a run past it is stopped and marked failed.
-3. Save. Modules and options the worker does not offer are rejected, with the reason.
+3. Save. Modules that are not enabled, and invalid options, are rejected with the reason.
 
 Order matters, and nothing is added for you:
 
@@ -59,6 +76,7 @@ On Seizu's **web service** and **Temporal worker**:
 
 | Setting | Default | What it controls |
 |---|---|---|
+| `CARTOGRAPHY_ENABLED_MODULES` | all | Comma-separated modules a workflow may use |
 | `CARTOGRAPHY_TASK_QUEUE` | `seizu-cartography` | The task queue the cartography worker polls |
 | `CARTOGRAPHY_MODULE_TIMEOUT_SECONDS` | `3600` | Default limit for one module run |
 | `CARTOGRAPHY_MODULE_WAIT_SECONDS` | `3600` | How long a run waits for an overlapping run of the same module |
@@ -69,19 +87,17 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 ## Security model
 
 - **Credentials stay in the cartography worker.** Seizu never receives them, and the worker receives none of Seizu's.
-- **The worker decides what runs.** It checks every run against its own list of modules and options, whatever Seizu checked before, and builds the command itself without a shell. No option can name an environment variable, a file or the graph database.
+- **The worker decides what runs.** It checks every run against its own copy of the module list, whatever Seizu checked before, and builds the command itself without a shell. No option can name an environment variable, a file or the graph database.
 - **Permissions:** creating and editing workflows needs `scheduled_queries:write`.
 
 ## Troubleshooting
 
-The form says why when it has no modules to offer:
-
-| Message | What to do |
+| Symptom | What to check |
 |---|---|
-| No cartography worker is polling task queue … | Start the worker, and check that `CARTOGRAPHY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides |
-| The worker … does not support `seizu-cartography/1` | Replace the former `ghcr.io/mappedsky/seizu-cartography` image with `ghcr.io/mappedsky/seizu-cartography-worker` |
-
-A new worker is noticed within a few minutes; reload the page to see its modules. Saved syncs run whether or not the form can be filled.
+| A run waits and never starts | A cartography worker is running, and `CARTOGRAPHY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides |
+| `unknown cartography module` or `does not allow param`, naming two versions | The plugin and the worker are for different cartography releases |
+| `is not in this worker's CARTOGRAPHY_ENABLED_MODULES allowlist` | The setting differs between Seizu and the cartography worker |
+| `requires env vars not set on the sync worker` | The module's credentials on the cartography worker |
 
 For a failed run, see the workflow's **Workflow runs** panel, the Temporal Web UI, or the worker's log, which has cartography's output.
 
@@ -91,4 +107,4 @@ For a failed run, see the workflow's **Workflow runs** panel, the Temporal Web U
 
 To try another release, or a local build of the worker's repository, set `CARTOGRAPHY_WORKER_IMAGE` in `.env`.
 
-The one-off `cartography` compose service (`make sync_*`) is for manual runs and has its own cartography version.
+The one-off `cartography` compose service (`make sync_*`) is for manual runs.

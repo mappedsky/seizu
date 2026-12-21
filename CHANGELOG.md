@@ -134,15 +134,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **Breaking: cartography syncs run in a separately released worker.**
+- **Breaking: the cartography worker is a separately built image.**
   `ghcr.io/mappedsky/seizu-cartography` is replaced by
   [`ghcr.io/mappedsky/seizu-cartography-worker`](https://github.com/mappedsky/seizu-cartography-worker),
-  so cartography's version no longer follows Seizu's. The `cartography_sync`
-  activity is now
+  and the `cartography_sync` activity moves to
   [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin),
-  included in Seizu's image, and the workflow editor offers the modules the
-  running worker supports. `CARTOGRAPHY_ENABLED_MODULES` is read by the
-  cartography worker only. Saved workflows are unchanged. See
+  included in Seizu's image and package. Both are versioned by cartography
+  release, so a deployment can move to another cartography without waiting for a
+  Seizu release. Saved workflows and settings are unchanged. See
   [the upgrade steps](docs/root/install/upgrading.md#the-cartography-worker-is-a-separate-image)
   and [WF-026](docs/root/dev/decisions/wf/wf-026.md).
 

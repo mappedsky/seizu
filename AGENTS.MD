@@ -327,12 +327,14 @@ job's module only says whether it is on and how often.
 `action_config_schema()` is served in `GET /api/v1/config`. A required boolean
 config field must be `True` to validate (used for explicit acknowledgements).
 
-**Cartography sync** is a bundled workflow plugin, `seizu-cartography-worker-plugin`;
-the image that runs cartography, and the module registry that is its security
-boundary (WF-003), are in `mappedsky/seizu-cartography-worker`. The two speak
-`seizu-cartography/1` and share no code ([WF-026](docs/root/dev/decisions/wf/wf-026.md)).
-Change either in its own repository; nothing here imports the plugin or lists
-cartography's modules. Docs: `docs/root/install/cartography-sync.md`.
+**Cartography sync** is a bundled workflow plugin, `seizu-cartography-worker-plugin`.
+It holds the module registry, which is the security boundary (WF-003). The image that
+runs cartography, from `mappedsky/seizu-cartography-worker`, installs the same package
+and enforces it ([WF-026](docs/root/dev/decisions/wf/wf-026.md)). Change either in its
+own repository; nothing here imports the plugin or lists cartography's modules. To ship
+another cartography, move the plugin in `uv.lock` and both cartography images in
+`docker-compose.yml` together (`tests/unit/cartography_versions_test.py`). Docs:
+`docs/root/install/cartography-sync.md`.
 
 **CVE remediation** (`services/sandbox_remediation.py`, `remediation_tracking.py`):
 the `cve_dependency_remediation` workflow drives two sandboxes so the GitHub
