@@ -666,3 +666,37 @@ describe('WorkflowDialog on a phone', () => {
     await waitFor(() => expect(document.activeElement === tile).toBe(true));
   });
 });
+
+it('keeps and explains an activity type nothing installed provides', () => {
+  render(
+    <WorkflowDialog
+      open
+      initial={{
+        ...initial,
+        stages: [
+          {
+            activities: [
+              {
+                type: 'plugin_sync',
+                input: null,
+                output: 'sync',
+                parameters: {},
+              },
+            ],
+          },
+        ],
+      }}
+      activityTypes={['query', 'log']}
+      activitySchemas={schemas}
+      onClose={jest.fn()}
+      onSave={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByLabelText('Activity type')).toHaveTextContent(
+    'plugin_sync',
+  );
+  expect(
+    screen.getByText(/Nothing installed provides this activity type/),
+  ).toBeInTheDocument();
+});

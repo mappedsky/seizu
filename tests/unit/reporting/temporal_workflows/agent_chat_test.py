@@ -3,7 +3,7 @@ from temporalio import activity
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from reporting.temporal_workflows import WORKFLOW_REGISTRY, WorkflowInputContext
+from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowInputContext
 from reporting.temporal_workflows.agent_chat import AgentChatWorkflow
 from reporting.temporal_workflows.agent_chat_config import build_input, config_fields, validate_config
 from reporting.temporal_workflows.shared import AgentChatInput, AgentChatResult
@@ -73,7 +73,7 @@ def test_build_input_rejects_a_config_that_no_longer_validates():
 
 
 def test_registry_entry_is_rowless_and_flags_unclean_runs():
-    spec = WORKFLOW_REGISTRY["agent_chat"]
+    spec = BUILTIN_WORKFLOWS["agent_chat"]
 
     # An input reference is optional: a prompt alone is a valid run.
     assert spec.requires_rows is False

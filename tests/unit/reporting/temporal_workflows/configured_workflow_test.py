@@ -5,6 +5,8 @@ from typing import cast
 
 import pytest
 from temporalio import activity, workflow
+from temporalio.client import WorkflowFailureError
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -227,6 +229,8 @@ async def _normalize_code(value: CodeWorkflowOutputRequest) -> ConfiguredActivit
 class _ExampleWorkflow:
     @workflow.run
     async def run(self, value: dict) -> dict:
+        if "refuse" in value:
+            raise ApplicationError(value["refuse"], type="Refused", non_retryable=True)
         return {"status": "child-completed", **value}
 
 
@@ -468,6 +472,41 @@ async def test_partial_activity_failure_marks_overall_status_completed_with_erro
     result = await _execute(_load, _query_second_completed_with_errors, _action, _record_capturing)
     assert result["status"] == "completed_with_errors"
     assert _recorded_results[-1]["status"] == "success_with_errors"
+
+
+@activity.defn(name="build_code_workflow_input")
+async def _build_refused_code(value: CodeWorkflowInputRequest) -> dict:
+    return {"refuse": "the two sides have different versions"}
+
+
+async def test_a_code_workflows_own_failure_message_is_recorded():
+    _recorded_results.clear()
+    with pytest.raises(WorkflowFailureError):
+        await _execute(_load_code, _build_refused_code, _normalize_code, _record_capturing)
+    assert _recorded_results[-1]["status"] == "failure"
+    assert _recorded_results[-1]["error"] == "the two sides have different versions"
+
+
+async def test_why_saved_parameters_cannot_run_is_recorded(mocker):
+    from reporting.temporal_workflows import WorkflowConfigError, WorkflowSpec
+    from reporting.temporal_workflows import activities as real
+
+    def refuse(context):
+        raise WorkflowConfigError("set the address on the worker")
+
+    spec = WorkflowSpec(name="example", description="", input_factory=refuse, requires_rows=False)
+    mocker.patch.object(real, "get_enabled_workflow_spec", return_value=spec)
+    _recorded_results.clear()
+    with pytest.raises(WorkflowFailureError):
+        await _execute(_load_code, real.build_code_workflow_input, _query, _normalize_code, _record_capturing)
+    assert _recorded_results[-1]["error"] == "set the address on the worker"
+
+
+async def test_an_activitys_error_text_is_not_recorded():
+    _recorded_results.clear()
+    with pytest.raises(WorkflowFailureError):
+        await _execute(_load, _query_one_fails, _action, _record_capturing)
+    assert _recorded_results[-1]["error"] == "Activity task failed"
 
 
 async def test_failed_stage_waits_for_started_siblings_and_stops():

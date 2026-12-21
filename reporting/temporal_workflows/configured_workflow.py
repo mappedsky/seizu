@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import ChildWorkflowError, WorkflowAlreadyStartedError
+from temporalio.exceptions import ActivityError, ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
 
 with workflow.unsafe.imports_passed_through():
     from reporting.temporal_workflows.activities import (
@@ -21,6 +21,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from reporting.temporal_workflows.shared import (
         STATUS_COMPLETED_WITH_ERRORS,
+        WORKFLOW_CONFIG_ERROR,
         CodeWorkflowInputRequest,
         CodeWorkflowOutputRequest,
         ConfiguredActivity,
@@ -40,6 +41,21 @@ def _activity_maximum_attempts(configured: ConfiguredActivity) -> int:
     # decoded ConfiguredActivity objects have no maximum_attempts attribute and
     # previously used the hard-coded three-attempt policy.
     return int(getattr(configured, "maximum_attempts", 3))
+
+
+def _recorded_error(exc: BaseException) -> str:
+    """The failure text stored on the workflow, which anyone who can read it sees.
+
+    A message a code-defined workflow raised itself, or a WorkflowConfigError, is
+    meant for that reader. Any other activity error is not shown: it can quote a URL
+    or response it was handling.
+    """
+    cause = exc.cause if isinstance(exc, (ActivityError, ChildWorkflowError)) else None
+    if isinstance(cause, ApplicationError) and (
+        isinstance(exc, ChildWorkflowError) or cause.type == WORKFLOW_CONFIG_ERROR
+    ):
+        return cause.message
+    return str(exc)
 
 
 WORKFLOW_MUTEX_ID_PREFIX = "seizu-configured-workflow-mutex:"
@@ -355,7 +371,7 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
         failure_record: dict[str, str | None] = {
             "workflow_id": definition.workflow_id,
             "status": "failure",
-            "error": str(exc),
+            "error": _recorded_error(exc),
         }
         await workflow.execute_activity(
             record_configured_workflow_result,

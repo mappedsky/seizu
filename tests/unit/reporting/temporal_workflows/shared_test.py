@@ -4,7 +4,7 @@ from cartography_sync.shared import STATUS_COMPLETED as CARTOGRAPHY_STATUS_COMPL
 from cartography_sync.shared import STATUS_COMPLETED_WITH_ERRORS as CARTOGRAPHY_STATUS_COMPLETED_WITH_ERRORS
 from cartography_sync.shared import CartographySyncResult
 from reporting.temporal_workflows import (
-    WORKFLOW_REGISTRY,
+    BUILTIN_WORKFLOWS,
     WorkflowInputContext,
     enabled_workflow_names,
     get_enabled_workflow_spec,
@@ -81,7 +81,7 @@ def test_registry_unknown_workflow():
 
 def test_enabled_workflow_names_defaults_to_all(mocker):
     mocker.patch("reporting.settings.TEMPORAL_ENABLED_WORKFLOWS", [])
-    assert enabled_workflow_names() == sorted(WORKFLOW_REGISTRY)
+    assert enabled_workflow_names() == sorted(BUILTIN_WORKFLOWS)
 
 
 def test_enabled_workflow_names_allowlist(mocker):
@@ -99,7 +99,7 @@ def test_get_enabled_workflow_spec_gates_on_allowlist(mocker):
 
 
 def test_registry_names_match_specs():
-    for name, spec in WORKFLOW_REGISTRY.items():
+    for name, spec in BUILTIN_WORKFLOWS.items():
         assert spec.name == name
 
 

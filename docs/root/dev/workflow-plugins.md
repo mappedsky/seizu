@@ -1,0 +1,113 @@
+# Workflow plugins
+
+A workflow plugin is a Python distribution that adds code-defined
+[Temporal](https://temporal.io) workflows to Seizu. Each one appears in the
+workflow editor as an activity type, next to the
+[built-in workflows](../install/built-in-workflows.md). It is unrelated to the
+[agent plugins](../install/agent-plugins.md) that users upload for chat.
+
+## Installing one
+
+**A workflow plugin is Python code that Seizu runs in its web service and Temporal
+worker**, with their credentials and access. Install only distributions you trust as
+much as Seizu itself, and pin their versions.
+
+Install the distribution into the environment of **both** the web service and
+the Temporal worker, and restart them:
+
+```dockerfile
+FROM ghcr.io/mappedsky/seizu:<version>
+USER root
+RUN uv pip install --system example-seizu-plugin==1.2.3
+USER seizu
+```
+
+There is nothing else to enable: an installed plugin is loaded, subject to
+`TEMPORAL_ENABLED_WORKFLOWS`. A plugin that cannot be imported, that was written
+for another version of the API, or that reuses the name of an existing workflow
+or activity module stops startup with an error naming it. So does one that declares a workflow it does
+not implement; only the Temporal worker can check that, so look at its log too.
+
+When a plugin is removed, saved workflows that use it are kept. The editor marks
+the activity type as unavailable, and runs fail with `Unknown activity type`
+until the plugin is installed again.
+
+## Writing one
+
+Declare a `WorkflowPlugin` and point an entry point at it:
+
+```toml
+[project.entry-points."seizu.workflow_plugins"]
+example = "example_plugin:PLUGIN"
+```
+
+```python
+# example_plugin/__init__.py
+from typing import Any
+
+from reporting.workflow_plugins import (
+    ActionConfigFieldDef,
+    WorkflowInputContext,
+    WorkflowPlugin,
+    WorkflowSpec,
+)
+
+
+def _fields() -> list[ActionConfigFieldDef]:
+    return [ActionConfigFieldDef(name="target", label="Target", type="string", required=True)]
+
+
+def _input(context: WorkflowInputContext) -> dict[str, Any]:
+    return {"target": context.action_config["target"]}
+
+
+def _temporal_workflows() -> list[type]:
+    from example_plugin.workflows import ExampleSyncWorkflow
+
+    return [ExampleSyncWorkflow]
+
+
+PLUGIN = WorkflowPlugin(
+    name="example",
+    api_version=1,
+    workflows=[
+        WorkflowSpec(
+            name="example_sync",
+            description="Synchronizes an example target.",
+            input_factory=_input,
+            requires_rows=False,
+            config_fields=_fields,
+        )
+    ],
+    temporal_workflows=_temporal_workflows,
+)
+```
+
+`WorkflowSpec.name` must be the name the class gives `@workflow.defn`. The Temporal
+worker refuses to start otherwise.
+
+Rules:
+
+- **Import only `reporting.workflow_plugins`.** Everything else under
+  `reporting` is internal. Write `api_version` as a literal number.
+- **Keep workflow classes out of the declaration's imports.** Return them from
+  `temporal_workflows`, which only the Temporal worker calls. The module that
+  defines them runs in Temporal's workflow sandbox: it must be deterministic,
+  and must not import `reporting.workflow_plugins`.
+- **Do not list `seizu` as a dependency.** Seizu's image runs from source, so
+  there is no installed distribution to satisfy it. `api_version` is what Seizu
+  checks. Use it as a development dependency for type checking and tests.
+- **`config_fields` and `config_validator` are synchronous** and run in requests.
+  Ship what they need inside the plugin: a form that depends on another service
+  cannot be shown or saved while that service is down.
+- **`migrate_parameters`** rewrites parameters saved in a shape the plugin no
+  longer uses, such as after renaming one. It gets a copy of the parameters on
+  every read of every saved activity of its type, so return current parameters
+  unchanged. If it raises, the error is logged and the saved parameters are used
+  as they are.
+- **To tell users why a run failed**, raise a non-retryable `ApplicationError` in the
+  workflow, or `WorkflowConfigError` in `input_factory` for saved parameters that
+  can no longer run. The message is stored on the Seizu workflow, where anyone who
+  can read that workflow sees it. Any other error is recorded without its text.
+- **Read your own settings** from environment variables with a prefix of your
+  own.
