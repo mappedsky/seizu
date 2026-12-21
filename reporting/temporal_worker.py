@@ -56,7 +56,6 @@ from reporting.temporal_workflows.activities import (
     trigger_configured_workflows,
 )
 from reporting.temporal_workflows.agent_chat import AgentChatWorkflow
-from reporting.temporal_workflows.cartography_sync import CartographyModuleWorkflow, CartographySyncWorkflow
 from reporting.temporal_workflows.chat_step_fanout import ChatStepFanoutWorkflow
 from reporting.temporal_workflows.chat_turn import ChatTurnWorkflow
 from reporting.temporal_workflows.configured_workflow import (
@@ -118,8 +117,6 @@ async def _run_worker() -> None:
             workflows=[
                 CveRepoReportWorkflow,
                 CveDependencyRemediationWorkflow,
-                CartographySyncWorkflow,
-                CartographyModuleWorkflow,
                 ConfiguredWorkflow,
                 ConfiguredWorkflowExecution,
                 ConfiguredWorkflowWaitingSlot,

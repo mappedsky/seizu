@@ -24,7 +24,7 @@ jobs:
       - name: Run unit tests
         run: |
           uv sync --frozen --all-groups --all-packages --no-install-workspace
-          uv run --frozen --no-sync pytest --strict --junitxml=coverage/unit.xml --cov=reporting --cov=seizu_schema --cov=seizu_cli --cov=cartography_sync --cov-fail-under=0 --cov-report=html:coverage/cov_html --cov-report=xml:coverage/cov.xml --cov-report=json:coverage/cov.json --cov-report=term --no-cov-on-fail tests/unit
+          uv run --frozen --no-sync pytest --strict --junitxml=coverage/unit.xml --cov=reporting --cov=seizu_schema --cov=seizu_cli --cov-fail-under=0 --cov-report=html:coverage/cov_html --cov-report=xml:coverage/cov.xml --cov-report=json:coverage/cov.json --cov-report=term --no-cov-on-fail tests/unit
           scripts/check_unit_coverage.py
       - name: Check critical branch coverage
         run: scripts/test_critical_branches.sh

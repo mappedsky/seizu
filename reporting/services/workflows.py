@@ -106,7 +106,7 @@ def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
         # The old dispatcher's base schema always exposed max_rows and
         # query_return_attribute, regardless of whether the selected workflow
         # consumed rows, and the frontend defaulted them in. The top-level
-        # activity type for a rowless workflow (e.g. cartography_sync) has no
+        # activity type for a rowless workflow (e.g. agent_chat) has no
         # such fields, so a stray value here would be rejected as an extra
         # input by the strict activity config model.
         parameters.pop("max_rows", None)

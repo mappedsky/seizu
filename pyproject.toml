@@ -35,6 +35,9 @@ dependencies = [
     "requests>=2.33.0",
     "rich>=15.0.0",
     "secure>=2.0.0",
+    # The cartography_sync activity: a workflow plugin, loaded by entry point and
+    # never imported here (WF-026).
+    "seizu-cartography-worker-plugin>=1.0.0,<2",
     "shellingham>=1.5.0",
     "slack-sdk>=3.41.0",
     "sqlmodel>=0.0.38",
@@ -88,6 +91,8 @@ dev = [
 # urgent security fix newer than that is admitted per package with
 # `exclude-newer-package = { <name> = "<RFC 3339 timestamp>" }`.
 exclude-newer = "7 days"
+# Released by this project, so a new version needs no waiting period.
+exclude-newer-package = { seizu-cartography-worker-plugin = false }
 constraint-dependencies = [
     "aiohttp>=3.14.4",
     "h2>=4.4.1",
@@ -129,7 +134,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/reporting/services/report_store/store_test.py",
 ]
 pytest_add_cli_args = ["-q", "-p", "no:cov"]
-also_copy = ["cartography_sync/", "seizu_schema/"]
+also_copy = ["seizu_schema/"]
 max_stack_depth = 12
 
 [tool.ruff]
@@ -143,11 +148,10 @@ select = ["E", "F", "W", "I", "UP"]
 ignore = ["E203", "E701"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["cartography_sync", "reporting", "seizu_cli", "seizu_schema"]
+known-first-party = ["reporting", "seizu_cli", "seizu_schema"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "cartography_sync",
     "reporting",
     "seizu_cli",
     "seizu_schema",
@@ -160,5 +164,5 @@ include = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["cartography_sync", "reporting", "seizu_cli", "seizu_schema"]
+packages = ["reporting", "seizu_cli", "seizu_schema"]
 force-include = { "build" = "reporting/static_dist", "gunicorn.conf" = "reporting/gunicorn.conf", "logging.conf" = "reporting/logging.conf" }

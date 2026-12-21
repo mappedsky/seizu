@@ -51,7 +51,7 @@ test: test_unit test_frontend
 
 .PHONY: test_unit
 test_unit: junit build
-	docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest --strict --junitxml=coverage/unit.xml --cov=reporting --cov=seizu_schema --cov=seizu_cli --cov=cartography_sync --cov-fail-under=0 --cov-report=html:coverage/cov_html --cov-report=xml:coverage/cov.xml --cov-report=json:coverage/cov.json --cov-report=term --no-cov-on-fail tests/unit
+	docker compose run --rm --no-deps seizu uv run --frozen --no-sync pytest --strict --junitxml=coverage/unit.xml --cov=reporting --cov=seizu_schema --cov=seizu_cli --cov-fail-under=0 --cov-report=html:coverage/cov_html --cov-report=xml:coverage/cov.xml --cov-report=json:coverage/cov.json --cov-report=term --no-cov-on-fail tests/unit
 	docker compose run --rm --no-deps seizu scripts/check_unit_coverage.py
 
 .PHONY: test_critical_branches
@@ -77,12 +77,6 @@ test_query_validator_live: config_setup
 .PHONY: test_graph_live
 test_graph_live: config_setup
 	$(GRAPH_TESTS_COMPOSE) docker compose run --rm -e HYPOTHESIS_STORAGE_DIRECTORY=/tmp/hypothesis seizu uv run --frozen --no-sync pytest -o cache_dir=/tmp/pytest_cache tests/integration/reporting/services/query_validator_test.py tests/integration/reporting/services/graph_engine_test.py -v
-
-# Verifies every cartography_sync registry flag exists in the pinned image's
-# CLI — run after bumping the Dockerfile.cartography pin.
-.PHONY: cartography_contract_test
-cartography_contract_test: build_cartography_worker
-	docker run --rm --network none --entrypoint python ghcr.io/mappedsky/seizu-cartography -m cartography_sync.contract_check
 
 .PHONY: remediation_smoke
 # Manual, real-network smoke test of the CVE remediation sandbox path. Runs in
@@ -141,21 +135,6 @@ lock_update:
 rebuild:
 	docker compose build seizu
 	docker compose run --rm --no-deps seizu-node bun run build
-
-# Build the cartography sync-worker image (Dockerfile.cartography: pinned
-# upstream cartography + the cartography_sync activity worker).
-.PHONY: build_cartography_worker
-build_cartography_worker:
-	docker compose build seizu-cartography-worker
-
-# Recompiles the sync worker's hash-locked requirements.txt from
-# requirements.in. Hashes cover every platform's wheels; the Python version
-# matches the pinned cartography image's interpreter.
-.PHONY: lock_cartography_requirements
-lock_cartography_requirements:
-	docker compose run --rm --no-deps seizu uv pip compile --generate-hashes \
-		--universal --python-version 3.13 --no-header \
-		-o cartography_sync/requirements.txt cartography_sync/requirements.in
 
 .PHONY: drop_db
 drop_db: down

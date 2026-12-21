@@ -12,7 +12,7 @@ awaited as a child of the workflow that names it:
 | `agent_chat` | Runs an AI session against a prompt you supply, optionally over an earlier stage's rows. |
 | `cve_repo_report` | Runs an AI session per affected repository that assesses new CVEs and writes a findings report. |
 | `cve_dependency_remediation` | Opens pull requests that upgrade vulnerable dependencies. Documented separately in [CVE remediation](cve-remediation.html). |
-| `cartography_sync` | Runs cartography intel modules. See [Cartography sync](cartography-sync.html). |
+| `cartography_sync` | Runs cartography intel modules. Provided by a bundled [workflow plugin](../dev/workflow-plugins.html); see [Cartography sync](cartography-sync.html). |
 
 `TEMPORAL_ENABLED_WORKFLOWS` controls which are offered in the workflow editor
 and accepted at dispatch; unset means all of them. Settings live with

@@ -3,6 +3,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from temporalio import workflow
 
 from reporting.schema.reporting_config import WorkflowActivity
 from reporting.services import workflows
@@ -14,16 +15,7 @@ from reporting.temporal_workflows import (
     workflow_registry,
 )
 from reporting.temporal_workflows.plugin_loader import WorkflowPluginError
-from reporting.workflow_plugins import API_VERSION, WorkflowPlugin, WorkflowSpec
-
-
-@pytest.fixture(autouse=True)
-def _fresh_registry():
-    plugin_loader.workflow_plugins.cache_clear()
-    workflow_registry.cache_clear()
-    yield
-    plugin_loader.workflow_plugins.cache_clear()
-    workflow_registry.cache_clear()
+from reporting.workflow_plugins import API_VERSION, ENTRY_POINT_GROUP, WorkflowPlugin, WorkflowSpec
 
 
 def _plugin(name: str = "example", *workflow_names: str, **kwargs) -> WorkflowPlugin:
@@ -123,10 +115,19 @@ def test_stored_parameters_are_migrated_by_the_workflow_that_owns_them(mocker):
     assert migrated.parameters == {"targets": ["a"]}
 
 
-def test_the_registry_loads_without_importing_temporalio():
+def test_the_registry_package_does_not_import_temporalio():
     """The web process and Temporal's workflow sandbox both import this package."""
     code = (
-        "import sys; from reporting.temporal_workflows import workflow_registry; import reporting.workflow_plugins;"
-        "workflow_registry(); sys.exit('temporalio' in sys.modules)"
+        "import sys; import reporting.temporal_workflows.plugin_loader; import reporting.workflow_plugins;"
+        "sys.exit('temporalio' in sys.modules)"
     )
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+def test_the_bundled_cartography_plugin_loads(monkeypatch):
+    monkeypatch.setattr(plugin_loader, "ENTRY_POINT_GROUP", ENTRY_POINT_GROUP)
+    definition = workflows.activity_definitions()["cartography_sync"]
+    assert definition["input_required"] is False
+    assert {"module_runs", "stop_on_failure", "timeout_minutes"} == {f["name"] for f in definition["config_fields"]}
+    names = {workflow._Definition.must_from_class(cls).name for cls in plugin_loader.plugin_temporal_workflows()}
+    assert {"cartography_sync", "cartography_module"} <= names

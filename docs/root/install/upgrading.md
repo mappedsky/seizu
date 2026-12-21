@@ -27,6 +27,25 @@ For every production upgrade:
 
 ## Unreleased
 
+### The cartography worker is a separate image
+
+Applies if you run `cartography_sync` activities. `ghcr.io/mappedsky/seizu-cartography` is no longer
+published. Its replacement, `ghcr.io/mappedsky/seizu-cartography-worker`, has its own releases and is
+built in [its own repository](https://github.com/mappedsky/seizu-cartography-worker). Your saved
+workflows, credentials, mounts and Temporal settings stay as they are.
+
+1. Replace the image: `ghcr.io/mappedsky/seizu-cartography-worker:1.0.0` has the same cartography,
+   0.145.0. Its default command is new, so remove any `command` or `args` naming
+   `cartography_sync.worker`. In the Helm chart, set `cartographyWorker.image.repository` and
+   `cartographyWorker.image.tag`.
+2. Set `CARTOGRAPHY_ENABLED_MODULES` on the cartography worker if you use it. Seizu's web service and
+   Temporal worker no longer read it.
+3. If you set `CARTOGRAPHY_TASK_QUEUE`, set it on the web service too.
+4. Deploy the new cartography worker and Seizu together. The former image runs syncs already saved, but
+   the workflow editor cannot list its modules and refuses to save a cartography activity.
+5. If you built the image from Seizu's repository (`Dockerfile.cartography`,
+   `make build_cartography_worker`), build it from the worker's repository instead.
+
 ### Query results identify nodes by element id
 
 Applies if anything outside Seizu's own UI reads `POST /api/v1/query` results. A node's or
@@ -108,9 +127,7 @@ Migration `0015_subspace_position` adds a `position` column to `subspaces`
 A pinned image build from the shipped lockfiles is unaffected. If you relock or
 add a dependency and need a newer release, exempt that one package with
 `exclude-newer-package` or `minimumReleaseAgeExcludes` rather than shortening
-the window. A custom cartography worker image should install
-`cartography_sync/requirements.txt` with `pip --require-hashes`, as the shipped
-`Dockerfile.cartography` does.
+the window.
 
 ## 5.6.0
 

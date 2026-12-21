@@ -453,7 +453,6 @@ services:
       - STATSD_HOST=telegraf
       - STATSD_CONSTANT_TAGS
       - CARTOGRAPHY_TASK_QUEUE
-      - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       - CARTOGRAPHY_MODULE_WAIT_SECONDS
       - CARTOGRAPHY_SYNC_RETRY_ATTEMPTS
@@ -1007,10 +1006,9 @@ services:
       # from Temporal.
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_NAMESPACE
-      # Cartography syncs — which registry modules the cartography_sync
-      # workflow may be configured with (empty → all), and the default
-      # per-module timeout shown in the scheduled-query dialog.
-      - CARTOGRAPHY_ENABLED_MODULES
+      # Cartography syncs: where to ask the cartography worker which modules it
+      # can run, and the default timeout shown in the workflow editor.
+      - CARTOGRAPHY_TASK_QUEUE
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       # In dev the project is bind-mounted here; the production image copies
       # the frontend build to /build via the Dockerfile nodebuilder stage.
@@ -1060,7 +1058,8 @@ services:
       proxy:
     command: bun run start
   cartography:
-    # Keep this pin aligned with Dockerfile.cartography (Dependabot bumps both).
+    # For manual runs. Scheduled syncs use the cartography in
+    # seizu-cartography-worker, which has its own version.
     image: ghcr.io/cartography-cncf/cartography:0.145.0@sha256:6b1e9e90a316542a15dce24ee2ade451b53f65a96941e78ceafc7de736313e63
     user: "10001:10001"
     init: true
@@ -1166,16 +1165,13 @@ services:
           ipv4_address: "169.254.169.2"
       stats:
       database:
-  # Dedicated cartography sync worker: the upstream cartography CLI plus the
-  # thin Temporal activity worker (cartography_sync/). The cartography_sync
-  # workflow (running in seizu-temporal-worker) dispatches its per-module
-  # activities to this worker's task queue. Holds only cartography intel
+  # Runs cartography for the cartography_sync workflow, which dispatches its
+  # module runs to this worker's task queue. Built by
+  # mappedsky/seizu-cartography-worker; CARTOGRAPHY_WORKER_IMAGE runs another
+  # version, or a local build of that repository. Holds only cartography intel
   # credentials — no Seizu chat keys, report-store creds, or remediation tokens.
   seizu-cartography-worker:
-    image: ghcr.io/mappedsky/seizu-cartography
-    build:
-      context: .
-      dockerfile: Dockerfile.cartography
+    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:1.0.0}
     restart: on-failure
     user: "10001:10001"
     init: true
@@ -1194,14 +1190,10 @@ services:
       - ./.compose/cartography/kube.config:/etc/cartography/kube.config:ro
       - ./.compose/cartography/reports:/etc/cartography/reports:ro
       - ./.compose/cartography/analysis:/etc/cartography/analysis:ro
-      # Dev live-reload parity with the other workers.
-      - ./cartography_sync:/opt/seizu/cartography_sync
     environment:
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_NAMESPACE
       - CARTOGRAPHY_TASK_QUEUE
-      # The credential-bearing worker re-enforces the module allowlist itself
-      # (a forged Temporal payload bypasses the web/dispatcher checks).
       - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_NEO4J_URI=bolt://neo4j:7687
       - CARTOGRAPHY_NEO4J_USER

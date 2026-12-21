@@ -9,7 +9,7 @@ Its runtimes:
 
 - **Web app** (`reporting/`) — FastAPI (ASGI, Gunicorn + UvicornWorker) serving the React frontend, the REST API and the MCP endpoint.
 - **Temporal worker** (`reporting/temporal_worker.py`) — configurable workflows and their schedules, scheduled chats, **interactive chat turns**, the session reaper and remediation reconciliation.
-- **Cartography sync worker** (`cartography_sync/`) — its own image and task queue, running cartography modules.
+- **Cartography sync worker** — an image built in its own repository, on its own task queue, running cartography modules (WF-026).
 - **CLI** (`seizu_cli/`) — a Typer client of the REST API.
 
 ## Decision logs — read before changing these areas
@@ -89,7 +89,7 @@ docker compose run --rm seizu-node bun run type-check
 Gotchas:
 
 - **Run the full frontend suite through `test:ci`**, never bare `bun test`: per-test wall time grows over the shared Bun process, and only that script raises the timeout (`bunfig.toml` and `jest.setTimeout()` can't).
-- **A dependency change needs a rebuild, not a `uv sync`.** The environment lives in the image and `run --rm` discards the container, so a sync "succeeds" and the package is gone — surfacing later as a `ModuleNotFoundError`. After `uv add` or any `pyproject.toml`/`uv.lock` edit, `docker compose build seizu` (or `make build`), then `docker compose up -d --force-recreate` for running services. Same for `seizu-node` and `seizu-cartography-worker`. Commit `pyproject.toml` + `uv.lock` together.
+- **A dependency change needs a rebuild, not a `uv sync`.** The environment lives in the image and `run --rm` discards the container, so a sync "succeeds" and the package is gone — surfacing later as a `ModuleNotFoundError`. After `uv add` or any `pyproject.toml`/`uv.lock` edit, `docker compose build seizu` (or `make build`), then `docker compose up -d --force-recreate` for running services. Same for `seizu-node`. Commit `pyproject.toml` + `uv.lock` together.
 - **Releases younger than a week are invisible.** `exclude-newer` (uv) and `minimumReleaseAge` (bun) hold resolution to versions at least seven days old. For an urgent fix, exempt that one package (`exclude-newer-package` / `minimumReleaseAgeExcludes`) rather than shortening the window.
 
 **Lint runs on the host** (the `seizu` container has no git): `pre-commit run --all-files` or `make lint`. The mypy hook (`scripts/run_mypy.sh`) builds `.venv/` from `uv.lock` itself, needing only `uv` on PATH, and must keep `--no-install-workspace` (the wheel force-includes the built frontend). Letting `uv` build that venv is fine; installing packages on the host by hand is not.
@@ -112,7 +112,6 @@ make reseal_vault                                 # re-seal vault rows under the
 make apoc_enable / apoc_disable                   # APOC for validator deep testing
 make neo4j_current / neo4j_latest / arcadedb      # the dev graph database (then make down && make up)
 make test_graph_live                              # validator + per-engine live tests on the selected graph
-make build_cartography_worker / lock_cartography_requirements / cartography_contract_test
 make sync_cve / sync_aws / sync_github / sync_crowdstrike / sync_k8s   # manual cartography runs
 make chat_harness USER_ID=<id> ARMS="baseline KEY=VALUE" [SAMPLES=4] [TURNS=2]
 ```
@@ -135,7 +134,7 @@ New env vars go in `.env.example`.
 | `seizu` | FastAPI backend + static frontend (`:8080`) |
 | `seizu-node` | Bun dev server (`:3000`) |
 | `seizu-temporal-worker` | Temporal worker (see above) |
-| `seizu-cartography-worker` | Cartography sync activity worker |
+| `seizu-cartography-worker` | Cartography sync activity worker (published image; `CARTOGRAPHY_WORKER_IMAGE` overrides) |
 | `temporal` | Temporal dev server, in-memory (UI `:8233`) |
 | `neo4j`, `postgres`, `sqs` | Graph DB (Neo4j, or ArcadeDB after `make arcadedb`), application + checkpoint store, ElasticMQ |
 | `authentik-*` | OIDC provider (`auth` profile, `:9000`) |
@@ -328,12 +327,12 @@ job's module only says whether it is on and how often.
 `action_config_schema()` is served in `GET /api/v1/config`. A required boolean
 config field must be `True` to validate (used for explicit acknowledgements).
 
-**Cartography sync:** the `cartography_sync` workflow runs each module as a
-child workflow on `seizu-cartography-worker`. `cartography_sync/registry.py` is
-the **security boundary** (WF-003, WF-004). That package must **not** import
-`reporting.*`, and `registry`/`shared` stay stdlib-only. After bumping the
-cartography pin, run `make cartography_contract_test`. Docs:
-`docs/root/install/cartography-sync.md`.
+**Cartography sync** is a bundled workflow plugin, `seizu-cartography-worker-plugin`;
+the image that runs cartography, and the module registry that is its security
+boundary (WF-003), are in `mappedsky/seizu-cartography-worker`. The two speak
+`seizu-cartography/1` and share no code ([WF-026](docs/root/dev/decisions/wf/wf-026.md)).
+Change either in its own repository; nothing here imports the plugin or lists
+cartography's modules. Docs: `docs/root/install/cartography-sync.md`.
 
 **CVE remediation** (`services/sandbox_remediation.py`, `remediation_tracking.py`):
 the `cve_dependency_remediation` workflow drives two sandboxes so the GitHub
