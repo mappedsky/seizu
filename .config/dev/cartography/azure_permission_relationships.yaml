@@ -1,4 +1,4 @@
-# Default permission relationships from Cartography 0.139.0.
+# Default permission relationships from Cartography 0.145.0.
 - target_label: AzureSQLServer
   permissions:
   - Microsoft.Sql/servers/delete
@@ -11,3 +11,103 @@
   permissions:
   - Microsoft.Sql/servers/write
   relationship_name: CAN_WRITE
+- target_label: AzureStorageAccount
+  permissions:
+  - Microsoft.Storage/storageAccounts/listKeys/action
+  data_permissions:
+  - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read
+  - Microsoft.Storage/storageAccounts/fileServices/fileshares/files/read
+  - Microsoft.Storage/storageAccounts/queueServices/queues/messages/read
+  - Microsoft.Storage/storageAccounts/tableServices/tables/entities/read
+  relationship_name: CAN_READ
+- target_label: AzureStorageAccount
+  permissions:
+  - Microsoft.Storage/storageAccounts/listKeys/action
+  data_permissions:
+  - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write
+  - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action
+  - Microsoft.Storage/storageAccounts/fileServices/fileshares/files/write
+  - Microsoft.Storage/storageAccounts/queueServices/queues/messages/write
+  - Microsoft.Storage/storageAccounts/queueServices/queues/messages/add/action
+  - Microsoft.Storage/storageAccounts/tableServices/tables/entities/write
+  - Microsoft.Storage/storageAccounts/tableServices/tables/entities/add/action
+  - Microsoft.Storage/storageAccounts/tableServices/tables/entities/update/action
+  relationship_name: CAN_WRITE
+- target_label: AzureStorageAccount
+  permissions:
+  - Microsoft.Storage/storageAccounts/delete
+  - Microsoft.Storage/storageAccounts/listKeys/action
+  data_permissions:
+  - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete
+  - Microsoft.Storage/storageAccounts/fileServices/fileshares/files/delete
+  - Microsoft.Storage/storageAccounts/queueServices/queues/messages/delete
+  - Microsoft.Storage/storageAccounts/tableServices/tables/entities/delete
+  relationship_name: CAN_DELETE
+- target_label: AzureKeyVault
+  data_permissions:
+  - Microsoft.KeyVault/vaults/secrets/getSecret/action
+  relationship_name: CAN_READ
+- target_label: AzureKeyVault
+  data_permissions:
+  - Microsoft.KeyVault/vaults/secrets/setSecret/action
+  relationship_name: CAN_WRITE
+- target_label: AzureKeyVault
+  data_permissions:
+  - Microsoft.KeyVault/vaults/keys/decrypt/action
+  - Microsoft.KeyVault/vaults/keys/unwrap/action
+  relationship_name: CAN_DECRYPT
+- target_label: AzureKeyVault
+  permissions:
+  - Microsoft.KeyVault/vaults/write
+  - Microsoft.KeyVault/vaults/accessPolicies/write
+  relationship_name: CAN_ADMINISTER
+- target_label: AzureVirtualMachine
+  permissions:
+  - Microsoft.Compute/virtualMachines/runCommand/action
+  - Microsoft.Compute/virtualMachines/runCommands/write
+  - Microsoft.Compute/virtualMachines/extensions/write
+  relationship_name: CAN_EXEC
+- target_label: AzureVirtualMachine
+  data_permissions:
+  - Microsoft.Compute/virtualMachines/login/action
+  - Microsoft.Compute/virtualMachines/loginAsAdmin/action
+  relationship_name: CAN_LOGIN
+- target_label: AzureKubernetesCluster
+  permissions:
+  - Microsoft.ContainerService/managedClusters/listClusterAdminCredential/action
+  relationship_name: CAN_ADMINISTER
+- target_label: AzureKubernetesCluster
+  permissions:
+  - Microsoft.ContainerService/managedClusters/runCommand/action
+  relationship_name: CAN_EXEC
+- target_label: AzureGroupContainer
+  permissions:
+  - Microsoft.ContainerInstance/containerGroups/containers/exec/action
+  relationship_name: CAN_EXEC
+- target_label: AzureFunctionApp
+  permissions:
+  - Microsoft.Web/sites/write
+  - Microsoft.Web/sites/publishxml/action
+  - Microsoft.Web/sites/extensions/write
+  relationship_name: CAN_EXEC
+- target_label: AzureAppService
+  permissions:
+  - Microsoft.Web/sites/write
+  - Microsoft.Web/sites/publishxml/action
+  - Microsoft.Web/sites/extensions/write
+  relationship_name: CAN_EXEC
+- target_label: AzureCosmosDBAccount
+  permissions:
+  - Microsoft.DocumentDB/databaseAccounts/listKeys/action
+  - Microsoft.DocumentDB/databaseAccounts/readonlykeys/action
+  - Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action
+  relationship_name: CAN_READ
+- target_label: AzureCosmosDBAccount
+  permissions:
+  - Microsoft.DocumentDB/databaseAccounts/listKeys/action
+  - Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action
+  relationship_name: CAN_WRITE
+- target_label: AzureCosmosDBAccount
+  permissions:
+  - Microsoft.DocumentDB/databaseAccounts/delete
+  relationship_name: CAN_DELETE

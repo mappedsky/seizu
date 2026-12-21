@@ -1,4 +1,4 @@
-# Default permission relationships from Cartography 0.139.0.
+# Default permission relationships from Cartography 0.145.0.
 - target_label: GCPBucket
   permissions:
   - storage.objects.get

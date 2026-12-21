@@ -55,17 +55,20 @@ Different modules still run concurrently — the mutex is per module name (conse
 The registry (`cartography_sync/registry.py`) defines each module's CLI mapping. Credentials always use Cartography's `--*-env-var` indirection with **fixed `CARTOGRAPHY_*` env-var names** — schedule authors never supply env-var names, file paths, or the Neo4j URI.
 
 The registry covers every top-level intelligence module shipped in Cartography
-0.139.0:
+0.145.0:
 
-`airbyte`, `aibom`, `anthropic`, `aws`, `azure`, `bigfix`, `circleci`,
-`cloudflare`, `crowdstrike`, `cve`, `cve_metadata`, `databricks`,
-`digitalocean`, `docker_scout`, `duo`, `gcp`, `github`, `gitlab`,
-`googleworkspace`, `gsuite`, `jamf`, `jumpcloud`, `kandji`, `keycloak`,
-`kubernetes`, `lastpass`, `microsoft`, `oci`, `okta`, `ontology`, `openai`,
-`pagerduty`, `salesforce`, `scaleway`, `semgrep`, `sentry`, `sentinelone`,
-`slack`, `snipeit`, `socketdev`, `spacelift`, `subimage`, `syft`, `tailscale`,
-`tenable`, `trivy`, `ubuntu`, `vercel`, `workday`, and `workos`, plus the
-structural `create-indexes` and `analysis` stages.
+`airbyte`, `aibom`, `anthropic`, `aws`, `azure`, `bbot`, `bigfix`,
+`bitbucket`, `circleci`, `cloudflare`, `crowdstrike`, `cve`, `cve_metadata`,
+`databricks`, `digitalocean`, `docker_scout`, `duo`, `gcp`, `github`,
+`gitlab`, `googleworkspace`, `gsuite`, `huntress`, `jamf`, `jira`,
+`jumpcloud`, `kandji`, `keycloak`, `kubernetes`, `langsmith`, `lastpass`,
+`microsoft`, `miradore`, `modal`, `neon`, `netlify`, `notion`, `oci`, `okta`,
+`onepassword`, `ontology`, `openai`, `opsgenie`, `orca`, `pagerduty`,
+`railway`, `salesforce`, `scaleway`, `semgrep`, `sentra`, `sentry`,
+`sentinelone`, `slack`, `snipeit`, `snowflake`, `socketdev`, `spacelift`,
+`subimage`, `supabase`, `syft`, `tailscale`, `tenable`, `trivy`, `ubuntu`,
+`vercel`, `wiz`, `workday`, `workos`, `zendesk`, `zizmor`, and `zoom`, plus
+the structural `create-indexes` and `analysis` stages.
 
 Every canonical module-specific CLI option is represented. Typed value options
 appear in the module-run form. Credential env-var-name options and path options
@@ -73,13 +76,23 @@ do not: the registry supplies those as reviewed constants. Deprecated aliases
 (`entra` credential names and the legacy report-source flag groups) are not
 emitted because their canonical replacements provide the same functionality.
 
+Delegated user authentication is not supported: Azure's
+`--azure-access-token-env-var` and Microsoft's `--microsoft-delegated-auth`
+and `--microsoft-access-token-env-var`. A signed-in user's token expires within
+hours, so a worker setting cannot carry one between scheduled runs, and the
+sync image has no Azure CLI login. Use service principal credentials
+(`azure_sp_auth` with `CARTOGRAPHY_AZURE_CLIENT_SECRET`, or
+`microsoft_client_id` with `CARTOGRAPHY_MICROSOFT_CLIENT_SECRET`).
+
 The fixed paths are:
 
 - AWS, Azure, and GCP permission maps: `/etc/cartography/*permission_relationships.yaml`
-- GCP application credentials: `/etc/cartography/gcp-credentials.json`
+- GCP application credentials: `/etc/cartography/gcp-credentials.json`, also used by the Kubernetes module's `gke_clusters`
 - OCI configuration: `/var/cartography/.oci/config`
 - Kubernetes kubeconfig: `/etc/cartography/kube.config`
-- Docker Scout, Trivy, Syft, AIBOM, and Semgrep reports: `/etc/cartography/reports/<module>`
+- Docker Scout, Trivy, Syft, AIBOM, Semgrep, BBOT, and 1Password reports: `/etc/cartography/reports/<module>` (`docker-scout` for Docker Scout)
+- the zizmor repository mapping: a single YAML file in `/etc/cartography/reports/zizmor`
+- the Anthropic workload identity token: `/var/run/secrets/cartography/anthropic/token`
 - custom analysis jobs: `/etc/cartography/analysis`
 
 The compose services mount the report and analysis roots from
@@ -90,9 +103,24 @@ deployments can customize them. All supported credential settings are listed in
 `.env.example`; only populate credentials for enabled modules. Every
 deployment-facing module credential is prefixed with `CARTOGRAPHY_`, so shared
 Seizu chat, remediation, and integration credentials cannot be selected by
-accident. Modules that support alternate authentication (Databricks,
-Salesforce, Spacelift, and Tailscale) copy whichever declared alternatives are
-present.
+accident. Modules that support alternate authentication (Bitbucket,
+Databricks, Salesforce, Snowflake, Spacelift, and Tailscale) copy whichever
+declared alternatives are present.
+
+Two modules choose their authentication from the module run's params instead:
+
+- **Okta:** setting `okta_client_id` authenticates as an OAuth service app with
+  the private key in `CARTOGRAPHY_OKTA_PRIVATE_KEY` (PEM or JWK), which is then
+  required; `CARTOGRAPHY_OKTA_API_KEY` is neither required nor passed to that
+  run. Without `okta_client_id`, the API key is required as before.
+- **Anthropic:** setting `anthropic_federation_rule_id` (with
+  `anthropic_organization_id` and `anthropic_service_account_id`) uses workload
+  identity federation with the OIDC token mounted at the fixed path above;
+  `CARTOGRAPHY_ANTHROPIC_API_KEY` is then neither required nor passed.
+
+Bitbucket and Snowflake also take alternate credentials: the token or the OAuth
+client secret and refresh token for Bitbucket, and the programmatic access
+token or the private key and its passphrase for Snowflake.
 
 CLI `--*-env-var` options read the prefixed names directly. Only upstream SDKs
 that mandate conventional names are translated in the scrubbed subprocess
@@ -115,7 +143,7 @@ the cross-service configuration collision this namespace prevents.
 
 `CARTOGRAPHY_ENABLED_MODULES` narrows which modules schedules may use (empty → all). It is enforced three times: at save time, at dispatch, and again by the sync worker itself — the worker holds the credentials, so it rejects disabled modules even for a forged Temporal payload. Adding a module means adding a registry entry (name, flags, credential env vars) — a code change by design, so the allowlist stays reviewed.
 
-The registry is reviewed against a specific cartography release, so the sync image pins the upstream by tag **and digest** (`Dockerfile.cartography`; Dependabot bumps it deliberately). After bumping the pin, run `make cartography_contract_test` — it verifies the version, the complete module set, and every canonical option module-by-module against the installed CLI.
+The registry is reviewed against a specific cartography release, so the sync image pins the upstream by tag **and digest** (`Dockerfile.cartography`; Dependabot bumps it deliberately). After bumping the pin, run `make cartography_contract_test` — it verifies the version, the complete module set, and every canonical option module-by-module against the installed CLI, then has that CLI parse every module's default argv with placeholder credentials and the sync itself stubbed out.
 
 ## Settings
 

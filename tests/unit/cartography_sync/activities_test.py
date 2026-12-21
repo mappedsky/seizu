@@ -111,6 +111,42 @@ async def test_subprocess_env_is_scrubbed(sync_env, monkeypatch):
     assert "CARTOGRAPHY_NEO4J_URI" not in names
 
 
+async def test_alternate_authentication_swaps_the_declared_credentials(sync_env, monkeypatch):
+    sync_env("env | cut -d= -f1")
+    monkeypatch.setenv("CARTOGRAPHY_OKTA_PRIVATE_KEY", "pem")
+    monkeypatch.setenv("CARTOGRAPHY_OKTA_API_KEY", "api-key")
+    result = await ActivityEnvironment().run(
+        run_cartography_module,
+        CartographyModuleActivityInput(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
+    )
+    names = set(result.output_tail.split())
+    assert "CARTOGRAPHY_OKTA_PRIVATE_KEY" in names
+    # The replaced API key never reaches the subprocess.
+    assert "CARTOGRAPHY_OKTA_API_KEY" not in names
+
+
+async def test_alternate_authentication_requires_its_own_credential(sync_env, monkeypatch):
+    sync_env("echo never-runs")
+    monkeypatch.delenv("CARTOGRAPHY_OKTA_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("CARTOGRAPHY_OKTA_API_KEY", "api-key")
+    with pytest.raises(ApplicationError) as excinfo:
+        await ActivityEnvironment().run(
+            run_cartography_module,
+            CartographyModuleActivityInput(module="okta", params={"okta_org_id": "acme", "okta_client_id": "0oa1"}),
+        )
+    assert excinfo.value.type == "CartographyConfigError"
+    assert "CARTOGRAPHY_OKTA_PRIVATE_KEY" in str(excinfo.value)
+
+
+async def test_gke_reads_translated_google_credentials(sync_env, monkeypatch):
+    sync_env("env | cut -d= -f1")
+    monkeypatch.setenv("CARTOGRAPHY_GOOGLE_APPLICATION_CREDENTIALS", "/etc/cartography/gcp-credentials.json")
+    result = await ActivityEnvironment().run(
+        run_cartography_module, CartographyModuleActivityInput(module="kubernetes", params={})
+    )
+    assert "GOOGLE_APPLICATION_CREDENTIALS" in set(result.output_tail.split())
+
+
 async def test_sdk_env_is_translated_from_prefixed_worker_name(sync_env, monkeypatch):
     sync_env("env | cut -d= -f1")
     monkeypatch.setenv("CARTOGRAPHY_AWS_PROFILE", "audit")
