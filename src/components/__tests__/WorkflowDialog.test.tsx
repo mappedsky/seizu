@@ -346,6 +346,92 @@ it('renders and serializes an ordered intel module list for module_runs fields',
   ]);
 });
 
+it('saves a module run list param as a list, not its comma-separated text', async () => {
+  const onSave = jest.fn().mockResolvedValue(undefined);
+  const listSchemas: Record<string, ActionConfigFieldDef[]> = {
+    cartography_sync: [
+      {
+        ...cartographySchemas.cartography_sync[0],
+        options: ['cve_metadata', 'kubernetes'],
+        item_schemas: {
+          cve_metadata: [
+            {
+              name: 'cve_metadata_src',
+              label: 'Cve metadata src',
+              type: 'string_list',
+              options: ['nvd', 'epss'],
+            },
+          ],
+          kubernetes: [
+            {
+              name: 'gke_clusters',
+              label: 'Gke clusters',
+              type: 'string_list',
+            },
+          ],
+        },
+      },
+    ],
+  };
+  render(
+    <WorkflowDialog
+      open
+      initial={{
+        ...cartographyInitial,
+        stages: [
+          {
+            activities: [
+              {
+                type: 'cartography_sync',
+                input: null,
+                output: 'sync',
+                parameters: {
+                  module_runs: [
+                    { module: 'kubernetes', params: {} },
+                    {
+                      module: 'cve_metadata',
+                      params: { cve_metadata_src: ['nvd', 'epss'] },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }}
+      activityTypes={['cartography_sync']}
+      activitySchemas={listSchemas}
+      onClose={jest.fn()}
+      onSave={onSave}
+    />,
+  );
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Gke clusters' }), {
+    target: {
+      value:
+        'projects/p/locations/l/clusters/a, projects/p/locations/l/clusters/b',
+    },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save workflow' }));
+
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(
+    onSave.mock.calls[0][0].stages[0].activities[0].parameters.module_runs,
+  ).toEqual([
+    {
+      module: 'kubernetes',
+      params: {
+        gke_clusters: [
+          'projects/p/locations/l/clusters/a',
+          'projects/p/locations/l/clusters/b',
+        ],
+      },
+    },
+    // An untouched saved list passes through as a list.
+    { module: 'cve_metadata', params: { cve_metadata_src: ['nvd', 'epss'] } },
+  ]);
+});
+
 it('requires at least one intel module when the field is required', async () => {
   const onSave = jest.fn().mockResolvedValue(undefined);
   render(

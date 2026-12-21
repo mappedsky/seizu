@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Cartography 0.145.0.** The sync worker image and the manual `cartography`
+  service now pin Cartography 0.145.0, and scheduled syncs can run its 21 new
+  intel modules: `bbot`, `bitbucket`, `huntress`, `jira`, `langsmith`,
+  `miradore`, `modal`, `neon`, `netlify`, `notion`, `onepassword`, `opsgenie`,
+  `orca`, `railway`, `sentra`, `snowflake`, `supabase`, `wiz`, `zendesk`,
+  `zizmor` and `zoom`. Their credentials are new `CARTOGRAPHY_*` settings in
+  `.env.example`; report-driven modules read fixed directories under
+  `/etc/cartography/reports/`. Existing modules gain their new options: AWS
+  public SSM parameters, Azure and Microsoft requested syncs, GCP organization
+  and folder exclusions, GKE clusters for the Kubernetes module, Databricks on
+  Azure, Okta OAuth service apps (`okta_client_id` with
+  `CARTOGRAPHY_OKTA_PRIVATE_KEY`) and Anthropic workload identity federation.
+  Delegated user authentication for Azure and Microsoft is not supported
+  ([WF-024](docs/root/dev/decisions/wf/wf-024.md)).
+  `make cartography_contract_test` now also has the pinned CLI parse every
+  module's default argv. The dev permission maps in `.config/dev/cartography/`
+  are 0.145.0's; `make up` does not overwrite existing copies in `.compose/`.
+
 - **Graph sync of workflows, toolsets, skills and remediations.** Four more
   datasets: workflow definitions (never their queries or settings), toolsets
   and tools (never their Cypher), agent plugins and skills (never their
@@ -163,6 +181,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **List params in a workflow's cartography module runs.** The workflow editor
+  saved a list param such as `cve_metadata_src` as its comma-separated text,
+  which validation then rejected. It now saves a list.
 - **External MCP tools that mirror arguments into headers.** On the 2026-07-28
   protocol, a call now lists the server's tools first, so arguments the tool
   marks with `x-mcp-header` are sent as `Mcp-Param-*` headers. GitHub's MCP

@@ -59,6 +59,16 @@ class FlagSpec:
     choices: tuple[str, ...] = ()  # for ENUM and STRING_LIST item values
     min_value: int | None = None
     max_value: int | None = None
+    # Constant argv emitted only alongside this flag: credential env-var-NAME
+    # flags and fixed container paths an alternate authentication needs, which
+    # cartography rejects when they appear without it.
+    with_argv: tuple[str, ...] = ()
+    # Prefixed worker env vars required when this flag is emitted.
+    requires_env: tuple[str, ...] = ()
+    # Module credentials this flag's authentication replaces. When the flag is
+    # emitted they are neither required, copied into the subprocess, nor named
+    # by the module's fixed argv.
+    replaces_env: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -84,6 +94,9 @@ class CartographyModuleSpec:
     # Preferred worker-facing name → deprecated prefixed aliases. Aliases are
     # resolved worker-side and never copied into the subprocess.
     env_aliases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Upstream options deliberately never emitted, each for a reason given
+    # where it is set. The contract check accepts them as reviewed.
+    unsupported_flags: tuple[str, ...] = ()
 
 
 # Credential-free structural stages that must never be blocked by the operator
@@ -136,6 +149,9 @@ def _flag(
     min_value: int | None = None,
     max_value: int | None = None,
     description: str = "",
+    with_argv: tuple[str, ...] = (),
+    requires_env: tuple[str, ...] = (),
+    replaces_env: tuple[str, ...] = (),
 ) -> FlagSpec:
     """Build a conventional ``--kebab-case`` option from a config name."""
     return FlagSpec(
@@ -148,6 +164,9 @@ def _flag(
         min_value=min_value,
         max_value=max_value,
         description=description,
+        with_argv=with_argv,
+        requires_env=requires_env,
+        replaces_env=replaces_env,
     )
 
 
@@ -160,6 +179,7 @@ def _module(
     optional_env: tuple[str, ...] = (),
     env_mappings: tuple[tuple[str, str], ...] = (),
     env_aliases: tuple[tuple[str, tuple[str, ...]], ...] = (),
+    unsupported_flags: tuple[str, ...] = (),
     description: str | None = None,
 ) -> CartographyModuleSpec:
     return CartographyModuleSpec(
@@ -171,13 +191,28 @@ def _module(
         optional_env=optional_env,
         env_mappings=env_mappings,
         env_aliases=env_aliases,
+        unsupported_flags=unsupported_flags,
     )
 
 
-# This is deliberately exhaustive for Cartography 0.139.0. Options whose value
+_GOOGLE_SDK_ENV = ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CONFIG")
+_GOOGLE_OPTIONAL_ENV = _prefixed_env(_GOOGLE_SDK_ENV)
+_GOOGLE_ENV_MAPPINGS = _sdk_env_mappings(_GOOGLE_SDK_ENV)
+
+# Delegated user authentication is unsupported: a signed-in user's token
+# expires within hours, so a worker env var cannot carry one between scheduled
+# runs, and the Azure CLI login the other delegated mode reads is absent from
+# the worker image. Schedules use application (service principal) credentials.
+
+# Comma-separated lists of identifiers.
+_ID_LIST = r"[A-Za-z0-9_.,:-]+"
+_SYNC_LIST = r"[a-z0-9_,:-]+"
+
+# This is deliberately exhaustive for Cartography 0.145.0. Options whose value
 # is an environment-variable name or a filesystem path are fixed here rather
 # than exposed to schedule authors. Deprecated aliases (the ``entra`` names and
-# legacy report-source flags) are omitted in favor of their canonical option.
+# legacy report-source flags) are omitted in favor of their canonical option,
+# and each module's ``unsupported_flags`` names the options never emitted.
 MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
     "create-indexes": _module(
         "create-indexes",
@@ -200,20 +235,38 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
             _flag("databricks_account_id"),
             _flag("databricks_account_host", default="https://accounts.cloud.databricks.com"),
             _flag("databricks_account_client_id"),
+            _flag("databricks_azure_tenant_id"),
+            _flag("databricks_azure_client_id"),
         ),
         fixed_argv=(
             "--databricks-token-env-var=CARTOGRAPHY_DATABRICKS_TOKEN",
             "--databricks-client-secret-env-var=CARTOGRAPHY_DATABRICKS_CLIENT_SECRET",
             "--databricks-account-client-secret-env-var=CARTOGRAPHY_DATABRICKS_ACCOUNT_CLIENT_SECRET",
+            "--databricks-azure-client-secret-env-var=CARTOGRAPHY_DATABRICKS_AZURE_CLIENT_SECRET",
         ),
         optional_env=(
             "CARTOGRAPHY_DATABRICKS_TOKEN",
             "CARTOGRAPHY_DATABRICKS_CLIENT_SECRET",
             "CARTOGRAPHY_DATABRICKS_ACCOUNT_CLIENT_SECRET",
+            "CARTOGRAPHY_DATABRICKS_AZURE_CLIENT_SECRET",
         ),
     ),
     "anthropic": _module(
         "anthropic",
+        flags=(
+            _flag(
+                "anthropic_federation_rule_id",
+                description=(
+                    "Workload identity federation rule (fdrl_...). Authenticates with the OIDC token"
+                    " mounted at /var/run/secrets/cartography/anthropic/token instead of an Admin API key."
+                ),
+                with_argv=("--anthropic-identity-token-file=/var/run/secrets/cartography/anthropic/token",),
+                replaces_env=("CARTOGRAPHY_ANTHROPIC_API_KEY",),
+            ),
+            _flag("anthropic_organization_id"),
+            _flag("anthropic_service_account_id"),
+            _flag("anthropic_workspace_id"),
+        ),
         fixed_argv=("--anthropic-apikey-env-var=CARTOGRAPHY_ANTHROPIC_API_KEY",),
         required_env=("CARTOGRAPHY_ANTHROPIC_API_KEY",),
     ),
@@ -237,7 +290,8 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
                 choices=("LOW", "MEDIUM", "HIGH", "CRITICAL"),
             ),
             _flag("experimental_aws_inspector_batch", type=NUMBER, default=1000),
-            _flag("aws_tagging_api_cleanup_batch", type=NUMBER, default=1000),
+            _flag("aws_tagging_api_cleanup_batch", type=NUMBER, default=1000, min_value=1),
+            _flag("aws_ssm_public_parameter_prefix_allowlist", pattern=r"[A-Za-z0-9/_.,-]+"),
         ),
         fixed_argv=("--permission-relationships-file=/etc/cartography/permission_relationships.yaml",),
         optional_env=_AWS_OPTIONAL_ENV,
@@ -252,18 +306,26 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
             _flag("azure_tenant_id"),
             _flag("azure_client_id"),
             _flag("azure_subscription_id"),
+            _flag("azure_requested_syncs", pattern=_SYNC_LIST),
         ),
         fixed_argv=(
             "--azure-client-secret-env-var=CARTOGRAPHY_AZURE_CLIENT_SECRET",
             "--azure-permission-relationships-file=/etc/cartography/azure_permission_relationships.yaml",
         ),
         optional_env=("CARTOGRAPHY_AZURE_CLIENT_SECRET",),
+        unsupported_flags=("--azure-access-token-env-var",),  # delegated user authentication
     ),
     "microsoft": _module(
         "microsoft",
-        flags=(_flag("microsoft_tenant_id"), _flag("microsoft_client_id")),
+        flags=(
+            _flag("microsoft_tenant_id"),
+            _flag("microsoft_client_id"),
+            _flag("microsoft_requested_syncs", pattern=_SYNC_LIST),
+        ),
         fixed_argv=("--microsoft-client-secret-env-var=CARTOGRAPHY_MICROSOFT_CLIENT_SECRET",),
         required_env=("CARTOGRAPHY_MICROSOFT_CLIENT_SECRET",),
+        # Delegated user authentication.
+        unsupported_flags=("--microsoft-delegated-auth", "--microsoft-access-token-env-var"),
     ),
     "cloudflare": _module(
         "cloudflare",
@@ -281,10 +343,15 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
     ),
     "gcp": _module(
         "gcp",
-        flags=(_flag("gcp_requested_syncs", pattern=r"[a-z0-9_,:-]+"),),
+        flags=(
+            _flag("gcp_requested_syncs", pattern=_SYNC_LIST),
+            _flag("gcp_excluded_org_ids", pattern=r"[0-9,]+"),
+            _flag("gcp_excluded_folder_ids", pattern=r"[0-9,]+"),
+            _flag("gcp_exclude_org_root_projects", type=BOOLEAN),
+        ),
         fixed_argv=("--gcp-permission-relationships-file=/etc/cartography/gcp_permission_relationships.yaml",),
-        optional_env=_prefixed_env(("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CONFIG")),
-        env_mappings=_sdk_env_mappings(("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CONFIG")),
+        optional_env=_GOOGLE_OPTIONAL_ENV,
+        env_mappings=_GOOGLE_ENV_MAPPINGS,
     ),
     "googleworkspace": _module(
         "googleworkspace",
@@ -331,6 +398,19 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
             _flag("okta_org_id", pattern=r"[A-Za-z0-9.-]+"),
             _flag("okta_base_domain", default="okta.com"),
             _flag("okta_saml_role_regex", default=r"^aws\#\S+\#(?{{role}}[\w\-]+)\#(?{{accountid}}\d+)$"),
+            _flag(
+                "okta_client_id",
+                description=(
+                    "Client ID of an Okta OAuth service app. Authenticates with the private key in"
+                    " CARTOGRAPHY_OKTA_PRIVATE_KEY instead of an API key."
+                ),
+                with_argv=("--okta-private-key-env-var=CARTOGRAPHY_OKTA_PRIVATE_KEY",),
+                requires_env=("CARTOGRAPHY_OKTA_PRIVATE_KEY",),
+                replaces_env=("CARTOGRAPHY_OKTA_API_KEY",),
+            ),
+            _flag("okta_private_key_id"),
+            _flag("okta_scopes", pattern=r"[A-Za-z0-9_.,:]+"),
+            _flag("okta_disable_dpop", type=BOOLEAN),
         ),
         fixed_argv=("--okta-api-key-env-var=CARTOGRAPHY_OKTA_API_KEY",),
         required_env=("CARTOGRAPHY_OKTA_API_KEY",),
@@ -394,10 +474,23 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
     ),
     "kubernetes": _module(
         "kubernetes",
-        flags=(_flag("managed_kubernetes"),),
+        flags=(
+            _flag("managed_kubernetes"),
+            FlagSpec(
+                name="gke_clusters",
+                flag="--gke-cluster",
+                type=STRING_LIST,
+                description=(
+                    "GKE clusters (projects/PROJECT/locations/LOCATION/clusters/NAME) read with Google"
+                    " application default credentials, in addition to the kubeconfig."
+                ),
+            ),
+            _flag("gke_endpoint", type=ENUM, default="dns", choices=("dns", "private", "public")),
+            _flag("gke_impersonate_service_account"),
+        ),
         fixed_argv=("--k8s-kubeconfig=/etc/cartography/kube.config",),
-        optional_env=_AWS_OPTIONAL_ENV,
-        env_mappings=_AWS_ENV_MAPPINGS,
+        optional_env=(*_AWS_OPTIONAL_ENV, *_GOOGLE_OPTIONAL_ENV),
+        env_mappings=(*_AWS_ENV_MAPPINGS, *_GOOGLE_ENV_MAPPINGS),
     ),
     "jumpcloud": _module(
         "jumpcloud",
@@ -601,6 +694,192 @@ MODULE_REGISTRY: dict[str, CartographyModuleSpec] = {
         "ontology",
         flags=(_flag("ontology_users_source"), _flag("ontology_devices_source")),
     ),
+    "bitbucket": _module(
+        "bitbucket",
+        flags=(
+            _flag("bitbucket_workspaces"),
+            _flag("bitbucket_auth_method", type=ENUM, default="token", choices=("token", "oauth")),
+            _flag("bitbucket_oauth_client_id"),
+        ),
+        fixed_argv=(
+            "--bitbucket-token-env-var=CARTOGRAPHY_BITBUCKET_TOKEN",
+            "--bitbucket-oauth-client-secret-env-var=CARTOGRAPHY_BITBUCKET_OAUTH_CLIENT_SECRET",
+            "--bitbucket-oauth-refresh-token-env-var=CARTOGRAPHY_BITBUCKET_OAUTH_REFRESH_TOKEN",
+        ),
+        optional_env=(
+            "CARTOGRAPHY_BITBUCKET_TOKEN",
+            "CARTOGRAPHY_BITBUCKET_OAUTH_CLIENT_SECRET",
+            "CARTOGRAPHY_BITBUCKET_OAUTH_REFRESH_TOKEN",
+        ),
+    ),
+    "huntress": _module(
+        "huntress",
+        flags=(_flag("huntress_base_uri"),),
+        fixed_argv=(
+            "--huntress-api-key-env-var=CARTOGRAPHY_HUNTRESS_API_KEY",
+            "--huntress-api-secret-env-var=CARTOGRAPHY_HUNTRESS_API_SECRET",
+        ),
+        required_env=("CARTOGRAPHY_HUNTRESS_API_KEY", "CARTOGRAPHY_HUNTRESS_API_SECRET"),
+    ),
+    "miradore": _module(
+        "miradore",
+        flags=(_flag("miradore_base_uri"), _flag("miradore_site_name")),
+        fixed_argv=("--miradore-api-key-env-var=CARTOGRAPHY_MIRADORE_API_KEY",),
+        required_env=("CARTOGRAPHY_MIRADORE_API_KEY",),
+    ),
+    "opsgenie": _module(
+        "opsgenie",
+        flags=(
+            _flag("opsgenie_api_url", default="https://api.opsgenie.com"),
+            _flag("opsgenie_request_timeout", type=NUMBER, default=60, min_value=1),
+        ),
+        fixed_argv=("--opsgenie-api-key-env-var=CARTOGRAPHY_OPSGENIE_API_KEY",),
+        required_env=("CARTOGRAPHY_OPSGENIE_API_KEY",),
+    ),
+    "jira": _module(
+        "jira",
+        flags=(_flag("jira_cloud_id"), _flag("jira_email"), _flag("jira_site_url")),
+        fixed_argv=("--jira-api-token-env-var=CARTOGRAPHY_JIRA_API_TOKEN",),
+        required_env=("CARTOGRAPHY_JIRA_API_TOKEN",),
+    ),
+    "zoom": _module(
+        "zoom",
+        flags=(
+            _flag("zoom_account_id"),
+            _flag("zoom_client_id"),
+            _flag("zoom_sections", pattern=r"[a-z_,]+"),
+            _flag("zoom_lookback_days", type=NUMBER, default=7, min_value=1, max_value=30),
+            _flag("zoom_request_limit", type=NUMBER, default=100000, min_value=1),
+        ),
+        fixed_argv=("--zoom-client-secret-env-var=CARTOGRAPHY_ZOOM_CLIENT_SECRET",),
+        required_env=("CARTOGRAPHY_ZOOM_CLIENT_SECRET",),
+    ),
+    "langsmith": _module(
+        "langsmith",
+        flags=(
+            _flag("langsmith_api_url", default="https://api.smith.langchain.com"),
+            _flag("langsmith_host_api_url", default="https://api.host.langchain.com"),
+            _flag("langsmith_org_id"),
+        ),
+        fixed_argv=("--langsmith-pat-env-var=CARTOGRAPHY_LANGSMITH_PAT",),
+        required_env=("CARTOGRAPHY_LANGSMITH_PAT",),
+    ),
+    "notion": _module(
+        "notion",
+        fixed_argv=("--notion-config-env-var=CARTOGRAPHY_NOTION_CONFIG",),
+        required_env=("CARTOGRAPHY_NOTION_CONFIG",),
+    ),
+    "sentra": _module(
+        "sentra",
+        flags=(_flag("sentra_api_url"),),
+        fixed_argv=("--sentra-api-key-env-var=CARTOGRAPHY_SENTRA_API_KEY",),
+        required_env=("CARTOGRAPHY_SENTRA_API_KEY",),
+    ),
+    "wiz": _module(
+        "wiz",
+        flags=(
+            _flag("wiz_graphql_url"),
+            _flag("wiz_auth_url", default="https://auth.app.wiz.io/oauth/token"),
+            _flag("wiz_tenant_id"),
+            _flag("wiz_project_ids", pattern=_ID_LIST),
+            _flag(
+                "wiz_lookback_days",
+                type=NUMBER,
+                min_value=1,
+                description="Fetch only recent issue and finding updates; skips cleanup of older records.",
+            ),
+        ),
+        fixed_argv=(
+            "--wiz-client-id-env-var=CARTOGRAPHY_WIZ_CLIENT_ID",
+            "--wiz-client-secret-env-var=CARTOGRAPHY_WIZ_CLIENT_SECRET",
+        ),
+        required_env=("CARTOGRAPHY_WIZ_CLIENT_ID", "CARTOGRAPHY_WIZ_CLIENT_SECRET"),
+    ),
+    "orca": _module(
+        "orca",
+        flags=(_flag("orca_api_endpoint"),),
+        fixed_argv=("--orca-api-token-env-var=CARTOGRAPHY_ORCA_API_TOKEN",),
+        required_env=("CARTOGRAPHY_ORCA_API_TOKEN",),
+    ),
+    "supabase": _module(
+        "supabase",
+        flags=(
+            _flag("supabase_organizations", pattern=_ID_LIST),
+            _flag("supabase_base_url", default="https://api.supabase.com"),
+        ),
+        fixed_argv=("--supabase-access-token-env-var=CARTOGRAPHY_SUPABASE_ACCESS_TOKEN",),
+        required_env=("CARTOGRAPHY_SUPABASE_ACCESS_TOKEN",),
+    ),
+    "neon": _module(
+        "neon",
+        flags=(
+            _flag("neon_org_ids", pattern=_ID_LIST),
+            _flag("neon_base_url", default="https://console.neon.tech/api/v2"),
+        ),
+        fixed_argv=("--neon-api-key-env-var=CARTOGRAPHY_NEON_API_KEY",),
+        required_env=("CARTOGRAPHY_NEON_API_KEY",),
+    ),
+    "railway": _module(
+        "railway",
+        flags=(
+            _flag("railway_workspace_id"),
+            _flag("railway_base_url", default="https://backboard.railway.com/graphql/v2"),
+        ),
+        fixed_argv=("--railway-token-env-var=CARTOGRAPHY_RAILWAY_TOKEN",),
+        required_env=("CARTOGRAPHY_RAILWAY_TOKEN",),
+    ),
+    "netlify": _module(
+        "netlify",
+        flags=(
+            _flag("netlify_account_slug"),
+            _flag("netlify_base_url", default="https://api.netlify.com/api/v1"),
+        ),
+        fixed_argv=("--netlify-token-env-var=CARTOGRAPHY_NETLIFY_TOKEN",),
+        required_env=("CARTOGRAPHY_NETLIFY_TOKEN",),
+    ),
+    "modal": _module(
+        "modal",
+        flags=(_flag("modal_token_id"), _flag("modal_environments", pattern=_ID_LIST)),
+        fixed_argv=("--modal-token-secret-env-var=CARTOGRAPHY_MODAL_TOKEN_SECRET",),
+        required_env=("CARTOGRAPHY_MODAL_TOKEN_SECRET",),
+    ),
+    "snowflake": _module(
+        "snowflake",
+        flags=(
+            _flag("snowflake_account"),
+            _flag("snowflake_user"),
+            _flag("snowflake_role"),
+            _flag("snowflake_warehouse"),
+            _flag("snowflake_databases"),
+        ),
+        fixed_argv=(
+            "--snowflake-pat-env-var=CARTOGRAPHY_SNOWFLAKE_PAT",
+            "--snowflake-private-key-env-var=CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY",
+            "--snowflake-private-key-passphrase-env-var=CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+        ),
+        optional_env=(
+            "CARTOGRAPHY_SNOWFLAKE_PAT",
+            "CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY",
+            "CARTOGRAPHY_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+        ),
+    ),
+    "zendesk": _module(
+        "zendesk",
+        flags=(_flag("zendesk_subdomain"),),
+        fixed_argv=("--zendesk-oauth-token-env-var=CARTOGRAPHY_ZENDESK_OAUTH_TOKEN",),
+        required_env=("CARTOGRAPHY_ZENDESK_OAUTH_TOKEN",),
+    ),
+    "bbot": _module("bbot", fixed_argv=("--bbot-source=/etc/cartography/reports/bbot",)),
+    "zizmor": _module(
+        "zizmor",
+        fixed_argv=("--zizmor-source=/etc/cartography/reports/zizmor",),
+        description="Cartography zizmor findings, from the repository mapping YAML in the fixed report directory.",
+    ),
+    "onepassword": _module(
+        "onepassword",
+        fixed_argv=("--onepassword-source=/etc/cartography/reports/onepassword",),
+        description="1Password collector snapshots from the fixed report directory.",
+    ),
     "analysis": _module(
         "analysis",
         fixed_argv=("--analysis-job-directory=/etc/cartography/analysis",),
@@ -669,6 +948,21 @@ def validate_module_params(module: str, params: dict[str, object]) -> list[str]:
     return errors
 
 
+def _emitted_flags(spec: CartographyModuleSpec, params: dict[str, object]) -> list[tuple[FlagSpec, object]]:
+    """The flags a run emits, with their values (param, else registry default)."""
+    emitted: list[tuple[FlagSpec, object]] = []
+    for flag in spec.flags:
+        value = params.get(flag.name, flag.default)
+        if value is None or value is False:
+            continue
+        emitted.append((flag, value))
+    return emitted
+
+
+def _replaced_env(emitted: list[tuple[FlagSpec, object]]) -> set[str]:
+    return {name for flag, _ in emitted for name in flag.replaces_env}
+
+
 def build_module_argv(module: str, params: dict[str, object]) -> list[str]:
     """Build the cartography argv for one validated module run.
 
@@ -679,17 +973,16 @@ def build_module_argv(module: str, params: dict[str, object]) -> list[str]:
     if errors:
         raise ValueError("; ".join(errors))
     spec = MODULE_REGISTRY[module]
+    emitted = _emitted_flags(spec, params)
+    replaced = _replaced_env(emitted)
     # Exactly one sync stage per subprocess: create-indexes and analysis are
     # their own registry modules users place as stages, so parallel module
     # runs never repeat them or run analysis mid-ingestion.
-    argv = [f"--selected-modules={module}", *spec.fixed_argv]
-    for flag in spec.flags:
-        value = params.get(flag.name, flag.default)
-        if value is None:
-            continue
+    argv = [f"--selected-modules={module}"]
+    argv.extend(token for token in spec.fixed_argv if token.partition("=")[2] not in replaced)
+    for flag, value in emitted:
         if flag.type == BOOLEAN:
-            if value is True:
-                argv.append(flag.flag)
+            argv.append(flag.flag)
         elif flag.type == STRING_LIST:
             assert isinstance(value, list)  # validated above or trusted registry default
             argv.extend(f"{flag.flag}={item}" for item in value)
@@ -697,4 +990,22 @@ def build_module_argv(module: str, params: dict[str, object]) -> list[str]:
             # Validation (or the trusted registry default) guarantees the type
             # matches the flag; values always join the flag in one token.
             argv.append(f"{flag.flag}={value}")
+        argv.extend(flag.with_argv)
     return argv
+
+
+def module_env(module: str, params: dict[str, object]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the ``(required, optional)`` worker env vars of one module run.
+
+    A run's emitted flags add the credentials their authentication needs and
+    drop the module credentials it replaces, so the scrubbed subprocess env
+    matches the argv ``build_module_argv`` builds for the same params.
+    """
+    spec = MODULE_REGISTRY[module]
+    emitted = _emitted_flags(spec, params)
+    replaced = _replaced_env(emitted)
+    required = [name for name in spec.required_env if name not in replaced]
+    for flag, _ in emitted:
+        required.extend(name for name in flag.requires_env if name not in required)
+    optional = [name for name in spec.optional_env if name not in replaced and name not in required]
+    return tuple(required), tuple(optional)

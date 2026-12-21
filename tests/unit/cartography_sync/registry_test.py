@@ -1,12 +1,18 @@
+import pathlib
+
 import pytest
 
+from cartography_sync.contract_check import module_registry_flags
 from cartography_sync.registry import (
     ALWAYS_ENABLED_MODULES,
     MODULE_REGISTRY,
     build_module_argv,
+    module_env,
     parse_enabled_modules,
     validate_module_params,
 )
+
+_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize(
@@ -122,21 +128,24 @@ def test_build_module_argv_raises_on_invalid_config():
 
 
 def test_registry_entries_are_well_formed():
-    assert len(MODULE_REGISTRY) == 52
+    assert len(MODULE_REGISTRY) == 73
     for name, spec in MODULE_REGISTRY.items():
         assert spec.name == name
         assert spec.description
         assert all(token.startswith("--") for token in spec.fixed_argv)
         assert all(env.startswith("CARTOGRAPHY_") and env.upper() == env for env in spec.required_env)
         assert all(env.startswith("CARTOGRAPHY_") and env.upper() == env for env in spec.optional_env)
-        declared_env = set(spec.required_env) | set(spec.optional_env)
+        flag_env = {env for flag in spec.flags for env in (*flag.requires_env, *flag.replaces_env)}
+        assert all(env.startswith("CARTOGRAPHY_") and env.upper() == env for env in flag_env)
+        declared_env = set(spec.required_env) | set(spec.optional_env) | flag_env
         mappings = dict(spec.env_mappings)
         assert set(mappings) <= declared_env
         assert all(source.startswith("CARTOGRAPHY_") for source in mappings)
         aliases = dict(spec.env_aliases)
         assert set(aliases) <= declared_env
         assert all(alias.startswith("CARTOGRAPHY_") for names in aliases.values() for alias in names)
-        for token in spec.fixed_argv:
+        for token in (*spec.fixed_argv, *(token for flag in spec.flags for token in flag.with_argv)):
+            assert token.startswith("--")
             flag, _, value = token.partition("=")
             if flag.endswith("-env-var"):
                 assert value in declared_env
@@ -148,3 +157,97 @@ def test_registry_entries_are_well_formed():
         # Every module builds a valid default argv.
         argv = build_module_argv(name, {})
         assert argv[0] == f"--selected-modules={name}"
+
+
+def test_unsupported_flags_are_never_emitted():
+    emitted = module_registry_flags()
+    for name, spec in MODULE_REGISTRY.items():
+        assert not set(spec.unsupported_flags) & emitted[name], name
+    assert MODULE_REGISTRY["azure"].unsupported_flags == ("--azure-access-token-env-var",)
+    assert set(MODULE_REGISTRY["microsoft"].unsupported_flags) == {
+        "--microsoft-delegated-auth",
+        "--microsoft-access-token-env-var",
+    }
+
+
+def test_okta_oauth_service_app_replaces_the_api_key():
+    params = {"okta_org_id": "acme", "okta_client_id": "0oa1"}
+    argv = build_module_argv("okta", params)
+    assert "--okta-client-id=0oa1" in argv
+    assert "--okta-private-key-env-var=CARTOGRAPHY_OKTA_PRIVATE_KEY" in argv
+    # Cartography rejects the private key without a client ID, and a key and
+    # an API key together, so neither appears in the other's run.
+    assert not any(token.startswith("--okta-api-key-env-var") for token in argv)
+    assert module_env("okta", params) == (("CARTOGRAPHY_OKTA_PRIVATE_KEY",), ())
+
+    default_argv = build_module_argv("okta", {"okta_org_id": "acme"})
+    assert "--okta-api-key-env-var=CARTOGRAPHY_OKTA_API_KEY" in default_argv
+    assert not any(token.startswith("--okta-private-key-env-var") for token in default_argv)
+    assert module_env("okta", {}) == (("CARTOGRAPHY_OKTA_API_KEY",), ())
+
+
+def test_anthropic_federation_uses_the_fixed_token_path_instead_of_the_api_key():
+    params = {
+        "anthropic_federation_rule_id": "fdrl_1",
+        "anthropic_organization_id": "org",
+        "anthropic_service_account_id": "svac_1",
+    }
+    argv = build_module_argv("anthropic", params)
+    assert "--anthropic-identity-token-file=/var/run/secrets/cartography/anthropic/token" in argv
+    assert not any(token.startswith("--anthropic-apikey-env-var") for token in argv)
+    assert module_env("anthropic", params) == ((), ())
+    assert not any(token.startswith("--anthropic-identity-token-file") for token in build_module_argv("anthropic", {}))
+
+
+def test_gke_clusters_repeat_one_flag_per_cluster():
+    argv = build_module_argv(
+        "kubernetes",
+        {"gke_clusters": ["projects/p/locations/l/clusters/a", "projects/p/locations/l/clusters/b"]},
+    )
+    assert "--gke-cluster=projects/p/locations/l/clusters/a" in argv
+    assert "--gke-cluster=projects/p/locations/l/clusters/b" in argv
+    assert "--gke-endpoint=dns" in argv
+    assert validate_module_params("kubernetes", {"gke_endpoint": "anywhere"})
+
+
+@pytest.mark.parametrize(
+    ("module", "param", "value"),
+    [
+        ("aws", "aws_tagging_api_cleanup_batch", 0),
+        ("zoom", "zoom_lookback_days", 31),
+        ("zoom", "zoom_lookback_days", 0),
+        ("wiz", "wiz_lookback_days", 0),
+        ("opsgenie", "opsgenie_request_timeout", 0),
+    ],
+)
+def test_numeric_bounds_match_the_cli(module, param, value):
+    assert validate_module_params(module, {param: value})
+
+
+def _all_credential_env() -> set[str]:
+    names: set[str] = set()
+    for spec in MODULE_REGISTRY.values():
+        names.update(spec.required_env, spec.optional_env)
+        for flag in spec.flags:
+            names.update(flag.requires_env)
+    return names
+
+
+def test_every_credential_reaches_the_sync_worker_and_env_example():
+    compose = (_ROOT / "docker-compose.yml").read_text()
+    worker = compose[compose.index("\n  seizu-cartography-worker:\n") :]
+    env_example = (_ROOT / ".env.example").read_text()
+    for name in sorted(_all_credential_env()):
+        assert f"- {name}" in worker, name
+        assert f"{name}=" in env_example, name
+
+
+def test_every_fixed_report_directory_is_created():
+    dockerfile = (_ROOT / "Dockerfile.cartography").read_text()
+    setup = (_ROOT / ".config" / "setup.sh").read_text()
+    for spec in MODULE_REGISTRY.values():
+        for token in spec.fixed_argv:
+            flag, _, path = token.partition("=")
+            if flag.endswith("-source"):
+                assert path in dockerfile, path
+                assert path.replace("/etc/cartography/", "./.compose/cartography/") in setup, path

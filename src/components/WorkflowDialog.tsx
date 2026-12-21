@@ -199,6 +199,15 @@ function clearInvalidInputs(stages: StageForm[]): StageForm[] {
   });
 }
 
+/** A `string_list` field's text input is comma-separated; lists pass through. */
+function splitListValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 function schemaDefaults(
   fields: ActionConfigFieldDef[],
 ): Record<string, unknown> {
@@ -860,12 +869,7 @@ export default function WorkflowDialog({
         const parameters = Object.fromEntries(
           Object.entries(activity.parameters).map(([key, value]) => [
             key,
-            fieldTypes[key] === 'string_list' && typeof value === 'string'
-              ? value
-                  .split(',')
-                  .map((part) => part.trim())
-                  .filter(Boolean)
-              : value,
+            fieldTypes[key] === 'string_list' ? splitListValue(value) : value,
           ]),
         );
         if (activity.type === 'query') {
@@ -874,13 +878,34 @@ export default function WorkflowDialog({
             value: parseValue(parameter.value),
           }));
         }
-        if (fields.some((field) => field.type === 'module_runs')) {
-          parameters.module_runs = activity.moduleRuns.map((run) => ({
-            module: run.module,
-            params: Object.fromEntries(
-              Object.entries(run.params).filter(([, value]) => value !== ''),
-            ),
-          }));
+        const moduleRunsField = fields.find(
+          (field) => field.type === 'module_runs',
+        );
+        if (moduleRunsField) {
+          parameters.module_runs = activity.moduleRuns.map((run) => {
+            const paramTypes = Object.fromEntries(
+              (moduleRunsField.item_schemas?.[run.module] ?? []).map(
+                (field) => [field.name, field.type],
+              ),
+            );
+            return {
+              module: run.module,
+              params: Object.fromEntries(
+                Object.entries(run.params)
+                  .map(([key, value]) => [
+                    key,
+                    paramTypes[key] === 'string_list'
+                      ? splitListValue(value)
+                      : value,
+                  ])
+                  .filter(
+                    ([, value]) =>
+                      value !== '' &&
+                      !(Array.isArray(value) && value.length === 0),
+                  ),
+              ),
+            };
+          });
         }
         return {
           type: activity.type,

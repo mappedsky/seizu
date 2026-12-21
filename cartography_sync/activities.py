@@ -25,6 +25,7 @@ from temporalio.exceptions import ApplicationError
 from cartography_sync.registry import (
     ALWAYS_ENABLED_MODULES,
     MODULE_REGISTRY,
+    module_env,
     parse_enabled_modules,
     validate_module_params,
 )
@@ -50,9 +51,14 @@ _OUTPUT_TAIL_MAX_BYTES = 16 * 1024
 _FAILURE_EXCERPT_MAX_CHARS = 2048
 
 
-def _subprocess_env(module: str) -> dict[str, str]:
-    """Build a scrubbed env, translating only registry-declared SDK names."""
+def _subprocess_env(module: str, params: dict[str, object]) -> dict[str, str]:
+    """Build a scrubbed env, translating only registry-declared SDK names.
+
+    The run's params decide which credentials are declared: an alternate
+    authentication requires its own and drops those it replaces.
+    """
     spec = MODULE_REGISTRY[module]
+    required_env, optional_env = module_env(module, params)
     env: dict[str, str] = {}
     for name in _BASE_ENV:
         value = os.environ.get(name)
@@ -75,10 +81,10 @@ def _subprocess_env(module: str) -> dict[str, str]:
         return None, None
 
     missing: list[str] = []
-    for worker_name in (*spec.optional_env, *spec.required_env):
+    for worker_name in (*optional_env, *required_env):
         value, source_name = _resolve(worker_name)
         if value is None:
-            if worker_name in spec.required_env:
+            if worker_name in required_env:
                 missing.append(worker_name)
             continue
         if source_name != worker_name:
@@ -209,7 +215,7 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
 @activity.defn(name="run_cartography_module")
 async def run_cartography_module(input: CartographyModuleActivityInput) -> CartographyModuleResult:
     argv = _build_argv(input)
-    env = _subprocess_env(input.module)
+    env = _subprocess_env(input.module, input.params)
 
     async def _heartbeat_loop() -> None:
         # Time-based, not output-based: cartography can be silent for long

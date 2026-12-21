@@ -3,10 +3,13 @@
 mkdir -p ./.compose/aws ./.compose/telegraf ./.compose/elasticmq ./.compose/neo4j ./.compose/arcadedb/config ./.compose/seizu ./.compose/authentik/blueprints ./.compose/otel ./.compose/external-mcp-gateway \
   ./.compose/cartography/analysis \
   ./.compose/cartography/reports/aibom \
+  ./.compose/cartography/reports/bbot \
   ./.compose/cartography/reports/docker-scout \
+  ./.compose/cartography/reports/onepassword \
   ./.compose/cartography/reports/semgrep \
   ./.compose/cartography/reports/syft \
-  ./.compose/cartography/reports/trivy
+  ./.compose/cartography/reports/trivy \
+  ./.compose/cartography/reports/zizmor
 
 copy_config_if_missing() {
   source_path="$1"
