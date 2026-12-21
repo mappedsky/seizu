@@ -17,8 +17,11 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-11-17T10:46:47.901671574Z"
+exclude-newer = "2026-12-14T04:55:44.432589206Z"
 exclude-newer-span = "P7D"
+
+[options.exclude-newer-package]
+seizu-cartography-worker-plugin = false
 
 [manifest]
 members = [
@@ -3510,6 +3513,7 @@ dependencies = [
     { name = "requests" },
     { name = "rich" },
     { name = "secure" },
+    { name = "seizu-cartography-worker-plugin" },
     { name = "shellingham" },
     { name = "slack-sdk" },
     { name = "sqlmodel" },
@@ -3570,6 +3574,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.33.0" },
     { name = "rich", specifier = ">=15.0.0" },
     { name = "secure", specifier = ">=2.0.0" },
+    { name = "seizu-cartography-worker-plugin", specifier = ">=0.145.0" },
     { name = "shellingham", specifier = ">=1.5.0" },
     { name = "slack-sdk", specifier = ">=3.41.0" },
     { name = "sqlmodel", specifier = ">=0.0.38" },
@@ -3594,6 +3599,19 @@ dev = [
     { name = "pytest-mock", specifier = ">=3.15.0" },
     { name = "types-pyyaml", specifier = ">=6.0.0" },
     { name = "types-requests", specifier = ">=2.33.0" },
+]
+
+[[package]]
+name = "seizu-cartography-worker-plugin"
+version = "0.145.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "temporalio" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/86/12/a54b95fe19566f3c80e59dc9c33ec6c7681df4d55b350e51b0fb6bf210ba/seizu_cartography_worker_plugin-0.145.0.tar.gz", hash = "sha256:0e3c8ae90949779084b98384643ae39354d9b3dc1fe7b2b0a3a8d4b53623cb94", size = 32009, upload-time = "2026-12-21T04:52:39.091Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/2e/cc5056a5629b0625af803525f8b738afa6dfa119bd6737d524342caf9976/seizu_cartography_worker_plugin-0.145.0-py3-none-any.whl", hash = "sha256:eb444045e420626324e988dbfdea0eb2aa0fe4977f86592d7c0213abeedff80b", size = 32620, upload-time = "2026-12-21T04:52:38.084Z" },
 ]
 
 [[package]]
