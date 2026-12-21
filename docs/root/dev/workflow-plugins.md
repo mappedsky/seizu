@@ -92,9 +92,8 @@ Rules:
   there is no installed distribution to satisfy it. `api_version` is what Seizu
   checks. Use it as a development dependency for type checking and tests.
 - **`config_fields` and `config_validator` are synchronous** and run in requests.
-  If they need something remote, fetch it in `refresh`, which Seizu runs in the
-  background in every web and Temporal worker process, and read the stored copy.
-  A `refresh` that raises is logged and retried.
+  Ship what they need inside the plugin: a form that depends on another service
+  cannot be shown or saved while that service is down.
 - **`migrate_parameters`** rewrites parameters saved in a shape the plugin no
   longer uses. It runs on every read.
 - **Read your own settings** from environment variables with a prefix of your

@@ -24,7 +24,6 @@ from reporting.services import (
     sandbox_bedrock_runtime,
     session_reaper_schedule,
     telemetry,
-    workflow_plugin_refresh,
     workflow_schedules,
 )
 from reporting.temporal_workflows.activities import (
@@ -183,16 +182,12 @@ async def _run_worker() -> None:
             # than before it; a no-op unless the bedrock sandbox is in use, and
             # only a check of the runtime when an operator manages it.
             runtime_task = asyncio.create_task(sandbox_bedrock_runtime.reconcile_in_background())
-            # Here as well as in the web process: chat turns create and update
-            # workflows from this one.
-            plugin_task = asyncio.create_task(workflow_plugin_refresh.run())
             try:
                 await _shutdown_event.wait()
             finally:
-                tasks = (reconcile_task, runtime_task, plugin_task)
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                reconcile_task.cancel()
+                runtime_task.cancel()
+                await asyncio.gather(reconcile_task, runtime_task, return_exceptions=True)
 
 
 async def _reconcile_loop() -> None:
