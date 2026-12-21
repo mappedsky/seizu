@@ -100,8 +100,9 @@ class WorkflowSpec:
     # "completed". Workflows without one (the dict[str, Any] default output
     # type) are assumed always fully successful when they return at all.
     summarize_output: Callable[[Any], str] | None = None
-    # Rewrites the parameters of an activity stored in a superseded shape. Runs
-    # on read, so it must leave current parameters unchanged and never raise.
+    # Rewrites the parameters of an activity stored in a superseded shape. Given
+    # a copy on every read of every stored activity of this type, so it must
+    # return current parameters unchanged.
     migrate_parameters: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def build_input(self, context: WorkflowInputContext) -> object:

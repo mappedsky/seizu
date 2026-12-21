@@ -3,8 +3,10 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from temporalio import workflow
 
-from reporting.schema.reporting_config import WorkflowActivity
+from reporting import temporal_worker
+from reporting.schema.report_config import ScheduledQueryItem
 from reporting.services import workflows
 from reporting.temporal_workflows import (
     BUILTIN_WORKFLOWS,
@@ -72,20 +74,66 @@ def test_plugin_workflows_honor_the_enabled_allowlist(mocker):
     assert get_enabled_workflow_spec("example_sync") is None
 
 
+@workflow.defn(name="example_sync")
+class _ExampleSync:
+    @workflow.run
+    async def run(self) -> None: ...
+
+
+@workflow.defn(name="example_child")
+class _ExampleChild:
+    @workflow.run
+    async def run(self) -> None: ...
+
+
+@workflow.defn(name="other_sync")
+class _OtherSync:
+    @workflow.run
+    async def run(self) -> None: ...
+
+
 def test_worker_registrations_come_from_every_plugin(mocker):
-    class One: ...
-
-    class Two: ...
-
     async def act() -> None: ...
 
     _install(
         mocker,
-        _plugin("one", temporal_workflows=lambda: [One]),
-        _plugin("two", temporal_workflows=lambda: [Two], temporal_activities=lambda: [act]),
+        _plugin("example", temporal_workflows=lambda: [_ExampleSync, _ExampleChild]),
+        _plugin("other", temporal_workflows=lambda: [_OtherSync], temporal_activities=lambda: [act]),
     )
-    assert plugin_loader.plugin_temporal_workflows() == [One, Two]
+    assert plugin_loader.plugin_temporal_workflows() == [_ExampleSync, _ExampleChild, _OtherSync]
     assert plugin_loader.plugin_temporal_activities() == [act]
+
+
+def _raise() -> list[type]:
+    raise ImportError("no module named boto9")
+
+
+@pytest.mark.parametrize(
+    ("temporal_workflows", "message"),
+    [
+        (lambda: [], r"plugin 'example' declares \['example_sync'\]"),
+        (lambda: [_ExampleChild], r"registered: \['example_child'\]"),
+        (lambda: [object], "plugin 'example' registers .* not a @workflow.defn class"),
+        (_raise, "plugin 'example' could not load its Temporal workflows: no module named boto9"),
+        (lambda: [_ExampleSync, _OtherSync], "which plugin 'other' already"),
+    ],
+)
+def test_a_plugin_whose_registrations_do_not_match_is_refused_by_name(mocker, temporal_workflows, message):
+    _install(
+        mocker,
+        _plugin("other", temporal_workflows=lambda: [_OtherSync]),
+        _plugin("example", temporal_workflows=temporal_workflows),
+    )
+    with pytest.raises(WorkflowPluginError, match=message):
+        plugin_loader.plugin_temporal_workflows()
+
+
+async def test_the_temporal_worker_checks_registrations_before_connecting(mocker):
+    connect = mocker.patch("reporting.temporal_worker.connect_temporal")
+    _install(mocker, _plugin())
+    with pytest.raises(WorkflowPluginError, match="declares"):
+        await temporal_worker._run_worker()
+    connect.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -107,20 +155,61 @@ def test_an_unusable_plugin_is_refused_by_name(mocker, installed, message):
         plugin_loader.workflow_plugins()
 
 
-def test_stored_parameters_are_migrated_by_the_workflow_that_owns_them(mocker):
+def _install_renaming_plugin(mocker, migrate) -> None:
     spec = WorkflowSpec(
         name="example_sync",
         description="",
         input_factory=lambda context: {},
         requires_rows=False,
-        migrate_parameters=lambda parameters: {"targets": [parameters["target"]]},
+        migrate_parameters=migrate,
     )
     _install(mocker, WorkflowPlugin(name="example", api_version=API_VERSION, workflows=[spec]))
-    migrated = workflows._migrate_activity(
-        WorkflowActivity(type="workflow", output="out", parameters={"workflow": "example_sync", "target": "a"})
+
+
+def _rename_target(parameters):
+    if "target" in parameters:
+        parameters["targets"] = [parameters.pop("target")]
+    return parameters
+
+
+def _stored(activity_type: str, parameters: dict) -> ScheduledQueryItem:
+    """A record as the store returns it, saved through the current API."""
+    now = "2026-01-01T00:00:00+00:00"
+    activity = {"type": activity_type, "output": "out", "parameters": parameters}
+    return ScheduledQueryItem(
+        scheduled_query_id="w1",
+        name="example",
+        cypher="",
+        stages=[{"activities": [activity]}],
+        current_version=1,
+        created_at=now,
+        updated_at=now,
+        created_by="u1",
     )
-    assert migrated.type == "example_sync"
-    assert migrated.parameters == {"targets": ["a"]}
+
+
+@pytest.mark.parametrize(
+    ("activity_type", "parameters"),
+    [
+        ("example_sync", {"target": "a"}),
+        ("example_sync", {"targets": ["a"]}),
+        ("workflow", {"workflow": "example_sync", "target": "a"}),
+    ],
+)
+def test_a_saved_workflow_survives_a_parameter_rename(mocker, activity_type, parameters):
+    _install_renaming_plugin(mocker, _rename_target)
+    item = _stored(activity_type, parameters)
+    before = item.model_dump()
+    (stage,) = workflows.normalized_stages(item)
+    assert [(a.type, a.parameters) for a in stage.activities] == [("example_sync", {"targets": ["a"]})]
+    assert item.model_dump() == before
+
+
+@pytest.mark.parametrize("migrate", [lambda parameters: parameters["missing"], lambda parameters: None])
+def test_a_failing_migration_leaves_the_saved_parameters(mocker, migrate):
+    _install_renaming_plugin(mocker, migrate)
+    (stage,) = workflows.normalized_stages(_stored("example_sync", {"target": "a"}))
+    assert stage.activities[0].parameters == {"target": "a"}
 
 
 def test_the_registry_loads_without_importing_temporalio():

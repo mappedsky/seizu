@@ -8,6 +8,10 @@ workflow editor as an activity type, next to the
 
 ## Installing one
 
+**A workflow plugin is Python code that Seizu runs in its web service and Temporal
+worker**, with their credentials and access. Install only distributions you trust as
+much as Seizu itself, and pin their versions.
+
 Install the distribution into the environment of **both** the web service and
 the Temporal worker, and restart them:
 
@@ -21,7 +25,8 @@ USER seizu
 There is nothing else to enable: an installed plugin is loaded, subject to
 `TEMPORAL_ENABLED_WORKFLOWS`. A plugin that cannot be imported, that was written
 for another version of the API, or that reuses the name of an existing workflow
-stops startup with an error naming it.
+stops startup with an error naming it. So does one that declares a workflow it does
+not implement; only the Temporal worker can check that, so look at its log too.
 
 When a plugin is removed, saved workflows that use it are kept. The editor marks
 the activity type as unavailable, and runs fail with `Unknown activity type`
@@ -78,7 +83,8 @@ PLUGIN = WorkflowPlugin(
 )
 ```
 
-`WorkflowSpec.name` must be the name the class gives `@workflow.defn`.
+`WorkflowSpec.name` must be the name the class gives `@workflow.defn`. The Temporal
+worker refuses to start otherwise.
 
 Rules:
 
@@ -95,6 +101,9 @@ Rules:
   Ship what they need inside the plugin: a form that depends on another service
   cannot be shown or saved while that service is down.
 - **`migrate_parameters`** rewrites parameters saved in a shape the plugin no
-  longer uses. It runs on every read.
+  longer uses, such as after renaming one. It gets a copy of the parameters on
+  every read of every saved activity of its type, so return current parameters
+  unchanged. If it raises, the error is logged and the saved parameters are used
+  as they are.
 - **Read your own settings** from environment variables with a prefix of your
   own.

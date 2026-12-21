@@ -70,7 +70,6 @@ from reporting.temporal_workflows.graph_sync import GraphSyncWorkflow
 from reporting.temporal_workflows.plugin_loader import (
     plugin_temporal_activities,
     plugin_temporal_workflows,
-    workflow_plugins,
 )
 from reporting.temporal_workflows.remediation_reconcile import RemediationReconcileWorkflow
 from reporting.temporal_workflows.scheduled_chat import ScheduledChatWatchPoll, ScheduledChatWorkflow
@@ -89,7 +88,7 @@ def _bootstrap() -> None:
 async def _run_worker() -> None:
     _bootstrap()
     # Before anything connects: an unusable plugin fails startup, by name.
-    workflow_plugins()
+    plugin_workflows = plugin_temporal_workflows()
     async with chat_worker_resources():
         await scheduled_query_modules.load_modules()
         # The worker uses the vault only, so its role need not reach the
@@ -131,7 +130,7 @@ async def _run_worker() -> None:
                 SessionReapWorkflow,
                 RemediationReconcileWorkflow,
                 GraphSyncWorkflow,
-                *plugin_temporal_workflows(),
+                *plugin_workflows,
             ],
             activities=[
                 load_configured_workflow,
