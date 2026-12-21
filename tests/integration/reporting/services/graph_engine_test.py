@@ -388,6 +388,69 @@ async def test_graph_sync_links_a_remediation_to_cartography_nodes(monkeypatch: 
             )
 
 
+async def test_graph_sync_follows_a_cve_shared_by_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Links reach a CVE through this repository's finding, and leave a finding that stops being one (WF-021)."""
+    run = uuid.uuid4().hex
+    monkeypatch.setattr(settings, "SEIZU_DEPLOYMENT_ID", f"engine-probe-{run}")
+    url = f"https://github.com/engine-probe/{run}"
+    async with _writer() as writer:
+
+        async def addressed() -> list[str]:
+            result = await writer.execute_query(
+                "MATCH (:SeizuRemediation {deployment_id: $d})-[:SEIZU_ADDRESSES]->(c) RETURN c.probe_name AS name",
+                parameters_={"d": settings.SEIZU_DEPLOYMENT_ID},
+            )
+            return sorted(record["name"] for record in result.records)
+
+        await writer.execute_query(
+            """
+            CREATE (own:CodeRepository {_ont_url: $url, probe_run: $run})
+            CREATE (other:CodeRepository {_ont_url: $url + '-other', probe_run: $run})
+            CREATE (org:GitHubOrganization {probe_run: $run})
+            CREATE (org)-[:OWNER]->(own) CREATE (org)-[:OWNER]->(other)
+            CREATE (shared:CVE:EngineProbeCve {_ont_cve_id: $cve, probe_name: 'shared', probe_run: $run})
+            CREATE (elsewhere:CVE:EngineProbeCve {_ont_cve_id: $cve, probe_name: 'elsewhere', probe_run: $run})
+            CREATE (org)-[:RESOURCE]->(shared) CREATE (org)-[:RESOURCE]->(elsewhere)
+            CREATE (a:Risk {probe_run: $run}) CREATE (a)-[:FOUND_IN]->(own) CREATE (a)-[:HAS_VULNERABILITY]->(shared)
+            CREATE (b:Risk {probe_run: $run}) CREATE (b)-[:FOUND_IN]->(other) CREATE (b)-[:HAS_VULNERABILITY]->(shared)
+            CREATE (c:Risk {probe_run: $run}) CREATE (c)-[:FOUND_IN]->(other)
+            CREATE (c)-[:HAS_VULNERABILITY]->(elsewhere)
+            CREATE (alert:Risk:CVE {_ont_cve_id: $cve, probe_name: 'alert', probe_run: $run})-[:FOUND_IN]->(own)
+            """,
+            parameters_={"url": url, "cve": f"CVE-{run}", "run": run},
+        )
+        try:
+            await graph.ensure_schema()
+            await graph.upsert_instance()
+            await graph.upsert(
+                NodeProjection(
+                    "SeizuRemediation",
+                    run,
+                    {
+                        "remediation_id": run,
+                        "repository_url": url,
+                        "cve_ids": [f"CVE-{run}"],
+                        "seizu_content_hash": "h",
+                        "seizu_dataset": "remediations",
+                    },
+                )
+            )
+            assert await addressed() == ["alert", "shared"]
+            # As cartography 0.146.0 migrates an alert written by an earlier version.
+            await writer.execute_query(
+                "MATCH (n:CVE {probe_run: $run, probe_name: 'alert'}) REMOVE n:CVE, n._ont_cve_id",
+                parameters_={"run": run},
+            )
+            await graph.repair_links(["SeizuRemediation"])
+            assert await addressed() == ["shared"]
+        finally:
+            await writer.execute_query("MATCH (n) WHERE n.probe_run = $run DETACH DELETE n", parameters_={"run": run})
+            await writer.execute_query(
+                "MATCH (n) WHERE n.deployment_id = $d DETACH DELETE n",
+                parameters_={"d": settings.SEIZU_DEPLOYMENT_ID},
+            )
+
+
 # --- ArcadeDB's lockdown ----------------------------------------------------------
 
 

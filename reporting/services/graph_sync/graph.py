@@ -216,14 +216,28 @@ MERGE (n)-[:{link.rel}]->(t)
 """
 
 
+#: The repositories of a ``:CVE`` node ``c``: its own neighbours, and those of the
+#: findings that point to it. Both are matched without naming the finding's label,
+#: which each source chooses.
+_CVE_REPOSITORY = ("(c)--({0}:CodeRepository)", "(c)<-[:HAS_VULNERABILITY]-()--({0}:CodeRepository)")
+
+
+def _in_repository(var: str, comparison: str) -> str:
+    return " OR ".join(
+        f"EXISTS {{ {pattern.format(var)} WHERE {var}._ont_url {comparison} m.repository_url }}"
+        for pattern in _CVE_REPOSITORY
+    )
+
+
 #: Which ``:CVE`` node ``c`` a remediation ``m`` addresses, besides naming its
-#: CVE id. Two kinds are left out: a finding that belongs to a CodeRepository
-#: other than the one the pull request changes, which is not one it addresses;
-#: and a plain node of the deprecated ``cartography:cve`` feed, which cartography
+#: CVE id. Two kinds are left out: one reported only in CodeRepositories other
+#: than the one the pull request changes, which is not one it addresses; and a
+#: plain node of the deprecated ``cartography:cve`` feed, which cartography
 #: deletes only while nothing but its own edges touch it (WF-017, WF-021). The
 #: link, its repair and its stale-edge repair all use this one predicate.
-ADDRESSES_FINDING = """NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')
-  AND NOT EXISTS { (c)--(other:CodeRepository) WHERE other._ont_url <> m.repository_url }"""
+ADDRESSES_FINDING = f"""NOT (labels(c) = ['CVE'] AND c._module_name = 'cartography:cve')
+  AND ({_in_repository("own", "=")}
+    OR NOT ({_in_repository("other", "<>")}))"""
 
 #: The remediation's edges into cartography's ontology. They are replaced on
 #: every upsert, and only ever MATCH the ontology nodes.

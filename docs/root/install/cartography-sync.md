@@ -25,7 +25,7 @@ workflow ── cartography_sync activity ──> Temporal server
 | The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package; can be upgraded |
 | Cartography and the worker | [seizu-cartography-worker](https://github.com/mappedsky/seizu-cartography-worker), published as `ghcr.io/mappedsky/seizu-cartography-worker` | Yours to choose |
 
-Both are versioned by the cartography release they are for, such as `0.145.0`, with a fourth number for later fixes to the same release. Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
+Both are versioned by the cartography release they are for, such as `0.146.0`, with a fourth number for later fixes to the same release. Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
 
 **Upgrade the worker first, then Seizu.** Each worker accepts its own version of the plugin and the [older versions it lists as compatible](https://github.com/mappedsky/seizu-cartography-worker#versions), so syncs keep running in between. It refuses any other version, such as a plugin newer than itself: the sync fails with an error naming the versions, and the next scheduled run after the upgrade works as usual.
 
