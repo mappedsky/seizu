@@ -8,7 +8,7 @@ its stored workflows would otherwise fail one by one, long after startup.
 import importlib.metadata
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from functools import cache
 from typing import Any
 
@@ -80,10 +80,48 @@ def plugin_workflow_specs() -> dict[str, WorkflowSpec]:
     return {spec.name: spec for plugin in workflow_plugins() for spec in plugin.workflows}
 
 
+def _workflow_type(plugin: WorkflowPlugin, cls: object) -> str:
+    from temporalio import workflow
+
+    definition = workflow._Definition.from_class(cls) if isinstance(cls, type) else None
+    if definition is None or definition.name is None:
+        raise WorkflowPluginError(
+            f"Workflow plugin '{plugin.name}' registers {cls!r}, which is not a @workflow.defn class"
+        )
+    return definition.name
+
+
 def plugin_temporal_workflows() -> list[type]:
-    """Workflow classes to register. Imports temporalio: worker process only."""
-    classes: Sequence[type] = [cls for plugin in workflow_plugins() for cls in plugin.temporal_workflows()]
-    return list(classes)
+    """Workflow classes to register. Imports temporalio: worker process only.
+
+    Raises :class:`WorkflowPluginError` when a plugin's classes cannot be loaded,
+    do not include every workflow it declares, or repeat another plugin's.
+    """
+    classes: list[type] = []
+    owners: dict[str, str] = {}
+    for plugin in workflow_plugins():
+        try:
+            registered = list(plugin.temporal_workflows())
+        except Exception as exc:
+            raise WorkflowPluginError(
+                f"Workflow plugin '{plugin.name}' could not load its Temporal workflows: {exc}"
+            ) from exc
+        names = [_workflow_type(plugin, cls) for cls in registered]
+        missing = sorted({spec.name for spec in plugin.workflows} - set(names))
+        if missing:
+            raise WorkflowPluginError(
+                f"Workflow plugin '{plugin.name}' declares {missing} but its temporal_workflows register no"
+                f" @workflow.defn class with that name (registered: {sorted(names)})"
+            )
+        for name in names:
+            if name in owners:
+                raise WorkflowPluginError(
+                    f"Workflow plugin '{plugin.name}' registers Temporal workflow '{name}', which plugin"
+                    f" '{owners[name]}' already registers"
+                )
+            owners[name] = plugin.name
+        classes.extend(registered)
+    return classes
 
 
 def plugin_temporal_activities() -> list[Callable[..., Any]]:

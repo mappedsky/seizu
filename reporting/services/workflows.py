@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import logging
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -29,6 +31,8 @@ from reporting.temporal_workflows import (
     get_workflow_spec,
     workflow_registry,
 )
+
+logger = logging.getLogger(__name__)
 
 LEGACY_QUERY_OUTPUT = "query"
 TRIGGER_WORKFLOW_ACTION = "trigger_workflow"
@@ -86,7 +90,7 @@ def _legacy_stages(item: ScheduledQueryItem | ScheduledQueryVersion) -> list[Wor
     return stages
 
 
-def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
+def _promote_dispatched_activity(activity: WorkflowActivity) -> WorkflowActivity:
     """Read-time migration of the superseded ``workflow`` dispatcher shape.
 
     Stored activities of ``type: "workflow"`` selected a code-defined workflow
@@ -111,9 +115,25 @@ def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
         # input by the strict activity config model.
         parameters.pop("max_rows", None)
         parameters.pop("query_return_attribute", None)
-    if spec.migrate_parameters is not None:
-        parameters = spec.migrate_parameters(parameters)
     return activity.model_copy(update={"type": spec.name, "parameters": parameters})
+
+
+def _migrate_activity(activity: WorkflowActivity) -> WorkflowActivity:
+    """Bring a stored activity to the shape its workflow uses now.
+
+    An activity whose migration fails is returned with its stored parameters, for
+    validation and dispatch to report: every workflow read passes through here.
+    """
+    activity = _promote_dispatched_activity(activity)
+    spec = get_workflow_spec(activity.type)
+    if spec is None or spec.migrate_parameters is None:
+        return activity
+    try:
+        parameters = spec.migrate_parameters(copy.deepcopy(activity.parameters))
+        return WorkflowActivity.model_validate({**activity.model_dump(), "parameters": parameters})
+    except Exception:
+        logger.exception("Could not migrate stored activity parameters", extra={"activity_type": activity.type})
+        return activity
 
 
 def normalized_stages(item: ScheduledQueryItem | ScheduledQueryVersion) -> list[WorkflowStage]:
