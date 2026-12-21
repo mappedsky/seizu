@@ -105,5 +105,8 @@ Rules:
   every read of every saved activity of its type, so return current parameters
   unchanged. If it raises, the error is logged and the saved parameters are used
   as they are.
+- **To tell users why a run failed**, raise a non-retryable `ApplicationError` in the
+  workflow. Its message is stored on the Seizu workflow, where anyone who can read
+  that workflow sees it. An error from an activity is recorded without its text.
 - **Read your own settings** from environment variables with a prefix of your
   own.
