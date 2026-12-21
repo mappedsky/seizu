@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import ChildWorkflowError, WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
 
 with workflow.unsafe.imports_passed_through():
     from reporting.temporal_workflows.activities import (
@@ -40,6 +40,17 @@ def _activity_maximum_attempts(configured: ConfiguredActivity) -> int:
     # decoded ConfiguredActivity objects have no maximum_attempts attribute and
     # previously used the hard-coded three-attempt policy.
     return int(getattr(configured, "maximum_attempts", 3))
+
+
+def _recorded_error(exc: BaseException) -> str:
+    """The failure text stored on the workflow, which anyone who can read it sees.
+
+    A message a code-defined workflow raised itself is meant for that reader. An
+    activity's error is not shown: it can quote a URL or response it was handling.
+    """
+    if isinstance(exc, ChildWorkflowError) and isinstance(exc.cause, ApplicationError):
+        return exc.cause.message
+    return str(exc)
 
 
 WORKFLOW_MUTEX_ID_PREFIX = "seizu-configured-workflow-mutex:"
@@ -355,7 +366,7 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
         failure_record: dict[str, str | None] = {
             "workflow_id": definition.workflow_id,
             "status": "failure",
-            "error": str(exc),
+            "error": _recorded_error(exc),
         }
         await workflow.execute_activity(
             record_configured_workflow_result,
