@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
+from temporalio.exceptions import ActivityError, ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
 
 with workflow.unsafe.imports_passed_through():
     from reporting.temporal_workflows.activities import (
@@ -21,6 +21,7 @@ with workflow.unsafe.imports_passed_through():
     )
     from reporting.temporal_workflows.shared import (
         STATUS_COMPLETED_WITH_ERRORS,
+        WORKFLOW_CONFIG_ERROR,
         CodeWorkflowInputRequest,
         CodeWorkflowOutputRequest,
         ConfiguredActivity,
@@ -45,11 +46,15 @@ def _activity_maximum_attempts(configured: ConfiguredActivity) -> int:
 def _recorded_error(exc: BaseException) -> str:
     """The failure text stored on the workflow, which anyone who can read it sees.
 
-    A message a code-defined workflow raised itself is meant for that reader. An
-    activity's error is not shown: it can quote a URL or response it was handling.
+    A message a code-defined workflow raised itself, or a WorkflowConfigError, is
+    meant for that reader. Any other activity error is not shown: it can quote a URL
+    or response it was handling.
     """
-    if isinstance(exc, ChildWorkflowError) and isinstance(exc.cause, ApplicationError):
-        return exc.cause.message
+    cause = exc.cause if isinstance(exc, (ActivityError, ChildWorkflowError)) else None
+    if isinstance(cause, ApplicationError) and (
+        isinstance(exc, ChildWorkflowError) or cause.type == WORKFLOW_CONFIG_ERROR
+    ):
+        return cause.message
     return str(exc)
 
 

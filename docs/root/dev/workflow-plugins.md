@@ -25,7 +25,7 @@ USER seizu
 There is nothing else to enable: an installed plugin is loaded, subject to
 `TEMPORAL_ENABLED_WORKFLOWS`. A plugin that cannot be imported, that was written
 for another version of the API, or that reuses the name of an existing workflow
-stops startup with an error naming it. So does one that declares a workflow it does
+or activity module stops startup with an error naming it. So does one that declares a workflow it does
 not implement; only the Temporal worker can check that, so look at its log too.
 
 When a plugin is removed, saved workflows that use it are kept. The editor marks
@@ -106,7 +106,8 @@ Rules:
   unchanged. If it raises, the error is logged and the saved parameters are used
   as they are.
 - **To tell users why a run failed**, raise a non-retryable `ApplicationError` in the
-  workflow. Its message is stored on the Seizu workflow, where anyone who can read
-  that workflow sees it. An error from an activity is recorded without its text.
+  workflow, or `WorkflowConfigError` in `input_factory` for saved parameters that
+  can no longer run. The message is stored on the Seizu workflow, where anyone who
+  can read that workflow sees it. Any other error is recorded without its text.
 - **Read your own settings** from environment variables with a prefix of your
   own.

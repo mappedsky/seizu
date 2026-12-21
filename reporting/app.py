@@ -50,7 +50,7 @@ from reporting.services.chat_graph import (
     initialize_chat_checkpoints,
     validate_chat_llm_config,
 )
-from reporting.temporal_workflows.plugin_loader import workflow_plugins
+from reporting.temporal_workflows.plugin_loader import check_workflow_plugins
 
 _CSP_NONCE_PLACEHOLDER = "{{ csp_nonce() }}"
 
@@ -294,7 +294,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.validate_persistence_settings()
     settings.validate_sandbox_settings()
     # Fails startup on a workflow plugin that cannot be used, by name.
-    workflow_plugins()
+    check_workflow_plugins()
     await oauth_client.verify_issuer_consistency()
     # Fails startup on a wrong KMS key, region or policy rather than at the
     # first login; a no-op for purposes that use local keys.

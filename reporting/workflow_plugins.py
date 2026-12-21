@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from reporting.schema.report_config import ActionConfigFieldDef
-from reporting.temporal_workflows import WorkflowInputContext, WorkflowSpec
+from reporting.temporal_workflows import WorkflowConfigError, WorkflowInputContext, WorkflowSpec
 from reporting.temporal_workflows.shared import STATUS_COMPLETED, STATUS_COMPLETED_WITH_ERRORS
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "STATUS_COMPLETED",
     "STATUS_COMPLETED_WITH_ERRORS",
     "ActionConfigFieldDef",
+    "WorkflowConfigError",
     "WorkflowInputContext",
     "WorkflowPlugin",
     "WorkflowSpec",

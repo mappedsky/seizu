@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -349,25 +348,6 @@ async def test_validate_definition_validates_a_workflows_cypher_config_field(moc
     assert await workflows.validate_definition(_remediation_body(open_vulnerabilities_cypher="")) is None
     assert await workflows.validate_definition(_remediation_body()) is None
     assert [call.args[0] for call in validate_query.await_args_list] == ["RETURN 1", "RETURN 1"]
-
-
-def test_activity_definitions_reject_module_named_like_disabled_workflow(mocker):
-    # A module named after ANY registered workflow — enabled or not — must be
-    # rejected: it would look valid in the editor but be classified as that
-    # child workflow at dispatch and fail at runtime.
-    mocker.patch("reporting.settings.TEMPORAL_ENABLED_WORKFLOWS", ["cve_repo_report"])
-    mocker.patch.object(
-        workflows.scheduled_query_modules,
-        "get_configured_action_names",
-        return_value=["cartography_sync"],
-    )
-    mocker.patch.object(
-        workflows.scheduled_query_modules,
-        "get_module",
-        return_value=SimpleNamespace(action_config_schema=lambda: []),
-    )
-    with pytest.raises(ValueError, match="collide"):
-        workflows.activity_definitions()
 
 
 async def test_validate_definition_rejects_workflow_sub_type(mocker):

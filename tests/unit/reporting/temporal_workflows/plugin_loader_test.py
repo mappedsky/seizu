@@ -6,6 +6,7 @@ import pytest
 from temporalio import workflow
 
 from reporting import temporal_worker
+from reporting.app import create_app
 from reporting.schema.report_config import ScheduledQueryItem
 from reporting.services import workflows
 from reporting.temporal_workflows import (
@@ -126,6 +127,34 @@ def test_a_plugin_whose_registrations_do_not_match_is_refused_by_name(mocker, te
     )
     with pytest.raises(WorkflowPluginError, match=message):
         plugin_loader.plugin_temporal_workflows()
+
+
+def test_a_plugin_workflow_cannot_take_an_activity_modules_name(mocker):
+    _install(mocker, _plugin("example", "log"))
+    message = (
+        "'log' is defined by both workflow plugin 'example' and activity module 'reporting.scheduled_query_modules.log'"
+    )
+    with pytest.raises(WorkflowPluginError, match=message):
+        plugin_loader.check_workflow_plugins()
+
+
+def test_an_activity_module_cannot_take_a_built_in_workflows_name(mocker):
+    owners = {"agent_chat": "acme.modules.chat"}
+    mocker.patch.object(plugin_loader.scheduled_query_modules, "get_configured_action_owners", return_value=owners)
+    with pytest.raises(WorkflowPluginError, match="Seizu's own workflows and activity module 'acme.modules.chat'"):
+        plugin_loader.check_workflow_plugins()
+
+
+async def test_both_processes_check_names_at_startup(mocker):
+    connect = mocker.patch("reporting.temporal_worker.connect_temporal")
+    _install(mocker, _plugin("example", "log"))
+    with pytest.raises(WorkflowPluginError, match="'log' is defined by both"):
+        await temporal_worker._run_worker()
+    connect.assert_not_called()
+    web = create_app()
+    with pytest.raises(WorkflowPluginError, match="'log' is defined by both"):
+        async with web.router.lifespan_context(web):
+            pass
 
 
 async def test_the_temporal_worker_checks_registrations_before_connecting(mocker):
