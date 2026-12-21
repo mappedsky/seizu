@@ -686,7 +686,7 @@ async def test_get_workflow_run_detail_folds_child_workflows(mocker):
             ),
         ),
     ]
-    workflow_id = f"seizu:cartography_sync:{_SQ_ID}:2024-01-01T00:00:00+00:00"
+    workflow_id = f"seizu:cve_repo_report:{_SQ_ID}:2024-01-01T00:00:00+00:00"
     handle = _mock_handle(events)
     _mock_client(mocker, handle=handle)
 

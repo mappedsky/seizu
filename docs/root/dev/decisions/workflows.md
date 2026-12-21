@@ -6,7 +6,7 @@ dependency remediation, and graph sync. For configuration, see
 [CVE remediation](../../install/cve-remediation.md) and
 [cartography sync](../../install/cartography-sync.md).
 
-Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
+Primary code: `reporting/temporal_workflows/`,
 `reporting/services/sandbox_remediation.py`,
 `reporting/services/sandbox_agent.py`, `reporting/services/github_checks.py`,
 `reporting/services/remediation_tracking.py`, `reporting/services/graph_sync/`.
@@ -39,6 +39,7 @@ Primary code: `reporting/temporal_workflows/`, `cartography_sync/`,
 | [WF-023](wf/wf-023.md) | Workers wait for Temporal rather than exit when it is unreachable |
 | [WF-024](wf/wf-024.md) | Alternate cartography authentication is chosen by a run's params, and delegated user auth is unsupported |
 | [WF-025](wf/wf-025.md) | Workflow plugins are entry points against a small versioned API, and an unusable one stops startup |
+| [WF-026](wf/wf-026.md) | Cartography sync is a workflow plugin that its worker also installs |
 <!-- /decision-index -->
 
 ```{toctree}

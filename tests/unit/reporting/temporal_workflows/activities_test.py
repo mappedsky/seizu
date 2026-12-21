@@ -279,7 +279,7 @@ async def test_load_configured_workflow_resolves_code_workflow_row_requirement(m
                     {
                         "type": "workflow",
                         "output": "sync",
-                        "parameters": {"workflow": "cartography_sync"},
+                        "parameters": {"workflow": "agent_chat", "prompt": "Look around"},
                     }
                 ]
             },
@@ -301,12 +301,12 @@ async def test_load_configured_workflow_resolves_code_workflow_row_requirement(m
     )
     result = await load_configured_workflow(ConfiguredWorkflowInvocation(workflow_id="workflow-1"))
     migrated = result.stages[0].activities[0]
-    assert migrated.type == "cartography_sync"
+    assert migrated.type == "agent_chat"
     assert migrated.requires_rows is False
     assert migrated.maximum_attempts == 3
     # The classification is persisted so replay dispatch never consults the
     # live registry.
-    assert migrated.code_workflow_name == "cartography_sync"
+    assert migrated.code_workflow_name == "agent_chat"
     assert result.stages[1].activities[0].requires_rows is True
     assert result.stages[1].activities[0].code_workflow_name == "cve_repo_report"
 

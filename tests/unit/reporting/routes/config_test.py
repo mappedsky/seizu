@@ -63,22 +63,14 @@ async def test_config_serves_workflow_activity_types(mocker):
     assert config["scheduled_query_action_dependent_schemas"] == {}
     assert "workflow" not in config["workflow_activity_types"]
     assert "temporal" not in config["scheduled_query_action_types"]
-    for name in ("cve_repo_report", "cve_dependency_remediation", "cartography_sync"):
+    for name in ("cve_repo_report", "cve_dependency_remediation", "agent_chat"):
         assert name in config["workflow_activity_types"]
     definitions = config["workflow_activity_definitions"]
     assert definitions["cve_repo_report"]["input_required"] is True
     repo_report_fields = {f["name"] for f in definitions["cve_repo_report"]["config_fields"]}
     assert {"max_rows", "query_return_attribute"} <= repo_report_fields
-    cartography = definitions["cartography_sync"]
-    assert cartography["input_required"] is False
-    assert cartography["output_schema"]["type"] == "object"
-    cartography_fields = {f["name"]: f for f in cartography["config_fields"]}
-    assert set(cartography_fields) == {"module_runs", "stop_on_failure", "timeout_minutes"}
-    module_runs = cartography_fields["module_runs"]
-    assert module_runs["type"] == "module_runs"
-    assert "github" in module_runs["options"]
-    assert "create-indexes" in module_runs["options"]
-    assert set(module_runs["item_schemas"]) == set(module_runs["options"])
+    assert definitions["agent_chat"]["input_required"] is False
+    assert definitions["agent_chat"]["output_schema"]["type"] == "object"
 
 
 async def test_config_features_reflect_chat_enabled(mocker):

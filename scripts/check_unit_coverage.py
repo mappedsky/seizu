@@ -10,7 +10,7 @@ REPORT = Path("coverage/cov.json")
 RATCHETS = {
     "backend and shared schema": (("reporting/", "seizu_schema/"), 89.0),
     "all measured Python packages": (
-        ("reporting/", "seizu_schema/", "seizu_cli/", "cartography_sync/"),
+        ("reporting/", "seizu_schema/", "seizu_cli/"),
         85.0,
     ),
 }

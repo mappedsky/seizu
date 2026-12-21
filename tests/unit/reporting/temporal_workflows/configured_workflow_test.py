@@ -535,8 +535,11 @@ async def test_real_load_configured_workflow_dispatches_code_workflow_as_child(m
     activity as a child workflow rather than falling through to the
     scheduled_query_modules module-dispatch path."""
     from reporting.schema.report_config import ScheduledQueryItem
+    from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowSpec
     from reporting.temporal_workflows.activities import load_configured_workflow as real_load_configured_workflow
 
+    spec = WorkflowSpec(name="cartography_sync", description="", input_factory=lambda _: {}, requires_rows=False)
+    mocker.patch.dict(BUILTIN_WORKFLOWS, {"cartography_sync": spec})
     item = ScheduledQueryItem.model_validate(
         {
             "scheduled_query_id": "workflow-1",

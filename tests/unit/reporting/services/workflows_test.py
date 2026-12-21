@@ -16,7 +16,7 @@ def _legacy_item(**updates):
         "frequency": 60,
         "actions": [
             {"action_type": "log", "action_config": {"log_attrs": ["limit"]}},
-            {"action_type": "temporal", "action_config": {"workflow": "cartography_sync"}},
+            {"action_type": "temporal", "action_config": {"workflow": "agent_chat"}},
         ],
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00",
@@ -64,7 +64,7 @@ def test_legacy_item_projects_to_query_then_sequential_actions():
     assert query.parameters["parameters"][0]["name"] == "limit"
     assert item.stages[1].activities[0].input == "query"
     # The legacy temporal action migrates to its top-level activity type.
-    assert item.stages[2].activities[0].type == "cartography_sync"
+    assert item.stages[2].activities[0].type == "agent_chat"
     assert "workflow" not in item.stages[2].activities[0].parameters
     assert item.stages[2].activities[0].input is None
 
@@ -131,44 +131,10 @@ def test_canonical_workflow_projects_post_completion_triggers():
     assert workflows.item_to_workflow(item).trigger_workflows == ["workflow-2"]
 
 
-def test_stored_cartography_modules_migrate_to_module_runs():
-    item = _legacy_item(
-        cypher="",
-        actions=[],
-        stages=[
-            {
-                "activities": [
-                    {
-                        "type": "workflow",
-                        "output": "sync",
-                        "parameters": {
-                            "workflow": "cartography_sync",
-                            "modules": ["github", "cve"],
-                            "stop_on_failure": True,
-                        },
-                    }
-                ]
-            }
-        ],
-    )
-    activity = workflows.normalized_stages(item)[0].activities[0]
-    assert activity.type == "cartography_sync"
-    # The previously-implicit structural stages are materialized.
-    assert [run["module"] for run in activity.parameters["module_runs"]] == [
-        "create-indexes",
-        "github",
-        "cve",
-        "analysis",
-    ]
-    assert activity.parameters["stop_on_failure"] is True
-    assert "modules" not in activity.parameters
-    assert "workflow" not in activity.parameters
-
-
-def test_stored_cartography_drops_stray_max_rows_and_query_return_attribute():
+def test_stored_rowless_workflow_drops_stray_max_rows_and_query_return_attribute():
     # The old dispatcher's base schema always populated max_rows and
     # query_return_attribute for every temporal action regardless of the
-    # selected workflow's row requirement; cartography_sync's new top-level
+    # selected workflow's row requirement; a rowless type's top-level
     # schema has no such fields, so a leftover value must not survive
     # migration (it would fail save-time validation as an extra input).
     item = _legacy_item(
@@ -181,8 +147,8 @@ def test_stored_cartography_drops_stray_max_rows_and_query_return_attribute():
                         "type": "workflow",
                         "output": "sync",
                         "parameters": {
-                            "workflow": "cartography_sync",
-                            "modules": ["github"],
+                            "workflow": "agent_chat",
+                            "prompt": "Look around",
                             "max_rows": 200,
                             "query_return_attribute": "details",
                         },
@@ -192,7 +158,7 @@ def test_stored_cartography_drops_stray_max_rows_and_query_return_attribute():
         ],
     )
     activity = workflows.normalized_stages(item)[0].activities[0]
-    assert activity.type == "cartography_sync"
+    assert activity.type == "agent_chat"
     assert "max_rows" not in activity.parameters
     assert "query_return_attribute" not in activity.parameters
 
@@ -222,53 +188,6 @@ def test_row_consuming_workflow_keeps_max_rows_and_query_return_attribute():
     activity = workflows.normalized_stages(item)[1].activities[0]
     assert activity.type == "cve_repo_report"
     assert activity.parameters == {"max_rows": 50, "query_return_attribute": "details"}
-
-
-def test_stored_cartography_pipeline_migrates_flattened():
-    pipeline = '{"stages": [{"runs": [{"module": "aws", "params": {"aws_sync_all_profiles": true}},'
-    pipeline += ' {"module": "github"}]}, {"runs": [{"module": "cve"}]}]}'
-    item = _legacy_item(
-        cypher="",
-        actions=[],
-        stages=[
-            {
-                "activities": [
-                    {
-                        "type": "workflow",
-                        "output": "sync",
-                        "parameters": {"workflow": "cartography_sync", "pipeline": pipeline},
-                    }
-                ]
-            }
-        ],
-    )
-    activity = workflows.normalized_stages(item)[0].activities[0]
-    runs = activity.parameters["module_runs"]
-    assert [run["module"] for run in runs] == ["create-indexes", "aws", "github", "cve", "analysis"]
-    assert runs[1]["params"] == {"aws_sync_all_profiles": True}
-    assert "pipeline" not in activity.parameters
-
-
-def test_stored_cartography_unparseable_pipeline_left_untouched():
-    item = _legacy_item(
-        cypher="",
-        actions=[],
-        stages=[
-            {
-                "activities": [
-                    {
-                        "type": "workflow",
-                        "output": "sync",
-                        "parameters": {"workflow": "cartography_sync", "pipeline": "{nope"},
-                    }
-                ]
-            }
-        ],
-    )
-    activity = workflows.normalized_stages(item)[0].activities[0]
-    assert activity.type == "cartography_sync"
-    assert activity.parameters["pipeline"] == "{nope"
-    assert "module_runs" not in activity.parameters
 
 
 def test_canonical_stages_are_not_exposed_by_legacy_api():
@@ -374,9 +293,9 @@ async def test_validate_definition_accepts_top_level_workflow_types(mocker):
             {
                 "activities": [
                     {
-                        "type": "cartography_sync",
+                        "type": "agent_chat",
                         "output": "sync",
-                        "parameters": {"module_runs": [{"module": "cve", "params": {}}]},
+                        "parameters": {"prompt": "Look around"},
                     }
                 ]
             },
@@ -396,23 +315,23 @@ async def test_validate_definition_requires_input_for_row_consuming_workflow(moc
     assert "requires an input" in (error or "")
 
 
-async def test_validate_definition_runs_cartography_validator(mocker):
+async def test_validate_definition_runs_the_workflow_validator(mocker):
     mocker.patch.object(workflows, "validate_query", new=AsyncMock(return_value=ValidationResult()))
     body = _body(
         stages=[
             {
                 "activities": [
                     {
-                        "type": "cartography_sync",
+                        "type": "agent_chat",
                         "output": "sync",
-                        "parameters": {"module_runs": [{"module": "not-a-module", "params": {}}]},
+                        "parameters": {"prompt": ""},
                     }
                 ]
             }
         ]
     )
     error = await workflows.validate_definition(body)
-    assert "not enabled" in (error or "")
+    assert "prompt" in (error or "")
 
 
 def test_schema_rejects_duplicate_and_non_earlier_outputs():

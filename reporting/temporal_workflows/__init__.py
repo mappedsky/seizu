@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from cartography_sync.shared import STATUS_COMPLETED, CartographySyncResult
 from reporting.temporal_workflows.shared import (
     STATUS_COMPLETED_WITH_ERRORS,
     AgentChatResult,
@@ -87,8 +86,8 @@ class WorkflowSpec:
     # Raises WorkflowConfigError when the stored parameters can no longer run.
     input_factory: Callable[[WorkflowInputContext], object]
     # Whether the workflow needs a referenced-output row list. When False the
-    # activity dispatches even without an input reference (e.g. cartography's
-    # trigger-only schedules).
+    # activity dispatches even without an input reference (e.g. a sync that runs
+    # on a trigger alone).
     requires_rows: bool = True
     output_type: Any = dict[str, Any]
     # The activity type's ActionConfigFieldDef fields rendered in the workflow
@@ -117,30 +116,6 @@ class WorkflowSpec:
         return self.summarize_output(value) if self.summarize_output is not None else "completed"
 
 
-def _cartography_sync_input(context: WorkflowInputContext) -> object:
-    from reporting.temporal_workflows import cartography_config
-
-    return cartography_config.build_input(context)
-
-
-def _cartography_config_fields() -> list["ActionConfigFieldDef"]:
-    from reporting.temporal_workflows import cartography_config
-
-    return cartography_config.config_fields()
-
-
-def _cartography_migrate_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
-    from reporting.temporal_workflows import cartography_config
-
-    return cartography_config.migrate_parameters(parameters)
-
-
-def _cartography_config_validator(action_config: dict[str, Any]) -> str | None:
-    from reporting.temporal_workflows import cartography_config
-
-    return cartography_config.validate_config(action_config)
-
-
 def _cve_repo_report_summary(value: CveRepoReportResult) -> str:
     if any(repo_result.status != "completed" for repo_result in value.per_repo):
         return STATUS_COMPLETED_WITH_ERRORS
@@ -163,10 +138,6 @@ def _cve_dependency_remediation_summary(value: CveDependencyRemediationResult) -
         if dependency_result.ci_status not in _REMEDIATION_OK_CI_STATUSES:
             return STATUS_COMPLETED_WITH_ERRORS
     return "completed"
-
-
-def _cartography_sync_summary(value: CartographySyncResult) -> str:
-    return "completed" if value.status == STATUS_COMPLETED else STATUS_COMPLETED_WITH_ERRORS
 
 
 def _agent_chat_input(context: WorkflowInputContext) -> object:
@@ -253,22 +224,6 @@ BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
         cypher_config_fields=("open_vulnerabilities_cypher",),
         output_type=CveDependencyRemediationResult,
         summarize_output=_cve_dependency_remediation_summary,
-    ),
-    "cartography_sync": WorkflowSpec(
-        name="cartography_sync",
-        description=(
-            "Runs the configured cartography intel-module runs sequentially on"
-            " the dedicated cartography sync worker. Consumes no input rows;"
-            " for parallel syncs place multiple cartography activities in one"
-            " workflow stage."
-        ),
-        input_factory=_cartography_sync_input,
-        requires_rows=False,
-        config_fields=_cartography_config_fields,
-        config_validator=_cartography_config_validator,
-        output_type=CartographySyncResult,
-        summarize_output=_cartography_sync_summary,
-        migrate_parameters=_cartography_migrate_parameters,
     ),
 }
 

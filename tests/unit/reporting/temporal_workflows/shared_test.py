@@ -1,8 +1,5 @@
 from temporalio.converter import DataConverter
 
-from cartography_sync.shared import STATUS_COMPLETED as CARTOGRAPHY_STATUS_COMPLETED
-from cartography_sync.shared import STATUS_COMPLETED_WITH_ERRORS as CARTOGRAPHY_STATUS_COMPLETED_WITH_ERRORS
-from cartography_sync.shared import CartographySyncResult
 from reporting.temporal_workflows import (
     BUILTIN_WORKFLOWS,
     WorkflowInputContext,
@@ -163,16 +160,6 @@ def test_cve_dependency_remediation_summary_status():
         ]
     )
     assert spec.summary_status(ci_passed) == "completed"
-
-
-def test_cartography_sync_summary_status():
-    spec = get_workflow_spec("cartography_sync")
-    assert spec is not None
-    assert spec.summary_status(CartographySyncResult(status=CARTOGRAPHY_STATUS_COMPLETED)) == "completed"
-    assert (
-        spec.summary_status(CartographySyncResult(status=CARTOGRAPHY_STATUS_COMPLETED_WITH_ERRORS))
-        == STATUS_COMPLETED_WITH_ERRORS
-    )
 
 
 def test_group_rows_by_repo_package():

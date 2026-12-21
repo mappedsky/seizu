@@ -30,8 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CARTOGRAPHY_OKTA_PRIVATE_KEY`) and Anthropic workload identity federation.
   Delegated user authentication for Azure and Microsoft is not supported
   ([WF-024](docs/root/dev/decisions/wf/wf-024.md)).
-  `make cartography_contract_test` now also has the pinned CLI parse every
-  module's default argv. The dev permission maps in `.config/dev/cartography/`
+  The dev permission maps in `.config/dev/cartography/`
   are 0.145.0's; `make up` does not overwrite existing copies in `.compose/`.
 
 - **Graph sync of workflows, toolsets, skills and remediations.** Four more
@@ -134,6 +133,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   image itself is built outside this repository.
 
 ### Changed
+
+- **Breaking: the cartography worker is a separately built image.**
+  `ghcr.io/mappedsky/seizu-cartography` is replaced by
+  [`ghcr.io/mappedsky/seizu-cartography-worker`](https://github.com/mappedsky/seizu-cartography-worker),
+  and the `cartography_sync` activity moves to
+  [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin),
+  included in Seizu's image and package. Both are versioned by cartography
+  release, so a deployment can move to another cartography without waiting for a
+  Seizu release. The address a module connects to, such as `gitlab_url` or
+  `wiz_auth_url`, is now a `CARTOGRAPHY_*` setting of the worker rather than a
+  workflow option, because the module's credentials are sent there: a workflow
+  with a custom address must be changed. Other saved workflows and settings are
+  unchanged. See
+  [the upgrade steps](docs/root/install/upgrading.md#the-cartography-worker-is-a-separate-image)
+  and [WF-026](docs/root/dev/decisions/wf/wf-026.md).
 
 - **Breaking: CVE remediation on E2B runs from templates you build from
   published images, as it does on Bedrock.** The new

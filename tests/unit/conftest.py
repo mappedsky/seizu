@@ -65,6 +65,7 @@ for _kms_setting in (
 os.environ["GRAPH_DB_ENGINE"] = "neo4j"
 
 from reporting.services import graph_engine, reporting_neo4j, token_vault  # noqa: E402
+from reporting.temporal_workflows import plugin_loader, workflow_registry  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -118,6 +119,20 @@ def _reset_cached_apps():
     cached_app = sys.modules.get("tests.unit.cached_app")
     if cached_app is not None:
         cached_app.reset_cached_apps()
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_workflow_plugins(monkeypatch):
+    """Hide installed workflow plugins, so results do not depend on the environment.
+
+    A test that wants one sets ``plugin_loader.ENTRY_POINT_GROUP`` back.
+    """
+    monkeypatch.setattr(plugin_loader, "ENTRY_POINT_GROUP", "seizu.no_workflow_plugins")
+    plugin_loader.workflow_plugins.cache_clear()
+    workflow_registry.cache_clear()
+    yield
+    plugin_loader.workflow_plugins.cache_clear()
+    workflow_registry.cache_clear()
 
 
 @pytest.fixture(autouse=True)
