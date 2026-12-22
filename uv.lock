@@ -17,11 +17,12 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-14T06:27:45.927700227Z"
+exclude-newer = "2026-12-15T11:36:57.672232599Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
 seizu-cartography-worker-plugin = false
+seizu-trivy-worker-plugin = false
 
 [manifest]
 members = [
@@ -3514,6 +3515,7 @@ dependencies = [
     { name = "rich" },
     { name = "secure" },
     { name = "seizu-cartography-worker-plugin" },
+    { name = "seizu-trivy-worker-plugin" },
     { name = "shellingham" },
     { name = "slack-sdk" },
     { name = "sqlmodel" },
@@ -3575,6 +3577,7 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0.0" },
     { name = "secure", specifier = ">=2.0.0" },
     { name = "seizu-cartography-worker-plugin", specifier = ">=0.145.0" },
+    { name = "seizu-trivy-worker-plugin", specifier = ">=0.1.0" },
     { name = "shellingham", specifier = ">=1.5.0" },
     { name = "slack-sdk", specifier = ">=3.41.0" },
     { name = "sqlmodel", specifier = ">=0.0.38" },
@@ -3637,6 +3640,18 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0.0" },
     { name = "shellingham", specifier = ">=1.5.0" },
     { name = "typer", specifier = ">=0.25.0" },
+]
+
+[[package]]
+name = "seizu-trivy-worker-plugin"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "temporalio" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/65/de/d6c5d1cb397572da040fc0cdb01ae9a91c30fe0d49600eaf868754d07772/seizu_trivy_worker_plugin-0.1.0.tar.gz", hash = "sha256:408cdde0b9e5829bc0e38c8679d0ed25165ee29143da6b648037f10c1b396987", size = 13600, upload-time = "2026-12-22T11:33:10.334Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/24/b9/5aa30d9cbe7e93fc88ff687ef9a1c098332fbf75873c208847a312412de1/seizu_trivy_worker_plugin-0.1.0-py3-none-any.whl", hash = "sha256:5064bbc403fcdfcab51b6357938d785b29f32f94703054d7d90b703160cb5675", size = 16527, upload-time = "2026-12-22T11:33:08.999Z" },
 ]
 
 [[package]]
