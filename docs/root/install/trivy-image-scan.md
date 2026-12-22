@@ -64,10 +64,10 @@ Each image has one report there, which the next scan replaces. Use a prefix or d
 3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image.
 
 - **Name images by digest,** as above. The tag of a multi-platform image resolves to the digest of the whole set, which cartography can't match to an image, and only its `linux/amd64` image is scanned.
-- **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. One scan takes at most 1000, so split more than that between workflows.
-- A failed image is recorded and the others continue; the run ends as completed with errors.
+- **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
+- A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
-The activity's output lists each image with its status, digest, report and number of vulnerabilities by severity, for later stages to use.
+The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
 
 ## Loading the results into the graph
 
@@ -90,7 +90,7 @@ On Seizu's **web service** and **Temporal worker**:
 | `TRIVY_SCAN_TIMEOUT_SECONDS` | `900` | Default limit for one image |
 | `TRIVY_PARALLEL_SCANS` | `1` | Scans one activity hands out at once. Each worker runs one at a time, so set it to the number of workers |
 | `TRIVY_QUEUE_WAIT_SECONDS` | `1800` | How long a scan waits for a free worker. The whole scan then fails |
-| `TRIVY_SCAN_RETRY_ATTEMPTS` | `2` | Attempts for one image. A refused image is never retried |
+| `TRIVY_SCAN_RETRY_ATTEMPTS` | `3` | Attempts for one image. Each comes after all others had their turn, with a growing wait. A refused image is never retried |
 
 The worker's own settings are in [its README](https://github.com/mappedsky/seizu-trivy-worker#configuration).
 
