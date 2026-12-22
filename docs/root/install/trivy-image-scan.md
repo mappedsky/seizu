@@ -65,7 +65,7 @@ Each image digest has one report there, which the last scan to finish replaces. 
 
 3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image.
 
-- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform.
+- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform. An image named by tag is also downloaded in full at every scan; one named by digest is not, while the worker keeps its cache.
 - **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
