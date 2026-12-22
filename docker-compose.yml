@@ -1,5 +1,7 @@
 networks:
   database:
+  # Only what the Trivy worker needs. A registry can send it to any host it can reach.
+  image-scan:
   stats:
   proxy:
   auth:
@@ -14,6 +16,8 @@ volumes:
   authentik_media:
   neo4j_data:
   postgres_data:
+  trivy_cache:
+  trivy_reports:
 services:
   telegraf:
     image: telegraf
@@ -123,6 +127,24 @@ services:
       retries: 10
     networks:
       database:
+  # S3 for the Trivy and cartography workers, in memory: reports are gone when it
+  # restarts. docker-compose.s3.yml (`make s3_enable`) turns it on; the profile keeps it
+  # out of the stack otherwise, and lets `make up` and `make down` still remove it.
+  s3:
+    image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+    restart: on-failure
+    init: true
+    profiles:
+      - s3
+    healthcheck:
+      # Creates the bucket when it is missing, so it is there before the workers start.
+      test: ["CMD-SHELL", "curl -fsI localhost:5000/trivy-reports || curl -fsX PUT localhost:5000/trivy-reports"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      database:
+      image-scan:
   neo4j:
     image: neo4j:5.26
     restart: unless-stopped
@@ -266,6 +288,7 @@ services:
       start_period: 10s
     networks:
       database:
+      image-scan:
   # The gateway authenticates the user; this internal-only adapter supplies the
   # separate development PAT expected by GitHub's HTTP MCP server.
   external-mcp-github-auth:
@@ -458,6 +481,11 @@ services:
       - CARTOGRAPHY_MODULE_WAIT_SECONDS
       - CARTOGRAPHY_QUEUE_WAIT_SECONDS
       - CARTOGRAPHY_SYNC_RETRY_ATTEMPTS
+      - TRIVY_TASK_QUEUE
+      - TRIVY_SCAN_TIMEOUT_SECONDS
+      - TRIVY_PARALLEL_SCANS
+      - TRIVY_QUEUE_WAIT_SECONDS
+      - TRIVY_SCAN_RETRY_ATTEMPTS
       - REMEDIATION_CI_MAX_WAIT_SECONDS
       - REMEDIATION_CI_POLL_SECONDS
       - REMEDIATION_CI_QUEUED_STUCK_SECONDS
@@ -1013,6 +1041,8 @@ services:
       # and the default timeout it shows.
       - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
+      # Image scans: the default timeout the workflow editor shows.
+      - TRIVY_SCAN_TIMEOUT_SECONDS
       # In dev the project is bind-mounted here; the production image copies
       # the frontend build to /build via the Dockerfile nodebuilder stage.
       - STATIC_FOLDER=/home/seizu/seizu/build
@@ -1182,13 +1212,51 @@ services:
           ipv4_address: "169.254.169.2"
       stats:
       database:
+  # Scans container images for the trivy_image_scan activity. The image is built in
+  # mappedsky/seizu-trivy-worker.
+  seizu-trivy-worker:
+    image: ${TRIVY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-trivy-worker:0.77.0}
+    restart: on-failure
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      temporal:
+        condition: service_healthy
+    # The unpacked image, in memory: above TRIVY_MAX_IMAGE_SIZE.
+    tmpfs:
+      - /tmp:size=${TRIVY_TMP_SIZE:-4g}
+    volumes:
+      - trivy_cache:/var/cache/trivy
+      - trivy_reports:/var/lib/trivy/reports
+    # Registry and S3 credentials, under the names their SDKs use. Kept apart from
+    # .env, whose AWS_* variables are Seizu's own.
+    env_file:
+      - path: ./.compose/trivy/worker.env
+        required: false
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_NAMESPACE
+      - TRIVY_TASK_QUEUE
+      - TRIVY_ALLOWED_REGISTRIES=${TRIVY_ALLOWED_REGISTRIES:-docker.io,ghcr.io,public.ecr.aws}
+      - TRIVY_RESULTS_LOCATION=${TRIVY_RESULTS_LOCATION:-/var/lib/trivy/reports}
+      - TRIVY_RESULTS_S3_BUCKET_OWNER
+      - TRIVY_DB_REPOSITORY
+      - TRIVY_JAVA_DB_REPOSITORY
+      - TRIVY_MAX_IMAGE_SIZE=${TRIVY_MAX_IMAGE_SIZE:-2GB}
+      - TRIVY_MAX_REPORT_SIZE
+    networks:
+      image-scan:
   # Runs cartography for the cartography_sync workflow, which dispatches its
   # module runs to this worker's task queue. Built by
   # mappedsky/seizu-cartography-worker, for the same cartography release as the
   # plugin in uv.lock; CARTOGRAPHY_WORKER_IMAGE runs another. Holds only cartography intel
   # credentials — no Seizu chat keys, report-store creds, or remediation tokens.
   seizu-cartography-worker:
-    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.146.0}
+    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1}
     restart: on-failure
     user: "10001:10001"
     init: true
@@ -1206,6 +1274,14 @@ services:
       - ./.compose/cartography/permission_relationships.yaml:/etc/cartography/permission_relationships.yaml:ro
       - ./.compose/cartography/kube.config:/etc/cartography/kube.config:ro
       - ./.compose/cartography/reports:/etc/cartography/reports:ro
+      # What seizu-trivy-worker writes, for the trivy module. nocopy leaves the new
+      # volume's ownership to that worker's image.
+      - type: volume
+        source: trivy_reports
+        target: /etc/cartography/reports/trivy
+        read_only: true
+        volume:
+          nocopy: true
       - ./.compose/cartography/analysis:/etc/cartography/analysis:ro
     environment:
       - TEMPORAL_ADDRESS=temporal:7233
@@ -1229,6 +1305,7 @@ services:
       - CARTOGRAPHY_AWS_SESSION_TOKEN
       - CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
       - CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_FULL_URI
+      - CARTOGRAPHY_AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
       - CARTOGRAPHY_AWS_EC2_METADATA_SERVICE_ENDPOINT
       - CARTOGRAPHY_AWS_ROLE_ARN
       - CARTOGRAPHY_AWS_WEB_IDENTITY_TOKEN_FILE
@@ -1362,6 +1439,7 @@ services:
       - CARTOGRAPHY_LANGSMITH_API_URL
       - CARTOGRAPHY_LANGSMITH_HOST_API_URL
       - CARTOGRAPHY_SENTRA_API_URL
+      - CARTOGRAPHY_TRIVY_SOURCE
       - CARTOGRAPHY_WIZ_GRAPHQL_URL
       - CARTOGRAPHY_WIZ_AUTH_URL
       - CARTOGRAPHY_ORCA_API_ENDPOINT

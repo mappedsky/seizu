@@ -4,6 +4,23 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Scan container images with Trivy.** The new `trivy_image_scan` workflow activity
+  scans the images a query returns and writes their reports to S3 or a directory, where
+  cartography's `trivy` module can load them into the graph. It is a bundled workflow
+  plugin, `seizu-trivy-worker-plugin`, and needs the separate
+  `ghcr.io/mappedsky/seizu-trivy-worker` image, which holds the registry credentials.
+  See [container image scans](docs/root/install/trivy-image-scan.md).
+
+### Changed
+
+- In `docker-compose.yml`, the cartography worker reads Trivy reports from the
+  `trivy_reports` volume that the new Trivy worker writes, not from
+  `.compose/cartography/reports/trivy`.
+
 ## [6.0.0] - 2026-12-21
 
 Search across everything in Seizu, a query console that writes Cypher from a

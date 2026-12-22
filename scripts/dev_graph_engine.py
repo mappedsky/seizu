@@ -5,7 +5,8 @@ Every choice runs as the ``neo4j`` service on Bolt port 7687, so nothing that
 connects to the graph changes address. Each sets in .env (previous copy kept as
 .env.bak):
 
-- ``COMPOSE_FILE``, which adds the engine's overlay to docker-compose.yml;
+- ``COMPOSE_FILE``, which adds the engine's overlay to docker-compose.yml, keeping
+  any that are not an engine's;
 - ``GRAPH_DB_ENGINE``, which tells Seizu which engine it is talking to.
 
 ``neo4j_latest`` also pins ``NEO4J_LATEST_IMAGE_TAG``.
@@ -175,10 +176,18 @@ def _write_users_file(values: dict[str, str]) -> None:
     tmp.replace(USERS_FILE)
 
 
+def compose_file(engine: str, current: str) -> str:
+    """The engine's files, then whatever else ``COMPOSE_FILE`` already lists."""
+    engines = {name for settings in ENGINES.values() for name in settings["COMPOSE_FILE"].split(":")}
+    others = [name for name in current.split(":") if name and name not in engines]
+    return ":".join([ENGINES[engine]["COMPOSE_FILE"], *others])
+
+
 def select(engine: str) -> list[str]:
     lines = _read()
     current = _values(lines)
     wanted = dict(ENGINES[engine])
+    wanted["COMPOSE_FILE"] = compose_file(engine, current.get("COMPOSE_FILE", ""))
     changed = [key for key, value in wanted.items() if current.get(key) != value]
     if engine == "arcadedb":
         credentials = _arcadedb_credentials(_resolved())

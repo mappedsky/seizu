@@ -10,6 +10,7 @@ Its runtimes:
 - **Web app** (`reporting/`) — FastAPI (ASGI, Gunicorn + UvicornWorker) serving the React frontend, the REST API and the MCP endpoint.
 - **Temporal worker** (`reporting/temporal_worker.py`) — configurable workflows and their schedules, scheduled chats, **interactive chat turns**, the session reaper and remediation reconciliation.
 - **Cartography sync worker** — an image built in its own repository, on its own task queue, running cartography modules (WF-026).
+- **Trivy worker** — likewise, scanning container images (WF-027).
 - **CLI** (`seizu_cli/`) — a Typer client of the REST API.
 
 ## Decision logs — read before changing these areas
@@ -108,6 +109,7 @@ make seed_dashboard [ARGS="--force|--dry-run|export"]
 make auth_enable / auth_disable                   # local Authentik
 make external_mcp_enable / external_mcp_disable   # dev MCP servers behind the local Pomerium gateway
 make kms_enable / kms_disable                     # local KMS emulator for session + vault encryption
+make s3_enable / s3_disable                       # Trivy reports through a local S3 server
 make reseal_vault                                 # re-seal vault rows under the current key
 make apoc_enable / apoc_disable                   # APOC for validator deep testing
 make neo4j_current / neo4j_latest / arcadedb      # the dev graph database (then make down && make up)
@@ -135,11 +137,13 @@ New env vars go in `.env.example`.
 | `seizu-node` | Bun dev server (`:3000`) |
 | `seizu-temporal-worker` | Temporal worker (see above) |
 | `seizu-cartography-worker` | Cartography sync activity worker (published image; `CARTOGRAPHY_WORKER_IMAGE` overrides) |
+| `seizu-trivy-worker` | Container image scan worker (published image; `TRIVY_WORKER_IMAGE` overrides) |
 | `temporal` | Temporal dev server, in-memory (UI `:8233`) |
 | `neo4j`, `postgres`, `sqs` | Graph DB (Neo4j, or ArcadeDB after `make arcadedb`), application + checkpoint store, ElasticMQ |
 | `authentik-*` | OIDC provider (`auth` profile, `:9000`) |
 | `external-mcp-*` | Pomerium gateway + dev MCP servers (`external-mcp` profile) |
 | `kms` | local-kms (`kms` profile) |
+| `s3` | moto, for Trivy reports (`docker-compose.s3.yml` overlay) |
 | `cartography` | Manual sync runs (`nostart` profile; entrypoint is already `cartography`) |
 
 Reset volumes: `docker compose down && docker volume rm seizu_neo4j_data seizu_postgres_data && docker compose up && make seed_dashboard`.
@@ -338,6 +342,13 @@ service in `docker-compose.yml`. To ship
 another cartography, move the plugin in `uv.lock` and both cartography images in
 `docker-compose.yml` together (`tests/unit/cartography_versions_test.py`). Docs:
 `docs/root/install/cartography-sync.md`.
+
+**Image scans** (`trivy_image_scan`) are a second bundled workflow plugin,
+`seizu-trivy-worker-plugin`, run by the image from `mappedsky/seizu-trivy-worker`. Which
+registries may be scanned and where reports go are that worker's settings, never workflow
+fields; its version follows Trivy's and the plugin's does not
+([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Docs:
+`docs/root/install/trivy-image-scan.md`.
 
 **CVE remediation** (`services/sandbox_remediation.py`, `remediation_tracking.py`):
 the `cve_dependency_remediation` workflow drives two sandboxes so the GitHub

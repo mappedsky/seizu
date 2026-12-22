@@ -15,9 +15,9 @@ repos:
     -   id: check-yaml
         args: [--allow-multiple-documents]
         # Authentik blueprints (!Find, !Format, etc.) and compose overlays
-        # (!override) use custom YAML tags that are not part of the YAML spec —
+        # (!override, !reset) use custom YAML tags that are not part of the YAML spec —
         # exclude them from this check.
-        exclude: ^(\.config/dev/authentik/blueprints/|docker-compose\.arcadedb\.yml$)
+        exclude: ^(\.config/dev/authentik/blueprints/|docker-compose\.(arcadedb|s3)\.yml$)
     -   id: debug-statements
     -   id: end-of-file-fixer
     -   id: trailing-whitespace

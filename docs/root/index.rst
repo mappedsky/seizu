@@ -40,6 +40,7 @@ Documentation
 * `Scheduled chat documentation <https://mappedsky.com/seizu/install/chat-schedules.html>`_
 * `Built-in workflow documentation <https://mappedsky.com/seizu/install/built-in-workflows.html>`_
 * `Scheduled cartography sync documentation <https://mappedsky.com/seizu/install/cartography-sync.html>`_
+* `Container image scan documentation <https://mappedsky.com/seizu/install/trivy-image-scan.html>`_
 * `Sandbox delegation documentation <https://mappedsky.com/seizu/install/sandbox.html>`_
 * `MCP Toolsets documentation <https://mappedsky.com/seizu/install/mcp-toolsets.html>`_
 * `MCP Skillsets documentation <https://mappedsky.com/seizu/install/mcp-skillsets.html>`_
@@ -68,6 +69,7 @@ Documentation
     install/built-in-workflows
     install/cve-remediation
     install/cartography-sync
+    install/trivy-image-scan
     install/sandbox
     install/mcp-toolsets
     install/agent-plugins

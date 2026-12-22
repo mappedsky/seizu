@@ -38,8 +38,8 @@ than once in one workflow. Its optional input is available to Cypher as
 `$input`; `input` is therefore reserved and cannot also be configured as a
 static query parameter. Query activities output a list of result-row objects.
 Each registered code-defined Temporal workflow (e.g. `agent_chat`,
-`cve_repo_report`, `cve_dependency_remediation`, `cartography_sync`) is its own
-activity type: the activity starts the child workflow, waits for it, and
+`cve_repo_report`, `cve_dependency_remediation`, `cartography_sync`,
+`trivy_image_scan`) is its own activity type: the activity starts the child workflow, waits for it, and
 exposes the child's typed result as its named output. Stored definitions using
 the former `workflow` activity sub-type (with a `workflow` parameter) are
 migrated to the top-level type transparently on read; new saves must use the

@@ -40,6 +40,7 @@ Primary code: `reporting/temporal_workflows/`,
 | [WF-024](wf/wf-024.md) | Alternate cartography authentication is chosen by a run's params, and delegated user auth is unsupported |
 | [WF-025](wf/wf-025.md) | Workflow plugins are entry points against a small versioned API, and an unusable one stops startup |
 | [WF-026](wf/wf-026.md) | Cartography sync is a workflow plugin that its worker also installs |
+| [WF-027](wf/wf-027.md) | The Trivy worker decides which registries are scanned and where reports go |
 <!-- /decision-index -->
 
 ```{toctree}

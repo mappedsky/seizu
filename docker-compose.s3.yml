@@ -1,0 +1,29 @@
+# Trivy reports through a local S3 server (`make s3_enable`): the Trivy worker writes to
+# it and the cartography worker reads from it, in place of the trivy_reports volume.
+services:
+  s3:
+    # Part of the stack whenever this file is.
+    profiles: !reset []
+
+  seizu-trivy-worker:
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      TRIVY_RESULTS_LOCATION: s3://trivy-reports/trivy/
+      TRIVY_RESULTS_S3_BUCKET_OWNER: ""
+      AWS_CONFIG_FILE: /etc/seizu-dev/aws-config
+    volumes:
+      - ./.config/dev/s3/aws-config:/etc/seizu-dev/aws-config:ro
+
+  seizu-cartography-worker:
+    depends_on:
+      s3:
+        condition: service_healthy
+    environment:
+      CARTOGRAPHY_TRIVY_SOURCE: s3://trivy-reports/trivy/
+      # Read by the aws module too, whose S3 calls then also go to the local server.
+      CARTOGRAPHY_AWS_CONFIG_FILE: /etc/seizu-dev/aws-config
+      CARTOGRAPHY_AWS_PROFILE: ""
+    volumes:
+      - ./.config/dev/s3/aws-config:/etc/seizu-dev/aws-config:ro

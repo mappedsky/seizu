@@ -14,7 +14,7 @@ OTEL_PROFILE := $(shell grep -q '^OTEL_COLLECTOR_ENABLED=true' .env 2>/dev/null 
 KMS_PROFILE := $(shell grep -q '^KMS_EMULATOR_ENABLED=true' .env 2>/dev/null && echo '--profile kms' || echo '')
 COMPOSE_PROFILES := $(AUTH_PROFILE) $(EXTERNAL_MCP_PROFILE) $(OTEL_PROFILE) $(KMS_PROFILE)
 # Every profile a toggle above can turn on.
-OPTIONAL_PROFILES := --profile auth --profile external-mcp --profile tracing --profile kms
+OPTIONAL_PROFILES := --profile auth --profile external-mcp --profile tracing --profile kms --profile s3
 
 # Cartography's graph user from .env, which `make arcadedb` fills in, as Compose
 # resolves it (quoting, comments, interpolation, shell overrides), so it matches
@@ -326,6 +326,16 @@ kms_disable:
 .PHONY: reseal_vault
 reseal_vault:
 	docker compose $(COMPOSE_PROFILES) run --rm seizu uv run --frozen --no-sync python -m reporting.commands.reseal_vault
+
+.PHONY: s3_enable
+s3_enable:
+	@python3 scripts/dev_s3.py enable
+	@echo "Local S3 server enabled for Trivy reports. Run 'make down && make up' to apply."
+
+.PHONY: s3_disable
+s3_disable:
+	@python3 scripts/dev_s3.py disable
+	@echo "Local S3 server disabled in .env. Run 'make down && make up' to apply; its reports are not kept."
 
 .PHONY: apoc_enable
 apoc_enable:
