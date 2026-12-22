@@ -1,0 +1,14 @@
+# The AWS configuration of the workers that use the local S3 server (`make s3_enable`).
+# It ignores credentials, but the SDK signs every request. Credentials in a worker's own
+# environment take precedence over these.
+[default]
+region = us-east-1
+aws_access_key_id = local-s3
+aws_secret_access_key = local-s3
+services = local-s3
+s3 =
+  addressing_style = path
+
+[services local-s3]
+s3 =
+  endpoint_url = http://s3:5000

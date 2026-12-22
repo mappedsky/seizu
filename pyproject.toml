@@ -39,6 +39,8 @@ dependencies = [
     # never imported here (WF-026). A minimum, so that an image built on Seizu's can
     # install a newer one; uv.lock pins the version shipped.
     "seizu-cartography-worker-plugin>=0.145.0",
+    # The trivy_image_scan activity, in the same way (WF-027).
+    "seizu-trivy-worker-plugin>=0.1.0",
     "shellingham>=1.5.0",
     "slack-sdk>=3.41.0",
     "sqlmodel>=0.0.38",
@@ -93,7 +95,7 @@ dev = [
 # `exclude-newer-package = { <name> = "<RFC 3339 timestamp>" }`.
 exclude-newer = "7 days"
 # Released by this project, so a new version needs no waiting period.
-exclude-newer-package = { seizu-cartography-worker-plugin = false }
+exclude-newer-package = { seizu-cartography-worker-plugin = false, seizu-trivy-worker-plugin = false }
 constraint-dependencies = [
     "aiohttp>=3.14.4",
     "h2>=4.4.1",
