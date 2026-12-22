@@ -34,7 +34,9 @@ workflow ── query ──> images ── trivy_image_scan activity ──> Te
    - `TRIVY_ALLOWED_REGISTRIES`: the registries whose images may be scanned;
    - `TRIVY_RESULTS_LOCATION`: where reports go;
    - credentials to read from those registries, and to write to that location;
-   - a volume at `/var/cache/trivy`, for Trivy's vulnerability database.
+   - a volume at `/var/cache/trivy`, for Trivy's vulnerability database;
+   - a volume with a size limit at `/tmp`, about 2 GB above `TRIVY_MAX_IMAGE_SIZE` (10 GB by default), for the image being scanned;
+   - a network that reaches only [what it needs](https://github.com/mappedsky/seizu-trivy-worker#network-access), and not your databases or instance metadata.
 
    [Its README](https://github.com/mappedsky/seizu-trivy-worker#readme) lists every variable, the credentials for each kind of registry, and the AWS permissions.
 2. If you change `TRIVY_TASK_QUEUE` or `TEMPORAL_NAMESPACE`, set the same value on Seizu's Temporal worker and the Trivy worker.
@@ -49,7 +51,7 @@ There is one location for all scans, set on the worker. Workflows can't choose i
 | `s3://bucket/prefix` | You run on AWS, or on more than one host. Give the worker only `s3:PutObject` under that prefix, and set `TRIVY_RESULTS_S3_BUCKET_OWNER` to the bucket's account |
 | An absolute path | Everything runs on one host, or your cluster has volumes that several pods can mount |
 
-Each image has one report there, which the next scan replaces. Use a prefix or directory for nothing else, and limit who can write to it: cartography believes what it finds there.
+Each image digest has one report there, which the last scan to finish replaces. An image mirrored in several registries therefore has one report, not one for each. Use a prefix or directory for nothing else, and limit who can write to it: cartography believes what it finds there.
 
 ## Configuring a scan
 
@@ -63,7 +65,7 @@ Each image has one report there, which the next scan replaces. Use a prefix or d
 
 3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image.
 
-- **Name images by digest,** as above. The tag of a multi-platform image resolves to the digest of the whole set, which cartography can't match to an image, and only its `linux/amd64` image is scanned.
+- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform.
 - **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
@@ -97,7 +99,8 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 ## Security model
 
 - **Credentials stay in the Trivy worker.** Seizu never receives them, and the worker receives none of Seizu's.
-- **Only registries you list are contacted.** Trivy sends credentials to the registry an image names, so the worker checks every image against `TRIVY_ALLOWED_REGISTRIES` and refuses the rest.
+- **Only images in registries you list are scanned.** Trivy sends credentials to the registry an image names, so the worker checks every image against `TRIVY_ALLOWED_REGISTRIES` and refuses the rest.
+- **That list does not limit connections.** A registry tells Trivy where to sign in and where to download layers. Limit what the worker can reach with an egress proxy, a network policy or a security group. [Its README](https://github.com/mappedsky/seizu-trivy-worker#network-access) lists the hosts it needs.
 - **Workflow authors choose images only,** not Trivy's options, credentials or where reports go.
 - **Images are untrusted.** Give the worker read access to registries, write access to the results, and nothing more.
 - **Permissions:** creating and editing workflows needs `scheduled_queries:write`.
@@ -108,6 +111,8 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 |---|---|
 | `no Trivy worker picked up a scan` | A Trivy worker is running, and `TRIVY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides. If workers are busy, raise `TRIVY_QUEUE_WAIT_SECONDS` or run more of them |
 | `is not in a registry this Trivy worker may scan` | `TRIVY_ALLOWED_REGISTRIES` on the Trivy worker |
+| `this is a multi-platform image` | Name the image of one platform by its digest, not the set |
+| `exceeds maximum allowed size`, or `Trivy's report is …MB` | `TRIVY_MAX_IMAGE_SIZE` or `TRIVY_MAX_REPORT_SIZE` on the Trivy worker, and the size of its `/tmp` |
 | `is not a container image reference` | The query's `image`. It has no `https://`, and a digest is `@sha256:` and 64 characters |
 | `The input has no rows to scan` | The query returns each row as a map named `details` |
 | `the Trivy worker cannot write to its …` | The worker's access to `TRIVY_RESULTS_LOCATION`. A directory must be writable by uid 10001 |
@@ -116,7 +121,7 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 
 ## Local development
 
-`make up` starts the published worker image as `seizu-trivy-worker`. It may scan public images from Docker Hub, GitHub and Amazon ECR Public, and writes to a volume that the cartography worker reads. For private registries, set `TRIVY_ALLOWED_REGISTRIES` in `.env` and put the credentials in `.compose/trivy/worker.env`.
+`make up` starts the published worker image as `seizu-trivy-worker`. It may scan public images from Docker Hub, GitHub and Amazon ECR Public, and writes to a volume that the cartography worker reads. It is on a network with Temporal and the local S3 server but not the databases; the network does not restrict it otherwise, so it can still reach the internet and ports published on your machine. Its `/tmp` is in memory, so images over 2 GB are refused; raise `TRIVY_MAX_IMAGE_SIZE` and `TRIVY_TMP_SIZE` together to scan them. For private registries, set `TRIVY_ALLOWED_REGISTRIES` in `.env` and put the credentials in `.compose/trivy/worker.env`.
 
 To send the reports through S3 instead, run `make s3_enable && make down && make up`. It starts a local S3 server ([moto](https://docs.getmoto.org)) and points both workers at the same bucket. It keeps reports in memory and accepts any credentials, so it does not test IAM permissions. While it is on, don't run cartography's `aws` module: its S3 calls go to the local server too. `make s3_disable` goes back to the volume.
 

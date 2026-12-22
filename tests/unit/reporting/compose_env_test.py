@@ -141,3 +141,18 @@ def test_both_services_agree_on_graph_sync() -> None:
     } <= worker
     # Graph sync's write credentials stay off the web service, which never writes to the graph.
     assert not {"GRAPH_SYNC_NEO4J_USER", "GRAPH_SYNC_NEO4J_PASSWORD"} & _service_environment("seizu")
+
+
+def test_the_trivy_worker_shares_no_network_with_the_databases() -> None:
+    """A registry can send Trivy to any host it can reach (WF-027)."""
+
+    def networks(service: str) -> set[str]:
+        block = _COMPOSE.read_text().split(f"\n  {service}:\n", 1)[1]
+        block = re.split(r"\n  [a-z0-9-]+:\n", block, maxsplit=1)[0]
+        return set(re.findall(r"^      ([a-z-]+):", block.split("\n    networks:\n", 1)[1], re.MULTILINE))
+
+    scanner = networks("seizu-trivy-worker")
+    assert scanner == {"image-scan"}
+    assert scanner <= networks("temporal")
+    for service in ("neo4j", "postgres", "seizu", "sqs"):
+        assert not scanner & networks(service)

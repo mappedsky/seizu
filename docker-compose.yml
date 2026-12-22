@@ -1,5 +1,7 @@
 networks:
   database:
+  # Only what the Trivy worker needs. A registry can send it to any host it can reach.
+  image-scan:
   stats:
   proxy:
   auth:
@@ -142,6 +144,7 @@ services:
       retries: 10
     networks:
       database:
+      image-scan:
   neo4j:
     image: neo4j:5.26
     restart: unless-stopped
@@ -285,6 +288,7 @@ services:
       start_period: 10s
     networks:
       database:
+      image-scan:
   # The gateway authenticates the user; this internal-only adapter supplies the
   # separate development PAT expected by GitHub's HTTP MCP server.
   external-mcp-github-auth:
@@ -1222,8 +1226,9 @@ services:
     depends_on:
       temporal:
         condition: service_healthy
+    # The unpacked image, in memory: above TRIVY_MAX_IMAGE_SIZE.
     tmpfs:
-      - /tmp
+      - /tmp:size=${TRIVY_TMP_SIZE:-4g}
     volumes:
       - trivy_cache:/var/cache/trivy
       - trivy_reports:/var/lib/trivy/reports
@@ -1241,8 +1246,10 @@ services:
       - TRIVY_RESULTS_S3_BUCKET_OWNER
       - TRIVY_DB_REPOSITORY
       - TRIVY_JAVA_DB_REPOSITORY
+      - TRIVY_MAX_IMAGE_SIZE=${TRIVY_MAX_IMAGE_SIZE:-2GB}
+      - TRIVY_MAX_REPORT_SIZE
     networks:
-      database:
+      image-scan:
   # Runs cartography for the cartography_sync workflow, which dispatches its
   # module runs to this worker's task queue. Built by
   # mappedsky/seizu-cartography-worker, for the same cartography release as the
@@ -1298,6 +1305,7 @@ services:
       - CARTOGRAPHY_AWS_SESSION_TOKEN
       - CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
       - CARTOGRAPHY_AWS_CONTAINER_CREDENTIALS_FULL_URI
+      - CARTOGRAPHY_AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
       - CARTOGRAPHY_AWS_EC2_METADATA_SERVICE_ENDPOINT
       - CARTOGRAPHY_AWS_ROLE_ARN
       - CARTOGRAPHY_AWS_WEB_IDENTITY_TOKEN_FILE
