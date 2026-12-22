@@ -1256,7 +1256,7 @@ services:
   # plugin in uv.lock; CARTOGRAPHY_WORKER_IMAGE runs another. Holds only cartography intel
   # credentials — no Seizu chat keys, report-store creds, or remediation tokens.
   seizu-cartography-worker:
-    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.146.0}
+    image: ${CARTOGRAPHY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1}
     restart: on-failure
     user: "10001:10001"
     init: true

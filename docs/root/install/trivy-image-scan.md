@@ -111,6 +111,7 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 |---|---|
 | `no Trivy worker picked up a scan` | A Trivy worker is running, and `TRIVY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides. If workers are busy, raise `TRIVY_QUEUE_WAIT_SECONDS` or run more of them |
 | `is not in a registry this Trivy worker may scan` | `TRIVY_ALLOWED_REGISTRIES` on the Trivy worker |
+| The Trivy worker stops with `is a local name or a private address` | Name the registry or database mirror by a DNS name with a certificate. Trivy would use plain HTTP for `localhost` or a private IP address |
 | `this is a multi-platform image` | Name the image of one platform by its digest, not the set |
 | `exceeds maximum allowed size`, or `Trivy's report is …MB` | `TRIVY_MAX_IMAGE_SIZE` or `TRIVY_MAX_REPORT_SIZE` on the Trivy worker, and the size of its `/tmp` |
 | `is not a container image reference` | The query's `image`. It has no `https://`, and a digest is `@sha256:` and 64 characters |

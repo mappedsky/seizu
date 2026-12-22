@@ -17,7 +17,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-15T11:36:57.672232599Z"
+exclude-newer = "2026-12-15T12:30:40.5718191Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
@@ -3606,15 +3606,15 @@ dev = [
 
 [[package]]
 name = "seizu-cartography-worker-plugin"
-version = "0.146.0"
+version = "0.146.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "temporalio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/f9/b5317785fd0d94dbb6235d858b1382d89e6abb7d72082cb100f4015e3e92/seizu_cartography_worker_plugin-0.146.0.tar.gz", hash = "sha256:b0d80baa3268ebfff319ab7495b5ef4d3f71e9709c3b9525a2e0cd7905280b9a", size = 33600, upload-time = "2026-12-21T06:20:57.292Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/07/2d/b0a265f3c849641d2c1796e15df19c0dc824bf57d5cf0e30281aeb230df9/seizu_cartography_worker_plugin-0.146.0.1.tar.gz", hash = "sha256:befe610356d9049ad2b9d6cbeaf48b4d94a9e1484e389da7bf74db50b118ad3c", size = 33689, upload-time = "2026-12-22T11:35:04.857Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/ad/1b7701d896942f755626bd41c7733e169be4ce1ab7e8905ace574a95d8d0/seizu_cartography_worker_plugin-0.146.0-py3-none-any.whl", hash = "sha256:2d04bf83a4d72f0843741f6ef7b9ab5bb7295ef9bde2d14b4bb0dc9f18929ea2", size = 33854, upload-time = "2026-12-21T06:20:56.347Z" },
+    { url = "https://files.pythonhosted.org/packages/79/ac/afc8a066c4d549de8cbe670e8e56d57583207eaf56a014ebe8e9da7dfc5a/seizu_cartography_worker_plugin-0.146.0.1-py3-none-any.whl", hash = "sha256:32d844d3f6bb9d3c6acf7177d60e420a9e171ba67c120b38ebb4f5bb193b4a06", size = 33946, upload-time = "2026-12-22T11:35:03.719Z" },
 ]
 
 [[package]]
