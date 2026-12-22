@@ -842,6 +842,7 @@ services:
       - GRAPH_SYNC_ENABLED
       # Report search (REST and MCP); the worker runs it for chat too.
       - REPORT_SEARCH_TIMEOUT_SECONDS
+      - SEARCH_SUGGEST_TIMEOUT_SECONDS
       # Chat turns run beside the request rather than inside it, so the
       # event log they stream through is read by this service.
       - CHAT_TURN_RETENTION_SECONDS
