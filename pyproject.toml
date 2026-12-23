@@ -50,7 +50,12 @@ dependencies = [
     "uvicorn>=0.46.0",
     "uvicorn-worker>=0.4.0",
     "langgraph>=1.2.14",
-    "langgraph-checkpoint-postgres>=3.1.1",
+    # langgraph-sdk and langsmith come with langgraph and are not used directly.
+    # These are the first releases of all three without orjson, whose open
+    # advisories have no fixed release (GHSA-x24x-6cph-g679 is the critical one).
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "langgraph-sdk>=0.4.16",
+    "langsmith>=0.16.11",
     "psycopg[binary]>=3.3.4",
     "alembic>=1.18.5",
     "opentelemetry-sdk>=1.30",

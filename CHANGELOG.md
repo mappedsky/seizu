@@ -40,6 +40,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `trivy_reports` volume that the new Trivy worker writes, not from
   `.compose/cartography/reports/trivy`.
 
+### Security
+
+- Seizu no longer installs `orjson`, which has open advisories with no fixed release, one
+  of them critical (GHSA-x24x-6cph-g679). The LangGraph and LangSmith packages that
+  needed it now use `meteorjson`, a maintained fork.
+
 ## [6.0.0] - 2026-12-21
 
 Search across everything in Seizu, a query console that writes Cypher from a
