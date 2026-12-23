@@ -6,10 +6,12 @@ its stored workflows would otherwise fail one by one, long after startup.
 """
 
 import importlib.metadata
+import importlib.util
 import logging
 import re
 from collections.abc import Callable
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 from reporting import scheduled_query_modules
@@ -21,6 +23,8 @@ logger = logging.getLogger(__name__)
 # Activity types and action names with their own meaning in a stored workflow.
 _RESERVED_NAMES = frozenset({"query", "workflow", "trigger_workflow"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+# Leaves room for table names within PostgreSQL's 63 characters.
+_MAX_DATABASE_NAME_CHARS = 32
 
 
 class WorkflowPluginError(RuntimeError):
@@ -51,6 +55,13 @@ def _check(source: str, plugin: object) -> WorkflowPlugin:
     for spec in plugin.workflows:
         if not _NAME_RE.fullmatch(spec.name) or spec.name in _RESERVED_NAMES:
             raise WorkflowPluginError(f"Workflow plugin '{plugin.name}' has an invalid workflow name '{spec.name}'")
+    if plugin.database_migrations is not None and (
+        not _NAME_RE.fullmatch(plugin.name) or len(plugin.name) > _MAX_DATABASE_NAME_CHARS
+    ):
+        raise WorkflowPluginError(
+            f"Workflow plugin '{plugin.name}' has database migrations, so its name must be lowercase words joined"
+            f" by single underscores, of at most {_MAX_DATABASE_NAME_CHARS} characters"
+        )
     return plugin
 
 
@@ -146,3 +157,33 @@ def plugin_temporal_workflows() -> list[type]:
 def plugin_temporal_activities() -> list[Callable[..., Any]]:
     """Activity functions to register. Imports temporalio: worker process only."""
     return [fn for plugin in workflow_plugins() for fn in plugin.temporal_activities()]
+
+
+def _package_directory(package: str) -> Path:
+    spec = importlib.util.find_spec(package)
+    if spec is None or not spec.submodule_search_locations:
+        raise ValueError(f"there is no package '{package}'")
+    return Path(next(iter(spec.submodule_search_locations)))
+
+
+async def migrate_plugin_databases() -> None:
+    """Bring every plugin's tables up to date. Worker process only.
+
+    Raises :class:`WorkflowPluginError` for a plugin whose migrations cannot be
+    applied, leaving its tables as they were.
+    """
+    from reporting.services.report_store.migrations import run_plugin_migrations
+    from reporting.services.report_store.sql import _get_engine
+
+    for plugin in workflow_plugins():
+        if plugin.database_migrations is None:
+            continue
+        try:
+            versions = _package_directory(plugin.database_migrations)
+            # The double underscore cannot occur in a name, so no plugin's prefix
+            # starts another's.
+            await run_plugin_migrations(_get_engine(), versions, f"plugin_{plugin.name}__")
+        except Exception as exc:
+            raise WorkflowPluginError(
+                f"Workflow plugin '{plugin.name}' could not migrate its database tables: {exc}"
+            ) from exc

@@ -19,13 +19,17 @@ sandbox and must not import it. See ``docs/root/dev/workflow-plugins.md``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from reporting.schema.report_config import ActionConfigFieldDef
 from reporting.temporal_workflows import WorkflowConfigError, WorkflowInputContext, WorkflowSpec
 from reporting.temporal_workflows.shared import STATUS_COMPLETED, STATUS_COMPLETED_WITH_ERRORS
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
 
 __all__ = [
     "API_VERSION",
@@ -37,6 +41,7 @@ __all__ = [
     "WorkflowInputContext",
     "WorkflowPlugin",
     "WorkflowSpec",
+    "database_transaction",
 ]
 
 API_VERSION = 1
@@ -63,3 +68,22 @@ class WorkflowPlugin:
     # workflows, and any ``@activity.defn`` functions to run in that worker.
     temporal_workflows: Callable[[], Sequence[type]] = _none
     temporal_activities: Callable[[], Sequence[Callable[..., Any]]] = _none
+    # The import name of a package of Alembic revisions, for a plugin with tables in
+    # Seizu's database. The Temporal worker applies them at startup. Every table they
+    # create must be named ``plugin_<name>__…``, with this plugin's ``name``.
+    database_migrations: str | None = None
+
+
+@asynccontextmanager
+async def database_transaction() -> AsyncIterator[AsyncConnection]:
+    """A connection to Seizu's PostgreSQL database, in one transaction.
+
+    Commits when the block ends and rolls back if it raises. For a plugin's Temporal
+    activities, to use the tables of its own ``database_migrations``; Seizu's tables
+    are internal and change without notice. Keep the block short, with no other I/O in
+    it: connections come from the pool the rest of the worker uses.
+    """
+    from reporting.services.report_store.sql import _get_engine
+
+    async with _get_engine().begin() as connection:
+        yield connection

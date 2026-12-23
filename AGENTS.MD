@@ -319,7 +319,9 @@ workflows through the `seizu.workflow_plugins` entry point group. Unrelated to
 Agent Plugins, so always say "workflow plugin". Read the registry through
 `workflow_registry()`, never at import time, and move `API_VERSION` when an
 exported name changes incompatibly
-([WF-025](docs/root/dev/decisions/wf/wf-025.md)). Docs:
+([WF-025](docs/root/dev/decisions/wf/wf-025.md)). A plugin may keep its own
+`plugin_<name>__` tables, migrated by the Temporal worker
+([WF-028](docs/root/dev/decisions/wf/wf-028.md)). Docs:
 `docs/root/dev/workflow-plugins.md`.
 
 Housekeeping jobs (session reap, remediation reconcile, graph sync) run on
@@ -347,7 +349,9 @@ another cartography, move the plugin in `uv.lock` and both cartography images in
 `seizu-trivy-worker-plugin`, run by the image from `mappedsky/seizu-trivy-worker`. Which
 registries may be scanned and where reports go are that worker's settings, never workflow
 fields; its version follows Trivy's and the plugin's does not
-([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Docs:
+([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Recently scanned images are skipped
+([WF-029](docs/root/dev/decisions/wf/wf-029.md)), and most rescans use a saved SBOM
+([WF-030](docs/root/dev/decisions/wf/wf-030.md)). Docs:
 `docs/root/install/trivy-image-scan.md`.
 
 **CVE remediation** (`services/sandbox_remediation.py`, `remediation_tracking.py`):

@@ -30,7 +30,9 @@ not implement; only the Temporal worker can check that, so look at its log too.
 
 When a plugin is removed, saved workflows that use it are kept. The editor marks
 the activity type as unavailable, and runs fail with `Unknown activity type`
-until the plugin is installed again.
+until the plugin is installed again. Any [database tables](#storing-data) it
+created are kept too. They are named `plugin_<name>__…`; drop them all,
+including `plugin_<name>__alembic_version`, once you no longer need the data.
 
 ## Writing one
 
@@ -111,3 +113,68 @@ Rules:
   can read that workflow sees it. Any other error is recorded without its text.
 - **Read your own settings** from environment variables with a prefix of your
   own.
+
+## Storing data
+
+A plugin can keep tables in Seizu's PostgreSQL database. Put
+[Alembic](https://alembic.sqlalchemy.org) revisions in a package of their own, include
+it in the wheel, and name it in the declaration:
+
+```python
+PLUGIN = WorkflowPlugin(
+    name="example",
+    ...,
+    temporal_activities=_temporal_activities,
+    database_migrations="example_plugin.migrations",
+)
+```
+
+```python
+# example_plugin/migrations/0001_targets.py
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0001_targets"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.create_table(
+        "plugin_example__targets",
+        sa.Column("name", sa.Text(), primary_key=True),
+        sa.Column("synced_at", sa.DateTime(timezone=True), nullable=False),
+    )
+```
+
+Use the tables from an activity that Seizu's Temporal worker runs:
+
+```python
+# example_plugin/activities.py
+import sqlalchemy as sa
+from reporting.workflow_plugins import database_transaction
+from temporalio import activity
+
+
+@activity.defn(name="example_forget_target")
+async def forget_target(name: str) -> None:
+    async with database_transaction() as connection:
+        await connection.execute(sa.text("DELETE FROM plugin_example__targets WHERE name = :name"), {"name": name})
+```
+
+- **Name every table `plugin_<name>__…`,** with the plugin's `name`. That name must then be
+  lowercase words joined by single underscores, of at most 32 characters. The Temporal
+  worker refuses to start if a migration creates or drops any other table.
+- **The Temporal worker applies new revisions when it starts,** in one transaction, before it
+  runs any activity. If one fails, nothing changes and the worker stops with an error naming
+  the plugin. Operations that can't run in a transaction, such as
+  `CREATE INDEX CONCURRENTLY`, don't work.
+- **Only add to the schema.** During an upgrade, workers with the previous version still use
+  the tables. A worker with an older version can't start once a newer one has migrated.
+- **Never edit or remove a released revision,** and keep a single head.
+- **Call activities by name from workflow code.** Their module imports
+  `reporting.workflow_plugins`, which Temporal's workflow sandbox must not load.
+- **Keep transactions short,** without other I/O inside: connections come from the pool that
+  the rest of the worker uses. One statement may take up to `SQL_STATEMENT_TIMEOUT`.
+- **Use only your own tables.** Seizu's are internal, and change without notice.
+- **Delete what you no longer need.** Nothing else does.
+- **SQLAlchemy 2 and Alembic come with Seizu.** Use them as development dependencies.

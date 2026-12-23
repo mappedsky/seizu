@@ -483,6 +483,8 @@ services:
       - CARTOGRAPHY_SYNC_RETRY_ATTEMPTS
       - TRIVY_TASK_QUEUE
       - TRIVY_SCAN_TIMEOUT_SECONDS
+      - TRIVY_RESCAN_AFTER_HOURS
+      - TRIVY_FULL_SCAN_AFTER_HOURS
       - TRIVY_PARALLEL_SCANS
       - TRIVY_QUEUE_WAIT_SECONDS
       - TRIVY_SCAN_RETRY_ATTEMPTS
@@ -1041,8 +1043,10 @@ services:
       # and the default timeout it shows.
       - CARTOGRAPHY_ENABLED_MODULES
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
-      # Image scans: the default timeout the workflow editor shows.
+      # Image scans: the defaults the workflow editor shows.
       - TRIVY_SCAN_TIMEOUT_SECONDS
+      - TRIVY_RESCAN_AFTER_HOURS
+      - TRIVY_FULL_SCAN_AFTER_HOURS
       # In dev the project is bind-mounted here; the production image copies
       # the frontend build to /build via the Dockerfile nodebuilder stage.
       - STATIC_FOLDER=/home/seizu/seizu/build
@@ -1244,6 +1248,7 @@ services:
       - TRIVY_ALLOWED_REGISTRIES=${TRIVY_ALLOWED_REGISTRIES:-docker.io,ghcr.io,public.ecr.aws}
       - TRIVY_RESULTS_LOCATION=${TRIVY_RESULTS_LOCATION:-/var/lib/trivy/reports}
       - TRIVY_RESULTS_S3_BUCKET_OWNER
+      - TRIVY_SBOM_LOCATION
       - TRIVY_DB_REPOSITORY
       - TRIVY_JAVA_DB_REPOSITORY
       - TRIVY_MAX_IMAGE_SIZE=${TRIVY_MAX_IMAGE_SIZE:-2GB}
