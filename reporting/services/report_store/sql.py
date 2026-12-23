@@ -3455,7 +3455,11 @@ class SQLModelReportStore(ReportStore):
         user_id: str | None = None,
     ) -> list[ReportListItem]:
         async with AsyncSession(_get_engine()) as session:
-            result = await session.execute(select(ReportRecord).where(ReportRecord.space_id == space_id))
+            result = await session.execute(
+                select(ReportRecord)
+                .where(ReportRecord.space_id == space_id)
+                .order_by(func.lower(col(ReportRecord.name)), col(ReportRecord.report_id))
+            )
             return [
                 _report_list_item_from_record(r) for r in result.scalars().all() if _report_visible_to_user(r, user_id)
             ]

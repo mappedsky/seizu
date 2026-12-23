@@ -818,6 +818,8 @@ class ReportStore(ABC):
     ) -> list[ReportListItem]:
         """Return the reports filed in a space that are visible to the user.
 
+        Sorted by name, ignoring case, then by ``report_id``.
+
         Includes the overview report; callers rendering the space sidebar
         filter it out. Pass ``user_id=None`` for an unfiltered view.
         """

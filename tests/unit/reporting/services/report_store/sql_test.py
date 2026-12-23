@@ -2797,6 +2797,22 @@ async def test_list_space_reports_filters_by_space_and_visibility(store):
     assert theirs_id in {item.report_id for item in unfiltered}
 
 
+async def test_list_space_reports_sorts_by_name_then_id(store):
+    space = await store.create_space(name="Cloud", description="", created_by="u1")
+    created = []
+    for name in ("beta", "Gamma", "Same", "alpha", "Same"):
+        report = await store.create_report(name=name, created_by="u1", access=_PUBLIC)
+        await store.update_report_space(
+            report_id=report.report_id, space_id=space.space_id, subspace_id=None, updated_by="u1"
+        )
+        created.append(report)
+
+    listed = await store.list_space_reports(space.space_id, user_id="u1")
+    expected = sorted(created, key=lambda r: (r.name.lower(), r.report_id))
+    assert [r.name for r in listed] == ["alpha", "beta", "Gamma", "Same", "Same"]
+    assert [r.report_id for r in listed] == [r.report_id for r in expected]
+
+
 # ---------------------------------------------------------------------------
 # Sub-spaces
 # ---------------------------------------------------------------------------

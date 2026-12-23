@@ -90,6 +90,8 @@ page, no description, and no content of their own.
 
 An empty sub-space still shows its heading so it stays manageable.
 
+Reports are listed by name within each sub-space and at the top level.
+
 ## Filing reports into a space
 
 From inside a space, **Add reports** (in the sidebar's footer and on the contents page) opens a
