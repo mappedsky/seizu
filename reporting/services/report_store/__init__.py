@@ -248,8 +248,10 @@ async def record_graph_sync_reconcile(
     reconciled_at: str,
     node_count: int | None,
     error: str | None,
+    *,
+    enabled: bool,
 ) -> None:
-    await get_store().record_graph_sync_reconcile(dataset, reconciled_at, node_count, error)
+    await get_store().record_graph_sync_reconcile(dataset, reconciled_at, node_count, error, enabled=enabled)
 
 
 async def get_public_report_graph_metadata(report_id: str) -> ReportGraphMetadata | None:

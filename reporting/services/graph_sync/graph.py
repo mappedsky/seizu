@@ -12,23 +12,30 @@ key and of every match here, and a ``SeizuInstance`` node links to all of them
 with ``SEIZU_RESOURCE``, so installations sharing a graph never read, link or
 delete each other's nodes (WF-020).
 
-The statements are generated from :data:`NODE_SPECS` at import, from fixed
-names only: nothing a user writes reaches the Cypher text.
+The statements are generated from :data:`NODE_SPECS` and the datasets of the
+installed workflow plugins, from names fixed in code only: nothing a user writes
+reaches the Cypher text, and a plugin writes none of its own (WF-031).
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from typing import Any
+
+import neo4j.exceptions
 
 from reporting import settings
 from reporting.services import graph_engine
 from reporting.services.deployment import deployment_id
 from reporting.services.graph_engine import GraphEngine
 from reporting.services.graph_sync import neo4j_client
-from reporting.services.graph_sync.datasets import ALL_LABELS
+from reporting.services.graph_sync.datasets import plugin_datasets
 from reporting.services.graph_sync.projection import NodeProjection
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,14 +51,27 @@ class Link:
 
 
 @dataclass(frozen=True)
+class OntologyLink:
+    """An edge to every cartography node whose ontology property equals one of the source's."""
+
+    rel: str
+    prop: str
+    #: An ontology label and its ``_ont_`` property, which are only ever matched.
+    target: str
+    target_prop: str
+
+
+@dataclass(frozen=True)
 class NodeSpec:
     label: str
     #: The property that identifies the node within its installation: the same
     #: name as the record id it copies, never ``id``, which reads as Neo4j's own.
     key: str
     links: tuple[Link, ...] = ()
+    ontology_links: tuple[OntologyLink, ...] = ()
 
 
+#: The nodes of Seizu's own datasets.
 NODE_SPECS: dict[str, NodeSpec] = {
     spec.label: spec
     for spec in (
@@ -93,25 +113,41 @@ NODE_SPECS: dict[str, NodeSpec] = {
     )
 }
 
-#: Each label's key property.
-KEY_PROPERTIES: dict[str, str] = {label: spec.key for label, spec in NODE_SPECS.items()}
+
+def _plugin_specs() -> tuple[NodeSpec, ...]:
+    return tuple(
+        NodeSpec(
+            dataset.label,
+            dataset.key,
+            ontology_links=tuple(
+                OntologyLink(link.relationship, link.property, link.label, link.label_property)
+                for link in dataset.links
+            ),
+        )
+        for dataset in plugin_datasets().values()
+    )
+
 
 #: The node every synced node of one installation hangs from. It belongs to no
 #: dataset: an enabled reconcile creates it and a purge that leaves it with no
 #: ``SEIZU_RESOURCE`` edges removes it.
 INSTANCE_LABEL = "SeizuInstance"
 
-#: Every label graph sync writes.
-OWNED_LABELS: frozenset[str] = ALL_LABELS | {INSTANCE_LABEL}
-
-#: Cartography's ontology labels, which graph sync may only MATCH, as the far
-#: end of a SEIZU_ edge. It never creates, sets or deletes one.
+#: The ontology labels of cartography that Seizu's own datasets link to. Like those
+#: a workflow plugin links to, graph sync may only MATCH them, as the far end of a
+#: SEIZU_ edge. It never creates, sets or deletes one.
 ONTOLOGY_LABELS: frozenset[str] = frozenset({"CodeRepository", "CVE"})
 
-_SAFE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-for _spec in NODE_SPECS.values():
-    for _name in (_spec.label, _spec.key, *(v for link in _spec.links for v in (link.rel, link.prop, link.index))):
-        assert _SAFE_NAME.match(_name), _name
+_SAFE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _check_names(spec: NodeSpec) -> None:
+    """Raise ``ValueError`` for a name that is not safe as Cypher text."""
+    names = [spec.label, spec.key]
+    names += [name for link in spec.links for name in (link.rel, link.prop, link.index)]
+    names += [name for link in spec.ontology_links for name in (link.rel, link.prop, link.target, link.target_prop)]
+    if unsafe := [name for name in names if not _SAFE_NAME.fullmatch(name)]:
+        raise ValueError(f"not safe in a graph sync statement: {unsafe!r}")
 
 
 def _snake(label: str) -> str:
@@ -123,50 +159,45 @@ def _match(var: str, label: str, key: str | None = None, value: str = "$id") -> 
     return f"({var}:{label} {{{props}}})"
 
 
-#: Every relationship type graph sync writes.
-RELATIONSHIP_TYPES: frozenset[str] = frozenset(
-    {"SEIZU_RESOURCE", "SEIZU_CHANGES", "SEIZU_ADDRESSES"}
-    | {link.rel for spec in NODE_SPECS.values() for link in spec.links}
-)
-
 # --- Schema -----------------------------------------------------------------
 
-#: Constraints and indexes. Every statement is idempotent.
-CONSTRAINT_AND_INDEX_STATEMENTS: tuple[str, ...] = (
-    "CREATE CONSTRAINT seizu_instance_key IF NOT EXISTS FOR (n:SeizuInstance) REQUIRE n.deployment_id IS UNIQUE",
-    *(
-        f"CREATE CONSTRAINT seizu_{_snake(spec.label)}_key IF NOT EXISTS "
-        f"FOR (n:{spec.label}) REQUIRE (n.deployment_id, n.{spec.key}) IS UNIQUE"
-        for spec in NODE_SPECS.values()
-    ),
-    *(
-        f"CREATE INDEX {link.index} IF NOT EXISTS FOR (n:{spec.label}) ON (n.deployment_id, n.{link.prop})"
-        for spec in NODE_SPECS.values()
-        for link in spec.links
-    ),
-)
 
-#: Neo4j Enterprise refuses the statement that first uses a relationship type,
-#: even to a role granted it by name, so each type exists before graph sync
-#: writes one (WF-022). Idempotent.
-RELATIONSHIP_TYPE_STATEMENTS: tuple[str, ...] = tuple(
-    f"CALL db.createRelationshipType('{rel}')" for rel in sorted(RELATIONSHIP_TYPES)
-)
-
-#: The whole schema on Neo4j: constraints and indexes, then the relationship types.
-SCHEMA_STATEMENTS: tuple[str, ...] = CONSTRAINT_AND_INDEX_STATEMENTS + RELATIONSHIP_TYPE_STATEMENTS
+def _constraints_and_indexes(specs: Iterable[NodeSpec]) -> tuple[str, ...]:
+    """Every statement is idempotent."""
+    specs = tuple(specs)
+    return (
+        "CREATE CONSTRAINT seizu_instance_key IF NOT EXISTS FOR (n:SeizuInstance) REQUIRE n.deployment_id IS UNIQUE",
+        *(
+            f"CREATE CONSTRAINT seizu_{_snake(spec.label)}_key IF NOT EXISTS "
+            f"FOR (n:{spec.label}) REQUIRE (n.deployment_id, n.{spec.key}) IS UNIQUE"
+            for spec in specs
+        ),
+        *(
+            f"CREATE INDEX {link.index} IF NOT EXISTS FOR (n:{spec.label}) ON (n.deployment_id, n.{link.prop})"
+            for spec in specs
+            for link in spec.links
+        ),
+    )
 
 
 def schema_statements(engine: GraphEngine) -> tuple[str, ...]:
-    """Graph sync's schema on ``engine``.
+    """Graph sync's schema on ``engine``: constraints and indexes, then on Neo4j the relationship types.
 
-    ArcadeDB has no procedure to create a relationship type and needs none: it
-    creates the type with the first relationship written, for any user its
-    group lets write that type (GE-004).
+    Neo4j Enterprise refuses the statement that first uses a relationship type,
+    even to a role granted it by name, so each type exists before graph sync
+    writes one (WF-022). ArcadeDB has no procedure to create a relationship type
+    and needs none: it creates the type with the first relationship written, for
+    any user its group lets write that type (GE-004).
     """
+    return _schema_statements(engine, statements())
+
+
+def _schema_statements(engine: GraphEngine, generated: "Statements") -> tuple[str, ...]:
     if engine is GraphEngine.ARCADEDB:
-        return CONSTRAINT_AND_INDEX_STATEMENTS
-    return SCHEMA_STATEMENTS
+        return generated.constraints_and_indexes
+    return generated.constraints_and_indexes + tuple(
+        f"CALL db.createRelationshipType('{rel}')" for rel in sorted(generated.relationship_types)
+    )
 
 
 # --- The installation -------------------------------------------------------
@@ -255,32 +286,38 @@ WHERE {ADDRESSES_FINDING}
 MERGE (m)-[:SEIZU_ADDRESSES]->(c)
 """
 
-UPSERT: dict[str, str] = {label: _upsert(spec) for label, spec in NODE_SPECS.items()}
 
-#: What follows an upsert in the same transaction: its own edges, then edges
-#: from nodes that point at it.
-LINKS: dict[str, tuple[str, ...]] = {
-    label: (
+def _link_to_ontology(spec: NodeSpec, link: OntologyLink) -> str:
+    """Replace the node's edges with one to each node its property now names."""
+    return f"""
+MATCH {_match("n", spec.label, spec.key)}
+OPTIONAL MATCH (n)-[old:{link.rel}]->()
+DELETE old
+WITH DISTINCT n
+MATCH (t:{link.target} {{{link.target_prop}: n.{link.prop}}})
+MERGE (n)-[:{link.rel}]->(t)
+"""
+
+
+def _links(spec: NodeSpec) -> tuple[str, ...]:
+    """What follows an upsert in the same transaction: its own edges, then edges from nodes that point at it."""
+    return (
         *(_link_out(spec, link) for link in spec.links),
         *(
             _link_in(spec, source, link)
             for source in NODE_SPECS.values()
             for link in source.links
-            if link.target == label
+            if link.target == spec.label
         ),
-        *((LINK_REMEDIATION_TO_ONTOLOGY,) if label == "SeizuRemediation" else ()),
+        *(_link_to_ontology(spec, link) for link in spec.ontology_links),
+        *((LINK_REMEDIATION_TO_ONTOLOGY,) if spec.label == "SeizuRemediation" else ()),
     )
-    for label, spec in NODE_SPECS.items()
-}
 
-DELETE: dict[str, str] = {
-    label: f"MATCH {_match('n', label, spec.key)} DETACH DELETE n" for label, spec in NODE_SPECS.items()
-}
 
 # --- Whole datasets ---------------------------------------------------------
 
-#: Label-parameterised; the label is checked against ALL_LABELS before use, and
-#: ``{key}`` is that label's key property from KEY_PROPERTIES.
+#: Label-parameterised; the label is checked against the generated specs before use,
+#: and ``{key}`` is that label's key property.
 PURGE_BATCH_TEMPLATE = """
 MATCH (n:{label} {{deployment_id: $deployment_id}})
 WHERE n.seizu_dataset = $dataset
@@ -339,6 +376,29 @@ RETURN count(*) AS changed
 """
 
 
+def _stale_ontology_repair(spec: NodeSpec, link: OntologyLink) -> str:
+    return f"""
+MATCH {_match("n", spec.label)}-[e:{link.rel}]->(t)
+WHERE n.{link.prop} IS NULL OR NOT t:{link.target} OR t.{link.target_prop} IS NULL
+   OR t.{link.target_prop} <> n.{link.prop}
+WITH e LIMIT $limit
+DELETE e
+RETURN count(*) AS changed
+"""
+
+
+def _missing_ontology_repair(spec: NodeSpec, link: OntologyLink) -> str:
+    return f"""
+MATCH {_match("n", spec.label)}
+WHERE n.{link.prop} IS NOT NULL
+MATCH (t:{link.target} {{{link.target_prop}: n.{link.prop}}})
+WHERE NOT EXISTS {{ (n)-[:{link.rel}]->(t) }}
+WITH n, t LIMIT $limit
+MERGE (n)-[:{link.rel}]->(t)
+RETURN count(*) AS changed
+"""
+
+
 #: Cartography replaces a node it re-syncs, which takes the edge to it along,
 #: and can change one in place, which leaves an edge it no longer justifies.
 #: These delete edges the rules no longer allow, then put back what the
@@ -382,34 +442,80 @@ RETURN count(*) AS changed
 """,
 )
 
-#: Repairs of the edges, each derived from node properties: delete what the
-#: properties no longer name, create what they name but is missing. Each returns
-#: how many edges it changed, at most ``$limit``, and touches nothing when the
-#: graph is consistent. Every one stays inside this installation's nodes.
-#: The repairs by the label of the node each edge starts from, which is the
-#: dataset that reconciles them: deletes, then inserts, then the instance edge.
-REPAIRS: dict[str, tuple[str, ...]] = {
-    label: (
-        *(_stale_link_repair(spec, link) for link in spec.links),
-        *(_missing_link_repair(spec, link) for link in spec.links),
-        _missing_resource_repair(spec),
-        *(ONTOLOGY_LINK_REPAIRS if label == "SeizuRemediation" else ()),
-    )
-    for label, spec in NODE_SPECS.items()
-}
 
-REPAIR_LINK_STATEMENTS: tuple[str, ...] = tuple(s for statements in REPAIRS.values() for s in statements)
+def _repairs(spec: NodeSpec) -> tuple[str, ...]:
+    """Repairs of the edges that start from the label, which its dataset's reconcile runs.
+
+    Deletes what the node's properties no longer name, creates what they name but is
+    missing, then the instance edge. Each returns how many edges it changed, at most
+    ``$limit``, and touches nothing when the graph is consistent. Every one stays inside
+    this installation's nodes.
+    """
+    return (
+        *(_stale_link_repair(spec, link) for link in spec.links),
+        *(_stale_ontology_repair(spec, link) for link in spec.ontology_links),
+        *(_missing_link_repair(spec, link) for link in spec.links),
+        *(_missing_ontology_repair(spec, link) for link in spec.ontology_links),
+        _missing_resource_repair(spec),
+        *(ONTOLOGY_LINK_REPAIRS if spec.label == "SeizuRemediation" else ()),
+    )
+
+
+# --- Everything for the installed datasets ----------------------------------
+
+
+@dataclass(frozen=True)
+class Statements:
+    """The generated Cypher. Each dict is by label."""
+
+    specs: dict[str, NodeSpec]
+    #: Every label and relationship type graph sync writes.
+    owned_labels: frozenset[str]
+    relationship_types: frozenset[str]
+    constraints_and_indexes: tuple[str, ...]
+    upsert: dict[str, str]
+    links: dict[str, tuple[str, ...]]
+    delete: dict[str, str]
+    repairs: dict[str, tuple[str, ...]]
+
+
+@cache
+def generate(specs: tuple[NodeSpec, ...]) -> Statements:
+    for spec in specs:
+        _check_names(spec)
+    return Statements(
+        specs={spec.label: spec for spec in specs},
+        owned_labels=frozenset({INSTANCE_LABEL, *(spec.label for spec in specs)}),
+        relationship_types=frozenset({"SEIZU_RESOURCE", "SEIZU_CHANGES", "SEIZU_ADDRESSES"})
+        | {link.rel for spec in specs for link in spec.links}
+        | {link.rel for spec in specs for link in spec.ontology_links},
+        constraints_and_indexes=_constraints_and_indexes(specs),
+        upsert={spec.label: _upsert(spec) for spec in specs},
+        links={spec.label: _links(spec) for spec in specs},
+        delete={spec.label: f"MATCH {_match('n', spec.label, spec.key)} DETACH DELETE n" for spec in specs},
+        repairs={spec.label: _repairs(spec) for spec in specs},
+    )
+
+
+def statements() -> Statements:
+    """The Cypher for Seizu's own datasets and the installed workflow plugins'."""
+    return generate((*NODE_SPECS.values(), *_plugin_specs()))
+
 
 _PURGE_BATCH_SIZE = 1000
-_LABEL = re.compile(r"^Seizu[A-Za-z]+$")
 
 
 def _labelled(template: str, label: str) -> str:
     # Labels cannot be parameters, so this is the one interpolation into Cypher
     # at call time; only a label graph sync owns may reach it.
-    if label not in ALL_LABELS or label not in KEY_PROPERTIES or not _LABEL.match(label):
+    return template.format(label=label, key=_spec(label).key)
+
+
+def _spec(label: str) -> NodeSpec:
+    spec = statements().specs.get(label)
+    if spec is None:
         raise ValueError(f"not a graph sync label: {label!r}")
-    return template.format(label=label, key=KEY_PROPERTIES[label])
+    return spec
 
 
 def _now() -> str:
@@ -425,13 +531,23 @@ async def ensure_schema() -> None:
     """Create graph sync's constraints and indexes; idempotent.
 
     Skipped when ``GRAPH_SYNC_MANAGE_SCHEMA`` is off, for deployments that give
-    graph sync no schema privilege and create these with another identity.
+    graph sync no schema privilege and create these with another identity. An error in a
+    workflow plugin's part is logged only, so that it does not stop Seizu's own datasets.
     """
     if not settings.GRAPH_SYNC_MANAGE_SCHEMA:
         return
-    for statement in schema_statements(graph_engine.configured_engine()):
-        # One transaction each: Neo4j refuses schema changes mixed with others.
-        await neo4j_client.run_write([(statement, {})])
+    engine = graph_engine.configured_engine()
+    own = frozenset(_schema_statements(engine, generate(tuple(NODE_SPECS.values()))))
+    for statement in schema_statements(engine):
+        try:
+            # One transaction each: Neo4j refuses schema changes mixed with others.
+            await neo4j_client.run_write([(statement, {})])
+        except neo4j.exceptions.AuthError:
+            raise
+        except neo4j.exceptions.Neo4jError:
+            if statement in own:
+                raise
+            logger.exception("graph sync: a workflow plugin's schema statement failed: %s", statement)
 
 
 async def upsert_instance() -> None:
@@ -447,21 +563,19 @@ async def delete_instance_if_empty() -> None:
 
 async def upsert(projection: NodeProjection) -> None:
     """Write one node and every edge it takes part in, in one transaction."""
-    if projection.label not in NODE_SPECS:
-        raise ValueError(f"not a graph sync label: {projection.label!r}")
+    label = _spec(projection.label).label
+    generated = statements()
     link = _scope(id=projection.node_id, synced_at=_now())
     # SET n = $props replaces every property, so the key's half carried by the
     # installation must be in it too.
     upsert_params = {**link, "props": {**projection.props, "deployment_id": link["deployment_id"]}}
     await neo4j_client.run_write(
-        [(UPSERT[projection.label], upsert_params), *((s, link) for s in LINKS[projection.label])]
+        [(generated.upsert[label], upsert_params), *((s, link) for s in generated.links[label])]
     )
 
 
 async def delete(label: str, node_id: str) -> None:
-    if label not in NODE_SPECS:
-        raise ValueError(f"not a graph sync label: {label!r}")
-    await neo4j_client.run_write([(DELETE[label], _scope(id=node_id))])
+    await neo4j_client.run_write([(statements().delete[_spec(label).label], _scope(id=node_id))])
 
 
 async def list_synced(label: str, dataset: str) -> dict[str, str | None]:
@@ -475,8 +589,7 @@ async def list_synced_by(label: str, dataset: str, prop: str, value: str) -> dic
 
     ``prop`` must be one of the label's link properties, which are indexed.
     """
-    spec = NODE_SPECS.get(label)
-    if spec is None or prop not in {link.prop for link in spec.links}:
+    if prop not in {link.prop for link in _spec(label).links}:
         raise ValueError(f"not a link property of {label!r}: {prop!r}")
     statement = _labelled(LIST_SYNCED_BY_TEMPLATE, label).replace("{prop}", prop)
     records = await neo4j_client.run_read(statement, _scope(dataset=dataset, value=value))
@@ -505,14 +618,12 @@ async def repair_links(labels: Iterable[str]) -> int:
     Each edge is repaired with the label it starts from, so repairing every
     dataset's labels once repairs every edge once.
     """
-    wanted = list(labels)
-    unknown = [label for label in wanted if label not in REPAIRS]
-    if unknown:
-        raise ValueError(f"not a graph sync label: {unknown!r}")
+    wanted = [_spec(label).label for label in labels]
+    repairs = statements().repairs
     return sum(
         [
             await _changed_in_batches(statement, _scope(), _PURGE_BATCH_SIZE)
             for label in wanted
-            for statement in REPAIRS[label]
+            for statement in repairs[label]
         ]
     )

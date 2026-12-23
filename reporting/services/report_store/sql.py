@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -22,6 +22,7 @@ from sqlalchemy import (
     case,
     delete,
     func,
+    insert,
     literal_column,
     null,
     nullslast,
@@ -34,7 +35,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, SQLModel, col, select
 from uuid_utils import uuid7
@@ -301,6 +302,19 @@ def _enqueue_graph_sync(session: AsyncSession, entity_type: GraphSyncEntityType,
             created_at=datetime.now(tz=UTC).isoformat(),
         )
     )
+
+
+async def enqueue_graph_sync_keys(connection: AsyncConnection, entity_type: str, keys: Iterable[str]) -> None:
+    """:func:`_enqueue_graph_sync` for the records of a workflow plugin's dataset, on its connection."""
+    unique = list(dict.fromkeys(keys))
+    if not all(isinstance(key, str) and key for key in unique):
+        raise ValueError(f"A key of graph sync dataset '{entity_type}' is not a string, or is empty")
+    if not settings.GRAPH_SYNC_ENABLED:
+        return
+    now = datetime.now(tz=UTC).isoformat()
+    rows = [{"entity_type": entity_type, "entity_id": key, "created_at": now} for key in unique]
+    if rows:
+        await connection.execute(insert(GraphSyncOutboxRecord), rows)
 
 
 #: Fields a later observation of the same pull request must not overwrite: its
@@ -1981,7 +1995,7 @@ class SQLModelReportStore(ReportStore):
             return [
                 GraphSyncEvent(
                     event_id=cast(int, record.event_id),
-                    entity_type=cast(GraphSyncEntityType, record.entity_type),
+                    entity_type=record.entity_type,
                     entity_id=record.entity_id,
                     attempts=record.attempts,
                     created_at=record.created_at,
@@ -2033,6 +2047,10 @@ class SQLModelReportStore(ReportStore):
                 # dataset to graph readers, and when.
                 record.acknowledged_by = updated_by
                 record.acknowledged_at = now
+            else:
+                # Only the purge this queues can say that no nodes are left: changes applied
+                # since the last full check are not in its count.
+                record.node_count = None
             session.add(record)
             # Backfill on enable, purge on disable: one dataset-wide reconcile,
             # committed with the switch so neither can happen without the other.
@@ -2052,16 +2070,18 @@ class SQLModelReportStore(ReportStore):
         reconciled_at: str,
         node_count: int | None,
         error: str | None,
+        *,
+        enabled: bool,
     ) -> None:
         async with AsyncSession(_get_engine()) as session:
-            record = await session.get(GraphSyncDatasetRecord, dataset)
+            record = await session.get(GraphSyncDatasetRecord, dataset, with_for_update=True)
             if record is None:
                 # Never enabled: nothing to record against, and creating a row
                 # here would read as "an admin touched this dataset".
                 return
             record.last_reconciled_at = reconciled_at
             record.last_error = error[:2000] if error else None
-            if node_count is not None:
+            if node_count is not None and record.enabled == enabled:
                 record.node_count = node_count
             session.add(record)
             await session.commit()

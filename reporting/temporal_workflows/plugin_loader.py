@@ -16,7 +16,7 @@ from typing import Any
 
 from reporting import scheduled_query_modules
 from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowSpec
-from reporting.workflow_plugins import API_VERSION, ENTRY_POINT_GROUP, WorkflowPlugin
+from reporting.workflow_plugins import API_VERSION, ENTRY_POINT_GROUP, GraphSyncDataset, WorkflowPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,11 @@ _RESERVED_NAMES = frozenset({"query", "workflow", "trigger_workflow"})
 _NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 # Leaves room for table names within PostgreSQL's 63 characters.
 _MAX_DATABASE_NAME_CHARS = 32
+
+_GRAPH_PROPERTY_RE = re.compile(r"[a-z][a-z0-9_]*")
+_GRAPH_RELATIONSHIP_RE = re.compile(r"SEIZU_[A-Z0-9]+(?:_[A-Z0-9]+)*")
+_ONTOLOGY_LABEL_RE = re.compile(r"(?!Seizu)[A-Z][A-Za-z0-9]*")
+_ONTOLOGY_PROPERTY_RE = re.compile(r"_ont_[a-z0-9_]+")
 
 
 class WorkflowPluginError(RuntimeError):
@@ -62,7 +67,51 @@ def _check(source: str, plugin: object) -> WorkflowPlugin:
             f"Workflow plugin '{plugin.name}' has database migrations, so its name must be lowercase words joined"
             f" by single underscores, of at most {_MAX_DATABASE_NAME_CHARS} characters"
         )
+    if plugin.graph_sync_datasets:
+        if not _NAME_RE.fullmatch(plugin.name):
+            raise WorkflowPluginError(
+                f"Workflow plugin '{plugin.name}' has graph sync datasets, so its name must be lowercase words"
+                " joined by single underscores"
+            )
+        names = [dataset.name for dataset in plugin.graph_sync_datasets]
+        if len(set(names)) != len(names):
+            raise WorkflowPluginError(f"Workflow plugin '{plugin.name}' has two graph sync datasets of one name")
+        for dataset in plugin.graph_sync_datasets:
+            if problem := _graph_dataset_problem(plugin.name, dataset):
+                raise WorkflowPluginError(
+                    f"Workflow plugin '{plugin.name}' has an invalid graph sync dataset '{dataset.name}': {problem}"
+                )
     return plugin
+
+
+def _graph_dataset_problem(plugin_name: str, dataset: GraphSyncDataset) -> str | None:
+    """Why ``dataset`` cannot be synced. Its names become Cypher text, so each must match a pattern."""
+    prefix = "Seizu" + "".join(word.capitalize() for word in plugin_name.split("_"))
+    if not _NAME_RE.fullmatch(dataset.name):
+        return "its name must be lowercase words joined by single underscores"
+    if not re.fullmatch(rf"{prefix}[A-Za-z0-9]*", dataset.label):
+        return f"its label '{dataset.label}' must start with '{prefix}' and have only letters and digits"
+    for name in dataset.properties:
+        # `id` reads as the database's own element id, and the others are graph sync's.
+        if not _GRAPH_PROPERTY_RE.fullmatch(name) or name in ("id", "deployment_id") or name.startswith("seizu_"):
+            return f"'{name}' cannot be a property"
+    if dataset.key not in dataset.properties:
+        return f"its key '{dataset.key}' is not one of its properties"
+    if not dataset.synced:
+        return "it does not say what is synced"
+    for link in dataset.links:
+        if not _GRAPH_RELATIONSHIP_RE.fullmatch(link.relationship) or link.relationship == "SEIZU_RESOURCE":
+            return f"'{link.relationship}' cannot be a relationship: use a SEIZU_ name of your own"
+        if link.property not in dataset.properties:
+            return f"it links by '{link.property}', which is not one of its properties"
+        # A link to a CVE needs rules of its own (WF-021).
+        if not _ONTOLOGY_LABEL_RE.fullmatch(link.label) or link.label == "CVE":
+            return f"it cannot link to '{link.label}'"
+        if not _ONTOLOGY_PROPERTY_RE.fullmatch(link.label_property):
+            return f"it must link to an _ont_ property, not '{link.label_property}'"
+    if len({link.relationship for link in dataset.links}) != len(dataset.links):
+        return "two of its links have the same relationship"
+    return None
 
 
 @cache
@@ -93,8 +142,21 @@ def check_workflow_plugins() -> None:
 
     For the startup of the web and worker processes. Workflows and activity modules
     are both activity types, so they share one namespace. Disabled workflows count:
-    a module named after one would be dispatched as that workflow.
+    a module named after one would be dispatched as that workflow. Graph labels are
+    another.
     """
+    from reporting.services.graph_sync.datasets import ALL_LABELS
+
+    # Compared without case, as the names of constraints are made from them.
+    labels = {label.lower(): "Seizu" for label in (*ALL_LABELS, "SeizuInstance")}
+    for plugin in workflow_plugins():
+        for dataset in plugin.graph_sync_datasets:
+            if owner := labels.get(dataset.label.lower()):
+                raise WorkflowPluginError(
+                    f"Workflow plugin '{plugin.name}' syncs to the graph label '{dataset.label}', which {owner}"
+                    " already uses"
+                )
+            labels[dataset.label.lower()] = f"plugin '{plugin.name}'"
     owners = {
         spec.name: f"workflow plugin '{plugin.name}'" for plugin in workflow_plugins() for spec in plugin.workflows
     }

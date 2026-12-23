@@ -40,7 +40,7 @@ dependencies = [
     # install a newer one; uv.lock pins the version shipped.
     "seizu-cartography-worker-plugin>=0.145.0",
     # The trivy_image_scan activity, in the same way (WF-027).
-    "seizu-trivy-worker-plugin>=0.2.0",
+    "seizu-trivy-worker-plugin>=0.3.0",
     "shellingham>=1.5.0",
     "slack-sdk>=3.41.0",
     "sqlmodel>=0.0.38",

@@ -12,9 +12,11 @@ not taken, and the next pass applies it. A change to a disabled dataset is
 discarded, because disabling queued a purge of the whole dataset already.
 """
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import neo4j.exceptions
 
@@ -23,18 +25,20 @@ from reporting.schema.graph_sync import GraphSyncDatasetState, GraphSyncEvent, G
 from reporting.services import report_store
 from reporting.services.graph_sync import graph
 from reporting.services.graph_sync.datasets import (
-    DATASETS,
     REMEDIATIONS,
     REPORTS,
     SKILLS,
     SPACES,
     TOOLSETS,
     WORKFLOWS,
+    all_datasets,
+    plugin_datasets,
 )
 from reporting.services.graph_sync.neo4j_client import GraphSyncConfigurationError
 from reporting.services.graph_sync.projection import (
     NodeProjection,
     project_plugin,
+    project_plugin_record,
     project_remediation,
     project_report,
     project_skill,
@@ -68,6 +72,12 @@ _ENTITY_DATASET = {
     "plugin": SKILLS.name,
     "remediation": REMEDIATIONS.name,
 }
+
+
+def _dataset_of(entity_type: str) -> str | None:
+    """The dataset a change belongs to. A workflow plugin's changes name theirs directly."""
+    return _ENTITY_DATASET.get(entity_type) or (entity_type if entity_type in plugin_datasets() else None)
+
 
 #: When this process last made sure the constraints and indexes exist. Checked
 #: again every reconcile interval, so a graph that was wiped gets them back.
@@ -144,6 +154,33 @@ async def _sync_plugin(plugin_id: str) -> None:
 async def _sync_remediation(remediation_id: str) -> None:
     pull_request = await report_store.get_remediation_pull_request(remediation_id)
     await _write("SeizuRemediation", remediation_id, project_remediation(pull_request))
+
+
+#: How long a workflow plugin may take to read its records, once. All datasets share a pass.
+_PLUGIN_READ_SECONDS = 120.0
+
+
+class PluginReadTimeout(Exception):
+    """A workflow plugin did not return its records in time."""
+
+
+async def _read_plugin_records(dataset: str, keys: Sequence[str] | None) -> Sequence[Mapping[str, Any]]:
+    try:
+        async with asyncio.timeout(_PLUGIN_READ_SECONDS) as limit:
+            return await plugin_datasets()[dataset].read(keys)
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise
+        raise PluginReadTimeout(
+            f"The workflow plugin did not return its records within {_PLUGIN_READ_SECONDS:g} seconds"
+        ) from exc
+
+
+async def _sync_plugin_record(dataset: str, key: str) -> None:
+    definition = plugin_datasets()[dataset]
+    records = [r for r in await _read_plugin_records(dataset, [key]) if r.get(definition.key) == key]
+    projection = project_plugin_record(dataset, definition, records[0]) if records else None
+    await _write(definition.label, key, projection)
 
 
 _ENTITY_SYNC: dict[str, Callable[[str], Awaitable[None]]] = {
@@ -227,6 +264,13 @@ async def _reconcile_remediations() -> int:
     return await _reconcile_label("SeizuRemediation", REMEDIATIONS.name, remediations)
 
 
+async def _reconcile_plugin_dataset(dataset: str) -> int:
+    definition = plugin_datasets()[dataset]
+    records = await _read_plugin_records(dataset, None)
+    projections = [project_plugin_record(dataset, definition, record) for record in records]
+    return await _reconcile_label(definition.label, dataset, projections)
+
+
 _DATASET_RECONCILE: dict[str, Callable[[], Awaitable[int]]] = {
     REPORTS.name: _reconcile_reports,
     SPACES.name: _reconcile_spaces,
@@ -245,11 +289,12 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
     the node properties they derive from. Returns how many nodes the dataset
     now has.
     """
-    definition = DATASETS[dataset]
+    definition = all_datasets()[dataset]
     try:
         if enabled:
             await graph.upsert_instance()
-            count = await _DATASET_RECONCILE[dataset]()
+            reconcile = _DATASET_RECONCILE.get(dataset)
+            count = await (reconcile() if reconcile else _reconcile_plugin_dataset(dataset))
             repaired = await graph.repair_links(definition.labels)
             if repaired:
                 logger.warning("graph sync: repaired %d membership edge(s) while reconciling %s", repaired, dataset)
@@ -262,10 +307,10 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
         raise
     except Exception as exc:
         await report_store.record_graph_sync_reconcile(
-            dataset, _now().isoformat(), None, str(exc) or type(exc).__name__
+            dataset, _now().isoformat(), None, str(exc) or type(exc).__name__, enabled=enabled
         )
         raise
-    await report_store.record_graph_sync_reconcile(dataset, _now().isoformat(), count, None)
+    await report_store.record_graph_sync_reconcile(dataset, _now().isoformat(), count, None, enabled=enabled)
     return count
 
 
@@ -286,17 +331,23 @@ def _reconcile_due(state: GraphSyncDatasetState, now: datetime) -> bool:
 
 async def _apply(entity_type: str, entity_id: str, states: dict[str, GraphSyncDatasetState]) -> None:
     if entity_type == "dataset":
-        if entity_id not in DATASETS:
+        if entity_id not in all_datasets():
             logger.warning("graph sync: dropping a reconcile request for unknown dataset %r", entity_id)
             return
         state = states.get(entity_id)
         await reconcile_dataset(entity_id, bool(state and state.enabled))
         return
-    dataset = _ENTITY_DATASET.get(entity_type)
-    state = states.get(dataset) if dataset else None
+    dataset = _dataset_of(entity_type)
+    if dataset is None:
+        logger.warning("graph sync: dropping a change to a record of unknown type %r", entity_type)
+        return
+    state = states.get(dataset)
     if state is None or not state.enabled:
         return
-    await _ENTITY_SYNC[entity_type](entity_id)
+    if entity_type in _ENTITY_SYNC:
+        await _ENTITY_SYNC[entity_type](entity_id)
+    else:
+        await _sync_plugin_record(dataset, entity_id)
 
 
 async def run_pass() -> GraphSyncPassResult:
@@ -310,7 +361,8 @@ async def run_pass() -> GraphSyncPassResult:
     events = await report_store.list_graph_sync_events(max(1, settings.GRAPH_SYNC_BATCH_SIZE))
     states = {s.dataset: s for s in await report_store.list_graph_sync_datasets()}
     result.events_seen = len(events)
-    if not events and not any(s.dataset in DATASETS and _reconcile_due(s, _now()) for s in states.values()):
+    datasets = all_datasets()
+    if not events and not any(s.dataset in datasets and _reconcile_due(s, _now()) for s in states.values()):
         return result
 
     try:
@@ -326,8 +378,9 @@ async def run_pass() -> GraphSyncPassResult:
     # Several rows for one entity collapse into one application.
     groups: dict[tuple[str, str], list[GraphSyncEvent]] = {}
     for event in events:
-        if event.entity_type != "dataset" and _ENTITY_DATASET.get(event.entity_type) in reconciling:
-            groups.setdefault(("dataset", _ENTITY_DATASET[event.entity_type]), []).append(event)
+        dataset = None if event.entity_type == "dataset" else _dataset_of(event.entity_type)
+        if dataset in reconciling:
+            groups.setdefault(("dataset", dataset), []).append(event)
         else:
             groups.setdefault((event.entity_type, event.entity_id), []).append(event)
     # Dataset reconciles first: they are the switches an admin is waiting on.
@@ -335,7 +388,12 @@ async def run_pass() -> GraphSyncPassResult:
 
     applied: list[int] = []
     failed: dict[str, list[GraphSyncEvent]] = {}
+    # Datasets whose plugin did not answer: the rest of their changes would each wait as long.
+    timed_out: dict[str, str] = {}
     for (entity_type, entity_id), group in ordered:
+        if entity_type in timed_out:
+            failed[timed_out[entity_type]].extend(group)
+            continue
         try:
             await _apply(entity_type, entity_id, states)
         except GRAPH_UNAVAILABLE as exc:
@@ -345,6 +403,8 @@ async def run_pass() -> GraphSyncPassResult:
         except Exception as exc:
             logger.exception("graph sync: applying %s %s failed", entity_type, entity_id)
             failed.setdefault(str(exc) or type(exc).__name__, []).extend(group)
+            if entity_type != "dataset" and isinstance(exc, PluginReadTimeout):
+                timed_out[entity_type] = str(exc)
         else:
             applied.extend(e.event_id for e in group)
             if entity_type == "dataset":
@@ -374,8 +434,9 @@ async def run_pass() -> GraphSyncPassResult:
 
 async def _reconcile_due_datasets(states: dict[str, GraphSyncDatasetState], result: GraphSyncPassResult) -> None:
     now = _now()
+    datasets = all_datasets()
     for name, state in states.items():
-        if name not in DATASETS or name in result.datasets_reconciled or not _reconcile_due(state, now):
+        if name not in datasets or name in result.datasets_reconciled or not _reconcile_due(state, now):
             continue
         try:
             await reconcile_dataset(name, state.enabled)

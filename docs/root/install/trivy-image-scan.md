@@ -80,7 +80,7 @@ New vulnerabilities are found in images that have not changed, so scan the image
 - **Any workflow's scan counts,** and so does one of the same digest in another registry. Each activity applies its own number of hours.
 - **0 scans every image at every run.**
 - **The Trivy worker must be running, even if every image is skipped.** Seizu asks it whether each skipped image may still be scanned, so an image from a registry you no longer allow is refused, and its earlier results are not shown.
-- **Images named by tag are always scanned, in full,** because a tag can move to another image. Failed and refused images are tried again at every run.
+- **Images named by tag are always scanned, in full,** because a tag can move to another image. A failed or refused scan does not count as recent, so an image is tried again at every run until a scan completes. If its last completed scan is still recent, such as after a forced rescan fails, it is skipped until that one is due.
 
 **Most of those scans don't download the image.** A full scan also saves the image's package list, an SBOM. Until **Full scan after (hours)** has passed since the last full scan, later scans match that list with the current vulnerabilities, which takes well under a second and doesn't contact the registry.
 
@@ -103,6 +103,10 @@ Cartography's `trivy` module reads every report in the location, and attaches fi
 2. In a stage after the scan, add a `cartography_sync` activity with the `trivy` module.
 
 Reports of images you no longer scan stay in the location. For S3, expire them with a lifecycle rule, well above the time between runs and the [rescan time](#choosing-when-to-scan-an-image-again), and SBOMs well above the time between full scans.
+
+## Seeing when images were scanned
+
+Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if it is named by digest. The reason stays in the workflow's result, and the locations of reports are not included.
 
 ## Settings
 

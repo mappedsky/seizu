@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -17,7 +18,14 @@ from reporting.temporal_workflows import (
     workflow_registry,
 )
 from reporting.temporal_workflows.plugin_loader import WorkflowPluginError
-from reporting.workflow_plugins import API_VERSION, ENTRY_POINT_GROUP, WorkflowPlugin, WorkflowSpec
+from reporting.workflow_plugins import (
+    API_VERSION,
+    ENTRY_POINT_GROUP,
+    GraphSyncDataset,
+    GraphSyncLink,
+    WorkflowPlugin,
+    WorkflowSpec,
+)
 
 
 def _plugin(name: str = "example", *workflow_names: str, **kwargs) -> WorkflowPlugin:
@@ -269,3 +277,91 @@ def test_the_bundled_trivy_plugin_loads(monkeypatch):
     }
     names = {workflow._Definition.must_from_class(cls).name for cls in plugin_loader.plugin_temporal_workflows()}
     assert "trivy_image_scan" in names
+
+
+async def _read(keys):
+    return []
+
+
+def _dataset(**changes) -> GraphSyncDataset:
+    values = {
+        "name": "targets",
+        "title": "Targets",
+        "description": "Targets.",
+        "label": "SeizuExampleTarget",
+        "key": "digest",
+        "properties": ("digest",),
+        "synced": ("Digest",),
+        "never_synced": (),
+        "read": _read,
+    }
+    return GraphSyncDataset(**(values | changes))
+
+
+def _link(**changes) -> GraphSyncLink:
+    values = {
+        "relationship": "SEIZU_TARGETED",
+        "property": "digest",
+        "label": "Image",
+        "label_property": "_ont_digest",
+    }
+    return GraphSyncLink(**(values | changes))
+
+
+def test_a_plugins_graph_sync_dataset_is_offered(mocker):
+    from reporting.services.graph_sync.datasets import all_datasets
+
+    _install(mocker, _plugin(graph_sync_datasets=[_dataset(links=[_link()])]))
+    plugin_loader.check_workflow_plugins()
+    definition = all_datasets()["example__targets"]
+    assert definition.labels == ("SeizuExampleTarget",)
+    assert "'example' workflow plugin" in definition.description
+    assert definition.synced[0] == "Digest" and "deployment id" in definition.synced[-1]
+
+
+@pytest.mark.parametrize(
+    ("dataset", "message"),
+    [
+        (_dataset(name="a__b"), "single underscores"),
+        (_dataset(label="CVE"), "must start with 'SeizuExample'"),
+        (_dataset(label="SeizuReport"), "must start with 'SeizuExample'"),
+        (_dataset(label="SeizuExampleTarget) DETACH DELETE (n"), "only letters and digits"),
+        (_dataset(label="SeizuExampleTarget\n"), "only letters and digits"),
+        (_dataset(key="name"), "'name' is not one of its properties"),
+        (_dataset(key="id", properties=("id",)), "'id' cannot be a property"),
+        (_dataset(properties=("digest", "deployment_id")), "'deployment_id' cannot"),
+        (_dataset(properties=("digest", "seizu_dataset")), "'seizu_dataset' cannot"),
+        (_dataset(properties=("digest", "a b")), "'a b' cannot"),
+        (_dataset(synced=()), "does not say what is synced"),
+        (_dataset(links=[_link(relationship="AFFECTS")]), "'AFFECTS' cannot be a relationship"),
+        (_dataset(links=[_link(relationship="SEIZU_RESOURCE")]), "cannot be a relationship"),
+        (_dataset(links=[_link(property="other")]), "links by 'other'"),
+        (_dataset(links=[_link(label="CVE")]), "cannot link to 'CVE'"),
+        (_dataset(links=[_link(label="SeizuReport")]), "cannot link to 'SeizuReport'"),
+        (_dataset(links=[_link(label_property="digest")]), "an _ont_ property"),
+        (_dataset(links=[_link(), _link(label="Container")]), "the same relationship"),
+    ],
+)
+def test_an_invalid_graph_sync_dataset_is_refused(mocker, dataset, message):
+    _install(mocker, _plugin(graph_sync_datasets=[dataset]))
+    with pytest.raises(WorkflowPluginError, match="(?s)plugin 'example' .*" + re.escape(message)):
+        plugin_loader.workflow_plugins()
+
+
+def test_two_datasets_of_one_name_are_refused(mocker):
+    _install(mocker, _plugin(graph_sync_datasets=[_dataset(), _dataset(label="SeizuExampleOther")]))
+    with pytest.raises(WorkflowPluginError, match="two graph sync datasets"):
+        plugin_loader.workflow_plugins()
+
+
+def test_a_graph_label_belongs_to_one_dataset(mocker):
+    clash = _dataset(label="SeizuExampleTARGET", name="more")
+    _install(mocker, _plugin(graph_sync_datasets=[_dataset(), clash]))
+    with pytest.raises(WorkflowPluginError, match="'SeizuExampleTARGET', which plugin 'example' already uses"):
+        plugin_loader.check_workflow_plugins()
+
+
+def test_a_plugin_cannot_take_one_of_seizus_labels(mocker):
+    _install(mocker, _plugin("report", graph_sync_datasets=[_dataset(label="SeizuReport")]))
+    with pytest.raises(WorkflowPluginError, match="'SeizuReport', which Seizu already uses"):
+        plugin_loader.check_workflow_plugins()

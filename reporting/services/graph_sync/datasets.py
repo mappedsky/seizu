@@ -4,11 +4,14 @@ A dataset is the unit an admin enables. Its definition is also its contract:
 ``synced`` and ``never_synced`` are shown on the admin page before anyone
 acknowledges the exposure, so they must describe exactly what the projection
 functions in :mod:`reporting.services.graph_sync.projection` write.
+
+Workflow plugins add datasets of their own tables (WF-031).
 """
 
 from dataclasses import dataclass
 
 from reporting.authnz.permissions import Permission
+from reporting.workflow_plugins import GraphSyncDataset, graph_sync_dataset_name
 
 
 @dataclass(frozen=True)
@@ -151,5 +154,34 @@ REMEDIATIONS = DatasetDef(
 
 DATASETS: dict[str, DatasetDef] = {d.name: d for d in (REPORTS, SPACES, WORKFLOWS, TOOLSETS, SKILLS, REMEDIATIONS)}
 
-#: Every label graph sync may write. Anything it deletes carries one of these.
+#: Every label Seizu's own datasets write.
 ALL_LABELS: frozenset[str] = frozenset(label for d in DATASETS.values() for label in d.labels)
+
+
+def plugin_datasets() -> dict[str, GraphSyncDataset]:
+    """The datasets of the installed workflow plugins, by the name each is stored under."""
+    from reporting.temporal_workflows.plugin_loader import workflow_plugins
+
+    return {
+        graph_sync_dataset_name(plugin.name, dataset.name): dataset
+        for plugin in workflow_plugins()
+        for dataset in plugin.graph_sync_datasets
+    }
+
+
+def _plugin_definition(name: str, dataset: GraphSyncDataset) -> DatasetDef:
+    return DatasetDef(
+        name=name,
+        title=dataset.title,
+        description=f"{dataset.description} Provided by the '{name.split('__')[0]}' workflow plugin.",
+        # Inside Seizu, a plugin's records are seen only through its workflows.
+        read_permission=Permission.WORKFLOWS_READ,
+        labels=(dataset.label,),
+        synced=(*dataset.synced, _INSTANCE),
+        never_synced=tuple(dataset.never_synced),
+    )
+
+
+def all_datasets() -> dict[str, DatasetDef]:
+    """Every dataset an admin can enable: Seizu's own, then the workflow plugins'."""
+    return DATASETS | {name: _plugin_definition(name, dataset) for name, dataset in plugin_datasets().items()}
