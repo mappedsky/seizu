@@ -17,7 +17,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-16T02:38:37.566202818Z"
+exclude-newer = "2026-12-16T08:56:17.071256999Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
@@ -3577,7 +3577,7 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0.0" },
     { name = "secure", specifier = ">=2.0.0" },
     { name = "seizu-cartography-worker-plugin", specifier = ">=0.145.0" },
-    { name = "seizu-trivy-worker-plugin", specifier = ">=0.2.0" },
+    { name = "seizu-trivy-worker-plugin", specifier = ">=0.3.0" },
     { name = "shellingham", specifier = ">=1.5.0" },
     { name = "slack-sdk", specifier = ">=3.41.0" },
     { name = "sqlmodel", specifier = ">=0.0.38" },
@@ -3644,14 +3644,14 @@ requires-dist = [
 
 [[package]]
 name = "seizu-trivy-worker-plugin"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "temporalio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a4/8c/7b7b6bff18adfe736f06758829d67be468d4a4f263c6091ec7cbfd19cd73/seizu_trivy_worker_plugin-0.2.0.tar.gz", hash = "sha256:f0ea331c4150f5b504764fc54d298a3160e288e4fbc1fa0221c127b4ef970ab4", size = 19233, upload-time = "2026-12-23T02:36:00.061Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/e1/1f69cc07ff62ba7904c859f40c4fc406647e8f4bc3b0b20efa241940aca7/seizu_trivy_worker_plugin-0.3.0.tar.gz", hash = "sha256:cd1fb6d6178362d01c86def8fd25499402eda339beb8ad08033e38f348618503", size = 21771, upload-time = "2026-12-23T08:55:49.885Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/01/52d15558f93075b48297e3bad69753a265dc4d72499c679a596a919ca023/seizu_trivy_worker_plugin-0.2.0-py3-none-any.whl", hash = "sha256:ee9c321be90b7af5c980723648ae2ba9eca351e9174f1d23aa6796e34b56aa3c", size = 23767, upload-time = "2026-12-23T02:35:58.981Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/ee/1d1bf9313e8c838bd4986c33e948d6ec1ba88c59d32ce9201905eb5fcf65/seizu_trivy_worker_plugin-0.3.0-py3-none-any.whl", hash = "sha256:0cfca80cd81ddad51817719c6da528d065180415b0d891d2bed514a15e1de8bf", size = 27445, upload-time = "2026-12-23T08:55:48.869Z" },
 ]
 
 [[package]]
