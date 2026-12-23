@@ -87,7 +87,7 @@ class GraphSyncDataset:
     # ``Seizu``, the plugin's name in CamelCase, then what a record is:
     # ``SeizuExampleTarget`` for the plugin ``example``.
     label: str
-    # The one of ``properties`` that identifies a record. Its values are strings.
+    # The one of ``properties`` that identifies a record. Its values are strings, never empty.
     key: str
     # Everything that is copied. Anything else in a record ``read`` returns is ignored.
     properties: Sequence[str]

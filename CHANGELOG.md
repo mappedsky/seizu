@@ -24,7 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [workflow plugins](docs/root/dev/workflow-plugins.md#storing-data).
 - **Graph sync can copy workflow plugins' records.** A plugin declares datasets of its own
   tables, which an admin enables on the Graph Sync page like Seizu's own. The Trivy plugin
-  offers **Image scans**: the last scan of each image, linked to cartography's image. If
+  offers **Image scans**: how the last scan of each image ended, and what its last completed
+  one found, linked to cartography's image. If
   graph sync has its own Neo4j user, or creates no schema itself, add the
   [new grants](docs/root/install/graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise)
   and run the schema command again before enabling it. See

@@ -106,7 +106,7 @@ Reports of images you no longer scan stay in the location. For S3, expire them w
 
 ## Seeing when images were scanned
 
-Cartography shows what a scan found, not when it ran or that it found nothing. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for the last completed scan of each image, linked to the image, with its times and its number of vulnerabilities by severity. [An example](graph-sync.html#image-scans) finds images that were not scanned recently. Failed scans are not included, nor are the locations of reports.
+Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if it is named by digest. The reason stays in the workflow's result, and the locations of reports are not included.
 
 ## Settings
 

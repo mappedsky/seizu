@@ -230,6 +230,8 @@ PLUGIN = WorkflowPlugin(
 Queue each change, including a deletion, in the transaction that makes it:
 
 ```python
+from reporting.workflow_plugins import database_transaction, enqueue_graph_sync
+
 async with database_transaction() as connection:
     await connection.execute(sa.text("DELETE FROM plugin_example__targets WHERE name = :name"), {"name": name})
     await enqueue_graph_sync(connection, "example", "targets", [name])
@@ -241,7 +243,7 @@ async with database_transaction() as connection:
 - **`read` returns current records:** those with the given keys, or all of them for `None`. Seizu
   deletes the node of a record that it leaves out. It runs only in the Temporal worker.
 - **Only `properties` are copied.** Values are strings, numbers, booleans, `None` or lists of
-  strings. Write times as ISO 8601 strings. The key is a string, and no property is named `id`.
+  strings. Write times as ISO 8601 strings. The key is a string that is not empty, and no property is named `id`.
 - **The label** is `Seizu`, the plugin's name in CamelCase, and what the record is. Relationship
   types start with `SEIZU_`.
 - **Links only go to cartography's ontology,** by a property that starts with `_ont_`. Seizu keeps

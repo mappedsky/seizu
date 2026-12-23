@@ -43,7 +43,7 @@ one of those roles may read its data. Seizu records who confirmed it and when.
 | Toolsets | `SeizuToolset`, `SeizuTool` | Toolset and tool names, descriptions, whether each is enabled and its version, with each tool linked to its toolset |
 | Skills | `SeizuPlugin`, `SeizuSkill` | Agent plugin and skill names, titles, descriptions and whether each is enabled, with each skill linked to its plugin |
 | Remediations | `SeizuRemediation` | Each remediation pull request's repository, number, URL, state, package and versions, and CVE ids, linked to the repository, the CVE findings, the workflow that opened it and any pull request that superseded it |
-| Image scans | `SeizuTrivyImageScan` | The last completed Trivy scan of each image: its digest, the name it was scanned by, when, and its number of vulnerabilities by severity, linked to the image |
+| Image scans | `SeizuTrivyImageScan` | How the last Trivy scan of each image ended (`completed`, `failed` or `refused`) and when, with its digest and name, and the time and number of vulnerabilities by severity of the last completed scan, linked to the image |
 
 The Skills dataset reads agent plugins, so skills of legacy skillsets are included through the
 package each skillset is published as.
@@ -67,7 +67,7 @@ has a plain `id` property, so a key is never confused with Neo4j's internal elem
 | `SeizuPlugin` | `deployment_id`, `plugin_id` | `name`, `package_version`, `description`, `enabled`, `revision` | |
 | `SeizuSkill` | `deployment_id`, `plugin_skill_id` (`<plugin_id>/<skill_id>`) | `plugin_id`, `skill_id`, `name`, `title`, `description`, `enabled` | `SEIZU_PART_OF` to `SeizuPlugin` |
 | `SeizuRemediation` | `deployment_id`, `remediation_id` | `repository`, `repository_url`, `pr_number`, `pr_url`, `state`, `ecosystem`, `package`, `from_version`, `to_version`, `cve_ids`, `opened_at`, `workflow_id`, `superseded_by` | `SEIZU_OPENED_BY` to `SeizuWorkflow`, `SEIZU_SUPERSEDED_BY` to `SeizuRemediation`, `SEIZU_CHANGES` to `CodeRepository`, `SEIZU_ADDRESSES` to `CVE` |
-| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
+| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `status`, `last_attempted_at`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
 
 A relationship to another Seizu node exists only while both datasets are enabled: a remediation is
 linked to its workflow only if the Workflows dataset is synced too.
@@ -116,8 +116,22 @@ closed ones, add the source's own condition, such as `finding.state = 'open'` fo
 ### Image scans
 
 An image scan links to every `Image` in cartography's ontology whose `_ont_digest` is its digest, so an
-image found in several registries has one scan. Only completed scans of images named by digest or
-resolved to one are kept, and only the last of each. For example, images with no scan in the last week:
+image found in several registries has one scan. `status` and `last_attempted_at` are of the last attempt
+to scan it: `completed`, `failed`, or `refused` by the Trivy worker's settings. The other times and the
+numbers of vulnerabilities are of the last completed scan, and an image that has none lacks them. The
+reason for a failure is in the workflow's result only. A failed or refused image is included only if the
+workflow named it by digest.
+
+For example, images whose last scan did not complete:
+
+```cypher
+MATCH (scan:SeizuTrivyImageScan)-[:SEIZU_SCANNED]->(image:Image)
+WHERE scan.status <> 'completed'
+RETURN DISTINCT scan.image AS image, scan.status AS status, scan.last_attempted_at AS attempted,
+  scan.scanned_at AS last_completed
+```
+
+And images with no scan in the last week:
 
 ```cypher
 MATCH (image:Image)
