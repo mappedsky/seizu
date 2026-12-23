@@ -13,14 +13,14 @@ from reporting.authnz import CurrentUser, require_permission
 from reporting.authnz.permissions import Permission
 from reporting.schema.graph_sync import GraphSyncDatasetInfo, GraphSyncStatus, UpdateGraphSyncDatasetRequest
 from reporting.services import graph_sync, report_store
-from reporting.services.graph_sync.datasets import DATASETS
+from reporting.services.graph_sync.datasets import all_datasets
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 def _dataset_or_404(dataset: str) -> str:
-    if dataset not in DATASETS:
+    if dataset not in all_datasets():
         raise HTTPException(status_code=404, detail="Unknown graph sync dataset")
     return dataset
 

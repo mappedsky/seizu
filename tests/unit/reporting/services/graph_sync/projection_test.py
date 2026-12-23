@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from reporting.schema.graph_sync import ReportGraphMetadata
 from reporting.schema.space_config import SpaceListItem, SubspaceItem
 from reporting.services.graph_sync.projection import project_report, project_space, project_subspace
@@ -156,9 +158,9 @@ def _check(projection) -> dict:
 
 
 def graph_key(label: str) -> str:
-    from reporting.services.graph_sync.graph import KEY_PROPERTIES
+    from reporting.services.graph_sync.graph import NODE_SPECS
 
-    return KEY_PROPERTIES[label]
+    return NODE_SPECS[label].key
 
 
 def test_a_workflow_carries_its_shape_not_its_queries_or_settings():
@@ -326,3 +328,44 @@ def test_the_store_knows_every_remediation_field_the_projection_reads():
         assert changed is not None
         moved = changed.content_hash != baseline.content_hash
         assert moved == (field in REMEDIATION_SYNCED_FIELDS), field
+
+
+def _plugin_dataset():
+    from reporting.workflow_plugins import GraphSyncDataset
+
+    async def read(keys):
+        return []
+
+    return GraphSyncDataset(
+        name="targets",
+        title="Targets",
+        description="Targets.",
+        label="SeizuExampleTarget",
+        key="target",
+        properties=("target", "count", "tags"),
+        synced=("Targets",),
+        never_synced=(),
+        read=read,
+    )
+
+
+def test_only_declared_properties_of_a_plugin_record_are_copied():
+    from reporting.services.graph_sync.projection import project_plugin_record
+
+    record = {"target": "a", "count": 2, "secret": "s"}
+    node = project_plugin_record("example__targets", _plugin_dataset(), record)
+    assert (node.label, node.node_id) == ("SeizuExampleTarget", "a")
+    assert {k: v for k, v in node.props.items() if k != "seizu_content_hash"} == {
+        "target": "a",
+        "count": 2,
+        "tags": None,
+        "seizu_dataset": "example__targets",
+    }
+
+
+@pytest.mark.parametrize("record", [{}, {"target": 1}, {"target": "a", "count": {}}, {"target": "a", "tags": [1]}])
+def test_a_plugin_record_the_graph_cannot_hold_is_refused(record):
+    from reporting.services.graph_sync.projection import project_plugin_record
+
+    with pytest.raises(ValueError, match="example__targets"):
+        project_plugin_record("example__targets", _plugin_dataset(), record)

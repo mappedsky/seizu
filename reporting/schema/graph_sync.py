@@ -41,7 +41,8 @@ class GraphSyncEvent(BaseModel):
     """
 
     event_id: int
-    entity_type: GraphSyncEntityType
+    #: A GraphSyncEntityType, or the name of a workflow plugin's dataset.
+    entity_type: str
     entity_id: str
     attempts: int = 0
     created_at: str

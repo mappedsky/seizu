@@ -321,7 +321,8 @@ Agent Plugins, so always say "workflow plugin". Read the registry through
 exported name changes incompatibly
 ([WF-025](docs/root/dev/decisions/wf/wf-025.md)). A plugin may keep its own
 `plugin_<name>__` tables, migrated by the Temporal worker
-([WF-028](docs/root/dev/decisions/wf/wf-028.md)). Docs:
+([WF-028](docs/root/dev/decisions/wf/wf-028.md)), and offer their records to graph sync
+([WF-031](docs/root/dev/decisions/wf/wf-031.md)). Docs:
 `docs/root/dev/workflow-plugins.md`.
 
 Housekeeping jobs (session reap, remediation reconcile, graph sync) run on
@@ -402,7 +403,7 @@ and `graph_sync:*`. **Read [`WF-015` – `WF-022`](docs/root/dev/decisions/workf
 before changing what is synced or how.**
 
 - **Every write to a synced record calls `_enqueue_graph_sync` inside its transaction** (reports, spaces, workflows, toolsets, tools, plugins, remediation pull requests); a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015). Writes to fields nothing syncs (run state, CI state) do not.
-- A label's key and its links to other Seizu labels are one `NodeSpec` in `graph.py`'s `NODE_SPECS`; the upsert, delete, link, repair and schema Cypher are generated from it. A new dataset adds specs, a projection, a store reader and its `sync.py` handlers.
+- A label's key and its links to other Seizu labels are one `NodeSpec` in `graph.py`'s `NODE_SPECS`; the upsert, delete, link, repair and schema Cypher are generated from it (`graph.statements()`). A new dataset adds specs, a projection, a store reader and its `sync.py` handlers. Workflow plugins declare datasets of their own tables instead (WF-031): look datasets up with `all_datasets()`, never at import time.
 - Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
 - Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; cartography's ontology labels (`ONTOLOGY_LABELS`) are only ever matched, and remediations link only to `CVE` nodes their own repository reports, or that belong to none (WF-017, WF-021). `graph_test.py` reads the Cypher to hold this.

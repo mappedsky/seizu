@@ -13,6 +13,7 @@ caller's own access is applied (STO-018).
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +24,7 @@ from reporting.schema.remediation import RemediationPullRequest
 from reporting.schema.report_config import ScheduledQueryItem
 from reporting.schema.space_config import SpaceListItem, SubspaceItem
 from reporting.services.graph_sync.datasets import REMEDIATIONS, REPORTS, SKILLS, SPACES, TOOLSETS, WORKFLOWS
+from reporting.workflow_plugins import GraphSyncDataset
 
 
 @dataclass(frozen=True)
@@ -243,3 +245,19 @@ def project_remediation(pull_request: RemediationPullRequest | None) -> NodeProj
             "seizu_dataset": REMEDIATIONS.name,
         },
     )
+
+
+def project_plugin_record(name: str, dataset: GraphSyncDataset, record: Mapping[str, Any]) -> NodeProjection:
+    """A record of a workflow plugin's dataset, stored as ``name``: its declared properties, and no others.
+
+    Raises ``ValueError`` for a value the graph cannot hold.
+    """
+    key = record.get(dataset.key)
+    if not isinstance(key, str) or not key:
+        raise ValueError(f"a record of {name} has no '{dataset.key}'")
+    props = {prop: record.get(prop) for prop in dataset.properties}
+    for prop, value in props.items():
+        is_strings = isinstance(value, list) and all(isinstance(item, str) for item in value)
+        if value is not None and not is_strings and not isinstance(value, str | int | float):
+            raise ValueError(f"'{prop}' of a record of {name} is a {type(value).__name__}")
+    return _hashed(dataset.label, key, {**props, "seizu_dataset": name})

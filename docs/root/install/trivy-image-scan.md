@@ -104,6 +104,10 @@ Cartography's `trivy` module reads every report in the location, and attaches fi
 
 Reports of images you no longer scan stay in the location. For S3, expire them with a lifecycle rule, well above the time between runs and the [rescan time](#choosing-when-to-scan-an-image-again), and SBOMs well above the time between full scans.
 
+## Seeing when images were scanned
+
+Cartography shows what a scan found, not when it ran or that it found nothing. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for the last completed scan of each image, linked to the image, with its times and its number of vulnerabilities by severity. [An example](graph-sync.html#image-scans) finds images that were not scanned recently. Failed scans are not included, nor are the locations of reports.
+
 ## Settings
 
 On Seizu's **web service** and **Temporal worker**:

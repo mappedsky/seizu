@@ -24,9 +24,11 @@ from reporting.routes.query import _serialize_neo4j_value
 from reporting.services import graph_engine, reporting_neo4j
 from reporting.services.graph_engine import GraphEngine
 from reporting.services.graph_sync import graph, neo4j_client
-from reporting.services.graph_sync.projection import NodeProjection
+from reporting.services.graph_sync.projection import NodeProjection, project_plugin_record
 from reporting.services.mcp_builtins import graph as graph_tools
 from reporting.services.query_validator import validate_query
+from reporting.temporal_workflows import plugin_loader
+from reporting.workflow_plugins import API_VERSION, GraphSyncDataset, GraphSyncLink, WorkflowPlugin
 
 ENGINE = graph_engine.configured_engine()
 arcadedb_only = pytest.mark.skipif(ENGINE is not GraphEngine.ARCADEDB, reason="ArcadeDB's dev users only")
@@ -379,6 +381,74 @@ async def test_graph_sync_links_a_remediation_to_cartography_nodes(monkeypatch: 
             )
             assert sorted(record["t"] for record in records) == ["SEIZU_ADDRESSES", "SEIZU_CHANGES"]
             await graph.delete("SeizuRemediation", run)
+            await graph.delete_instance_if_empty()
+        finally:
+            await writer.execute_query("MATCH (n) WHERE n.probe_run = $run DETACH DELETE n", parameters_={"run": run})
+            await writer.execute_query(
+                "MATCH (n) WHERE n.deployment_id = $d DETACH DELETE n",
+                parameters_={"d": settings.SEIZU_DEPLOYMENT_ID},
+            )
+
+
+async def test_graph_sync_links_a_plugins_record_to_every_image_of_its_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statements generated for a workflow plugin's dataset, and the repairs of its links (WF-031).
+
+    Named as the bundled Trivy plugin's, which the dev stack lets graph sync write.
+    """
+
+    async def read(keys: object) -> list[dict[str, str]]:
+        return []
+
+    dataset = GraphSyncDataset(
+        name="image_scans",
+        title="Scans",
+        description="Scans.",
+        label="SeizuTrivyImageScan",
+        key="digest",
+        properties=("digest",),
+        synced=("Digest",),
+        never_synced=(),
+        read=read,
+        links=(GraphSyncLink("SEIZU_SCANNED", "digest", "Image", "_ont_digest"),),
+    )
+    plugin = WorkflowPlugin("trivy", API_VERSION, workflows=[], graph_sync_datasets=[dataset])
+    monkeypatch.setattr(plugin_loader, "workflow_plugins", lambda: (plugin,))
+    run = uuid.uuid4().hex
+    monkeypatch.setattr(settings, "SEIZU_DEPLOYMENT_ID", f"engine-probe-{run}")
+    name = "trivy__image_scans"
+    async with _writer() as writer:
+
+        async def scanned() -> list[str]:
+            result = await writer.execute_query(
+                "MATCH (:SeizuTrivyImageScan {deployment_id: $d})-[:SEIZU_SCANNED]->(i) RETURN i.probe_name AS name",
+                parameters_={"d": settings.SEIZU_DEPLOYMENT_ID},
+            )
+            return sorted(record["name"] for record in result.records)
+
+        await writer.execute_query(
+            "CREATE (:Image:EngineProbeImage {_ont_digest: $digest, probe_name: 'a', probe_run: $run}) "
+            "CREATE (:Image:EngineProbeImage {_ont_digest: $digest, probe_name: 'b', probe_run: $run}) "
+            "CREATE (:Image:EngineProbeImage {_ont_digest: 'other-' + $run, probe_name: 'c', probe_run: $run})",
+            parameters_={"digest": run, "run": run},
+        )
+        try:
+            await graph.ensure_schema()
+            await graph.upsert_instance()
+            projection = project_plugin_record(name, dataset, {"digest": run})
+            await graph.upsert(projection)
+            await graph.upsert(projection)  # replaces its edges
+            assert await scanned() == ["a", "b"]
+            assert await graph.list_synced("SeizuTrivyImageScan", name) == {run: projection.content_hash}
+            assert await graph.repair_links(["SeizuTrivyImageScan"]) == 0
+
+            await writer.execute_query(
+                "MATCH (i:Image {probe_run: $run}) WHERE i.probe_name <> 'a' "
+                "SET i._ont_digest = CASE i.probe_name WHEN 'b' THEN 'moved-' + $run ELSE $run END",
+                parameters_={"run": run},
+            )
+            assert await graph.repair_links(["SeizuTrivyImageScan"]) == 2
+            assert await scanned() == ["a", "c"]
+            assert await graph.purge("SeizuTrivyImageScan", name) == 1
             await graph.delete_instance_if_empty()
         finally:
             await writer.execute_query("MATCH (n) WHERE n.probe_run = $run DETACH DELETE n", parameters_={"run": run})

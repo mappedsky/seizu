@@ -125,6 +125,14 @@
                 "deleteRecord"
               ]
             },
+            "SeizuTrivyImageScan": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
             "SeizuWorkflow": {
               "access": [
                 "createRecord",
@@ -182,6 +190,14 @@
               ]
             },
             "SEIZU_RESOURCE": {
+              "access": [
+                "createRecord",
+                "readRecord",
+                "updateRecord",
+                "deleteRecord"
+              ]
+            },
+            "SEIZU_SCANNED": {
               "access": [
                 "createRecord",
                 "readRecord",

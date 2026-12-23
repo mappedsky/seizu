@@ -9,7 +9,8 @@ space becomes a `SeizuSpace` node, and its sub-spaces become `SeizuSubspace` nod
 reports filed in them. Workflows, toolsets and their tools, agent plugins and their skills, and the
 pull requests CVE remediation opens can be synced too. A remediation is linked to the repository it
 changes and to the CVE findings it addresses, so open vulnerabilities can be checked against the
-fixes already in flight.
+fixes already in flight. [Workflow plugins](../dev/workflow-plugins.html) can offer datasets too, such
+as the last [Trivy scan](trivy-image-scan.html) of each container image.
 
 Report contents (markdown, captions and Cypher) are never copied to the graph. To find reports by
 their contents, use [report search](dashboard.html#searching-reports), which applies each user's own
@@ -42,6 +43,7 @@ one of those roles may read its data. Seizu records who confirmed it and when.
 | Toolsets | `SeizuToolset`, `SeizuTool` | Toolset and tool names, descriptions, whether each is enabled and its version, with each tool linked to its toolset |
 | Skills | `SeizuPlugin`, `SeizuSkill` | Agent plugin and skill names, titles, descriptions and whether each is enabled, with each skill linked to its plugin |
 | Remediations | `SeizuRemediation` | Each remediation pull request's repository, number, URL, state, package and versions, and CVE ids, linked to the repository, the CVE findings, the workflow that opened it and any pull request that superseded it |
+| Image scans | `SeizuTrivyImageScan` | The last completed Trivy scan of each image: its digest, the name it was scanned by, when, and its number of vulnerabilities by severity, linked to the image |
 
 The Skills dataset reads agent plugins, so skills of legacy skillsets are included through the
 package each skillset is published as.
@@ -65,6 +67,7 @@ has a plain `id` property, so a key is never confused with Neo4j's internal elem
 | `SeizuPlugin` | `deployment_id`, `plugin_id` | `name`, `package_version`, `description`, `enabled`, `revision` | |
 | `SeizuSkill` | `deployment_id`, `plugin_skill_id` (`<plugin_id>/<skill_id>`) | `plugin_id`, `skill_id`, `name`, `title`, `description`, `enabled` | `SEIZU_PART_OF` to `SeizuPlugin` |
 | `SeizuRemediation` | `deployment_id`, `remediation_id` | `repository`, `repository_url`, `pr_number`, `pr_url`, `state`, `ecosystem`, `package`, `from_version`, `to_version`, `cve_ids`, `opened_at`, `workflow_id`, `superseded_by` | `SEIZU_OPENED_BY` to `SeizuWorkflow`, `SEIZU_SUPERSEDED_BY` to `SeizuRemediation`, `SEIZU_CHANGES` to `CodeRepository`, `SEIZU_ADDRESSES` to `CVE` |
+| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
 
 A relationship to another Seizu node exists only while both datasets are enabled: a remediation is
 linked to its workflow only if the Workflows dataset is synced too.
@@ -109,6 +112,21 @@ RETURN repo._ont_fullname AS repository, collect(DISTINCT c._ont_cve_id) AS unre
 
 Whether a finding is still open is not part of cartography's ontology for every source. To leave out
 closed ones, add the source's own condition, such as `finding.state = 'open'` for Dependabot.
+
+### Image scans
+
+An image scan links to every `Image` in cartography's ontology whose `_ont_digest` is its digest, so an
+image found in several registries has one scan. Only completed scans of images named by digest or
+resolved to one are kept, and only the last of each. For example, images with no scan in the last week:
+
+```cypher
+MATCH (image:Image)
+WHERE image._ont_digest IS NOT NULL AND NOT EXISTS {
+  MATCH (image)<-[:SEIZU_SCANNED]-(scan:SeizuTrivyImageScan)
+  WHERE datetime(scan.scanned_at) > datetime() - duration('P7D')
+}
+RETURN image._ont_digest AS digest
+```
 
 ### Several installations in one graph
 
@@ -159,11 +177,12 @@ On the Temporal worker only, set `GRAPH_SYNC_NEO4J_USER` and `GRAPH_SYNC_NEO4J_P
 `GRAPH_SYNC_NEO4J_URI` if it differs from `NEO4J_URI`. The user needs:
 
 - read and write access to nodes labelled `SeizuInstance`, `SeizuReport`, `SeizuSpace`,
-  `SeizuSubspace`, `SeizuWorkflow`, `SeizuToolset`, `SeizuTool`, `SeizuPlugin`, `SeizuSkill` and
-  `SeizuRemediation`, and to `SEIZU_*` relationships;
+  `SeizuSubspace`, `SeizuWorkflow`, `SeizuToolset`, `SeizuTool`, `SeizuPlugin`, `SeizuSkill`,
+  `SeizuRemediation` and `SeizuTrivyImageScan`, and to `SEIZU_*` relationships;
 - for the Remediations dataset, read access to nodes labelled `CodeRepository` and `CVE` **and
   traversal of every node and relationship type**, which shows that they exist but not their
   properties;
+- for the Image scans dataset, read access to nodes labelled `Image`;
 - the right to create constraints and indexes, unless an administrator creates them (see below).
 
 The traversal grants are not optional. A remediation is not linked to a `CVE` that only other
@@ -180,23 +199,29 @@ GRANT ACCESS ON DATABASE neo4j TO seizu_graph_sync;
 // The labels, relationship types and property names it writes, the first time it writes them.
 GRANT NAME MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
 // Its own nodes and relationships.
-GRANT MATCH {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
-GRANT CREATE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
-GRANT DELETE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
-GRANT SET PROPERTY {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation TO seizu_graph_sync;
-GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
-GRANT CREATE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
-GRANT DELETE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES TO seizu_graph_sync;
+GRANT MATCH {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation, SeizuTrivyImageScan TO seizu_graph_sync;
+GRANT CREATE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation, SeizuTrivyImageScan TO seizu_graph_sync;
+GRANT DELETE ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation, SeizuTrivyImageScan TO seizu_graph_sync;
+GRANT SET PROPERTY {*} ON GRAPH neo4j NODES SeizuInstance, SeizuReport, SeizuSpace, SeizuSubspace, SeizuWorkflow, SeizuToolset, SeizuTool, SeizuPlugin, SeizuSkill, SeizuRemediation, SeizuTrivyImageScan TO seizu_graph_sync;
+GRANT MATCH {*} ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES, SEIZU_SCANNED TO seizu_graph_sync;
+GRANT CREATE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES, SEIZU_SCANNED TO seizu_graph_sync;
+GRANT DELETE ON GRAPH neo4j RELATIONSHIPS SEIZU_RESOURCE, SEIZU_IN_SPACE, SEIZU_IN_SUBSPACE, SEIZU_PART_OF, SEIZU_OPENED_BY, SEIZU_SUPERSEDED_BY, SEIZU_CHANGES, SEIZU_ADDRESSES, SEIZU_SCANNED TO seizu_graph_sync;
 // Remediations: cartography's repositories and CVEs, and whatever connects them.
 GRANT TRAVERSE ON GRAPH neo4j NODES * TO seizu_graph_sync;
 GRANT READ {_ont_url} ON GRAPH neo4j NODES CodeRepository TO seizu_graph_sync;
 GRANT READ {_ont_cve_id, _module_name} ON GRAPH neo4j NODES CVE TO seizu_graph_sync;
 GRANT TRAVERSE ON GRAPH neo4j RELATIONSHIPS * TO seizu_graph_sync;
+// Image scans: cartography's images.
+GRANT READ {_ont_digest} ON GRAPH neo4j NODES Image TO seizu_graph_sync;
 // Only with GRAPH_SYNC_MANAGE_SCHEMA=true (the default).
 GRANT INDEX MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
 GRANT CONSTRAINT MANAGEMENT ON DATABASE neo4j TO seizu_graph_sync;
 ```
 <!-- graph-sync-grants: end -->
+
+Other workflow plugins' datasets have labels and relationship types of their own, which the Graph Sync
+page and the plugin's documentation name. Add them to the same statements, with `READ` on the ontology
+properties they link by.
 
 Then grant the role to the user (`GRANT ROLE seizu_graph_sync TO <user>`). Graph sync's own grants
 must not be narrowed by a `DENY` elsewhere, such as one on `CVE` properties or relationship types for
@@ -211,7 +236,8 @@ run, and the worker logs why at startup.
 
 To keep schema privileges away from graph sync's user too, set `GRAPH_SYNC_MANAGE_SCHEMA=false`
 and drop the last two grants above. Graph sync then creates no constraints or indexes, so an
-administrator must create them after installing and after each upgrade:
+administrator must create them after installing, after each upgrade, and after adding or upgrading a
+workflow plugin. Run this where the same plugins are installed:
 
 ```bash
 python -m reporting.commands.graph_sync_schema | cypher-shell -u <admin> -p <password>
@@ -264,6 +290,9 @@ are still readable in the graph. Disabling needs no confirmation.
 
 Setting `GRAPH_SYNC_ENABLED=false` stops syncing and removes the schedule, but **leaves synced nodes in
 the graph**. To remove them, disable each dataset first and wait for a pass, then turn the setting off.
+
+**Before removing a workflow plugin, disable its datasets** and wait for the purge. Without the plugin,
+Seizu no longer knows those datasets: they leave the Graph Sync page, and their nodes stay in the graph.
 
 ## Coexisting with cartography
 

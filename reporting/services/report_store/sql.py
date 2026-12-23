@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -22,6 +22,7 @@ from sqlalchemy import (
     case,
     delete,
     func,
+    insert,
     literal_column,
     null,
     nullslast,
@@ -34,7 +35,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlmodel import Field, SQLModel, col, select
 from uuid_utils import uuid7
@@ -301,6 +302,16 @@ def _enqueue_graph_sync(session: AsyncSession, entity_type: GraphSyncEntityType,
             created_at=datetime.now(tz=UTC).isoformat(),
         )
     )
+
+
+async def enqueue_graph_sync_keys(connection: AsyncConnection, entity_type: str, keys: Iterable[str]) -> None:
+    """:func:`_enqueue_graph_sync` for the records of a workflow plugin's dataset, on its connection."""
+    if not settings.GRAPH_SYNC_ENABLED:
+        return
+    now = datetime.now(tz=UTC).isoformat()
+    rows = [{"entity_type": entity_type, "entity_id": key, "created_at": now} for key in dict.fromkeys(keys)]
+    if rows:
+        await connection.execute(insert(GraphSyncOutboxRecord), rows)
 
 
 #: Fields a later observation of the same pull request must not overwrite: its
@@ -1981,7 +1992,7 @@ class SQLModelReportStore(ReportStore):
             return [
                 GraphSyncEvent(
                     event_id=cast(int, record.event_id),
-                    entity_type=cast(GraphSyncEntityType, record.entity_type),
+                    entity_type=record.entity_type,
                     entity_id=record.entity_id,
                     attempts=record.attempts,
                     created_at=record.created_at,

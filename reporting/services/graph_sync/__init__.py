@@ -9,7 +9,7 @@ from reporting import settings
 from reporting.authnz.permissions import BUILTIN_ROLES, Permission, expand_permission_aliases
 from reporting.schema.graph_sync import GraphSyncDatasetInfo, GraphSyncDatasetState, GraphSyncStatus
 from reporting.services import report_store
-from reporting.services.graph_sync.datasets import DATASETS, DatasetDef
+from reporting.services.graph_sync.datasets import DatasetDef, all_datasets
 
 #: Holding any of these lets a user read whatever graph sync writes: directly,
 #: or by authoring Cypher (a report panel, a tool, a workflow) that others run.
@@ -22,7 +22,7 @@ GRAPH_READ_PERMISSIONS: frozenset[str] = frozenset(
     }
 )
 
-__all__ = ["DATASETS", "DatasetDef", "GRAPH_READ_PERMISSIONS", "graph_readers", "status"]
+__all__ = ["DatasetDef", "GRAPH_READ_PERMISSIONS", "all_datasets", "graph_readers", "status"]
 
 
 async def graph_readers() -> list[str]:
@@ -54,7 +54,7 @@ def _purge_pending(state: GraphSyncDatasetState | None) -> bool:
 async def status() -> GraphSyncStatus:
     states = {s.dataset: s for s in await report_store.list_graph_sync_datasets()}
     datasets = []
-    for name, definition in DATASETS.items():
+    for name, definition in all_datasets().items():
         state = states.get(name)
         datasets.append(
             GraphSyncDatasetInfo(

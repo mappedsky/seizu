@@ -22,6 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Alembic revisions, which the Temporal worker applies at startup, and its activities use
   the tables through `database_transaction()`. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#storing-data).
+- **Graph sync can copy workflow plugins' records.** A plugin declares datasets of its own
+  tables, which an admin enables on the Graph Sync page like Seizu's own. The Trivy plugin
+  offers **Image scans**: the last scan of each image, linked to cartography's image. If
+  graph sync has its own Neo4j user, or creates no schema itself, add the
+  [new grants](docs/root/install/graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise)
+  and run the schema command again before enabling it. See
+  [workflow plugins](docs/root/dev/workflow-plugins.md#offering-data-to-graph-sync).
 
 ### Changed
 

@@ -319,3 +319,20 @@ async def test_every_remediation_write_queues_the_remediation(store):
     )
     await store.update_remediation_pull_request(recorded.remediation_id, {"state": "merged"})
     assert await _outbox(store) == [("remediation", recorded.remediation_id)] * 2
+
+
+async def test_a_plugins_changes_are_queued_in_its_own_transaction(store):
+    from reporting.workflow_plugins import database_transaction, enqueue_graph_sync
+
+    async with database_transaction() as connection:
+        await enqueue_graph_sync(connection, "example", "targets", ["a", "b", "a"])
+        await enqueue_graph_sync(connection, "example", "targets", [])
+    with pytest.raises(RuntimeError):
+        async with database_transaction() as connection:
+            await enqueue_graph_sync(connection, "example", "targets", ["c"])
+            raise RuntimeError
+    with patch("reporting.settings.GRAPH_SYNC_ENABLED", False):
+        async with database_transaction() as connection:
+            await enqueue_graph_sync(connection, "example", "targets", ["d"])
+    assert await _outbox(store) == [("example__targets", "a"), ("example__targets", "b")]
+    assert [e.attempts for e in await store.list_graph_sync_events(10)] == [0, 0]

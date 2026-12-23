@@ -44,6 +44,7 @@ Primary code: `reporting/temporal_workflows/`,
 | [WF-028](wf/wf-028.md) | A workflow plugin's tables are its own, in Seizu's database, with their own Alembic history |
 | [WF-029](wf/wf-029.md) | An image scanned recently is skipped, by digest, using records Seizu keeps |
 | [WF-030](wf/wf-030.md) | An image due again is matched from its saved SBOM, and pulled again only now and then |
+| [WF-031](wf/wf-031.md) | A workflow plugin declares what graph sync may copy from its tables, and Seizu writes it |
 <!-- /decision-index -->
 
 ```{toctree}
