@@ -337,6 +337,21 @@ s3_disable:
 	@python3 scripts/dev_s3.py disable
 	@echo "Local S3 server disabled in .env. Run 'make down && make up' to apply; its reports are not kept."
 
+# Runs a local checkout of a workflow plugin in place of the installed one; see scripts/dev_plugins.py.
+.PHONY: plugin_enable
+plugin_enable: config_setup
+	@python3 -m scripts.dev_plugins enable "$(PLUGIN)"
+	@echo "Run 'make down && make up' to apply, and 'make plugin_reload' after each edit."
+
+.PHONY: plugin_disable
+plugin_disable:
+	@python3 -m scripts.dev_plugins disable "$(PLUGIN)"
+	@echo "Run 'make down && make up' to apply. Database tables a plugin created or upgraded stay as they are."
+
+.PHONY: plugin_reload
+plugin_reload:
+	docker compose restart seizu seizu-temporal-worker
+
 .PHONY: apoc_enable
 apoc_enable:
 	@grep -q 'NEO4J_PLUGINS=' .env 2>/dev/null \
