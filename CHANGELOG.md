@@ -39,6 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - In `docker-compose.yml`, the cartography worker reads Trivy reports from the
   `trivy_reports` volume that the new Trivy worker writes, not from
   `.compose/cartography/reports/trivy`.
+- Reports in a space are listed by name, instead of in no fixed order.
 
 ### Security
 
