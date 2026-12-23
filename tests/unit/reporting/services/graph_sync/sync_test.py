@@ -1,6 +1,8 @@
 """A graph sync pass: what it writes, deletes, discards, retries and gives up on."""
 
+import asyncio
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -454,3 +456,102 @@ async def test_every_remediation_is_reconciled_whatever_its_state(harness):
     fx = harness([_event(1, "dataset", "remediations")], [_state("remediations")])
     await sync.run_pass()
     fx.store["list_remediation_pull_requests"].assert_awaited_once_with(limit=None)
+
+
+# --- Workflow plugins' datasets ---------------------------------------------
+
+
+@pytest.fixture
+def targets(mocker):
+    """The records of an installed plugin's dataset, by key."""
+    from reporting.temporal_workflows import plugin_loader
+    from reporting.workflow_plugins import API_VERSION, GraphSyncDataset, WorkflowPlugin
+
+    records: dict[str, dict[str, Any]] = {}
+
+    async def read(keys):
+        return [r for key, r in records.items() if keys is None or key in keys]
+
+    dataset = GraphSyncDataset(
+        name="targets",
+        title="Targets",
+        description="Targets.",
+        label="SeizuExampleTarget",
+        key="target",
+        properties=("target",),
+        synced=("Targets",),
+        never_synced=(),
+        read=read,
+    )
+    plugin = WorkflowPlugin(name="example", api_version=API_VERSION, workflows=[], graph_sync_datasets=[dataset])
+    mocker.patch.object(plugin_loader, "workflow_plugins", return_value=(plugin,))
+    return records
+
+
+async def test_a_plugin_record_is_written_or_deleted_when_gone(harness, targets):
+    targets["a"] = {"target": "a"}
+    fx = harness(
+        [_event(1, "example__targets", "a"), _event(2, "example__targets", "gone")], [_state("example__targets")]
+    )
+    result = await sync.run_pass()
+    assert result.events_applied == 2
+    assert fx.upserted("SeizuExampleTarget") == ["a"]
+    assert fx.deleted("SeizuExampleTarget") == ["gone"]
+
+
+async def test_a_plugin_dataset_is_reconciled_and_absorbs_its_changes(harness, targets):
+    targets.update(a={"target": "a"}, b={"target": "b"})
+    fx = harness(
+        [_event(1, "dataset", "example__targets"), _event(2, "example__targets", "a")], [_state("example__targets")]
+    )
+    fx.graph["list_synced"].return_value = {"old": "h"}
+    result = await sync.run_pass()
+    assert result.events_applied == 2
+    assert fx.upserted("SeizuExampleTarget") == ["a", "b"]
+    assert fx.deleted("SeizuExampleTarget") == ["old"]
+    fx.graph["repair_links"].assert_awaited_once_with(("SeizuExampleTarget",))
+    assert fx.store["record_graph_sync_reconcile"].await_args.args[2] == 2
+
+
+async def test_a_disabled_plugin_dataset_is_purged_and_its_changes_discarded(harness, targets):
+    targets["a"] = {"target": "a"}
+    fx = harness([_event(1, "dataset", "example__targets")], [_state("example__targets", enabled=False)])
+    await sync.run_pass()
+    fx.graph["purge"].assert_awaited_once_with("SeizuExampleTarget", "example__targets")
+    fx = harness([_event(1, "example__targets", "a")], [_state("example__targets", enabled=False)])
+    await sync.run_pass()
+    fx.graph["upsert"].assert_not_awaited()
+
+
+async def test_a_removed_plugins_changes_are_dropped_and_its_dataset_left_alone(harness):
+    state = _state("example__targets", reconciled=_NOW)
+    fx = harness([_event(1, "example__targets", "a"), _event(2, "dataset", "example__targets")], [state])
+    result = await sync.run_pass()
+    assert (result.events_applied, result.events_failed, result.aborted) == (2, 0, None)
+    for name in ("upsert", "delete", "purge"):
+        fx.graph[name].assert_not_awaited()
+
+
+async def test_a_plugin_that_does_not_answer_holds_up_only_its_own_changes(harness, targets, mocker):
+    calls = 0
+
+    async def read(keys):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(60)
+
+    (dataset,) = sync.plugin_datasets().values()
+    mocker.patch.object(sync, "plugin_datasets", return_value={"example__targets": replace(dataset, read=read)})
+    mocker.patch.object(sync, "_PLUGIN_READ_SECONDS", 0.01)
+    changes = [_event(i, "example__targets", str(i)) for i in range(1, 4)]
+    fx = harness([*changes, _event(9, "report", "r1")], [_state("reports"), _state("example__targets")])
+    result = await sync.run_pass()
+    assert (calls, result.events_applied, result.events_failed, result.aborted) == (1, 1, 3, None)
+    assert fx.upserted("SeizuReport") == ["r1"]
+    # Nor does it keep a purge of another dataset from running.
+    fx = harness(
+        [_event(1, "dataset", "example__targets"), _event(2, "dataset", "reports")],
+        [_state("reports", enabled=False), _state("example__targets")],
+    )
+    await sync.run_pass()
+    fx.graph["purge"].assert_awaited_once_with("SeizuReport", "reports")

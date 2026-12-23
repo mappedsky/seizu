@@ -123,14 +123,35 @@ async def test_switching_a_dataset_records_the_acknowledgement_and_queues_a_reco
 
 
 async def test_recording_a_reconcile_never_creates_a_dataset_row(store):
-    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 3, None)
+    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 3, None, enabled=True)
     assert await store.list_graph_sync_datasets() == []
 
     await store.set_graph_sync_dataset("spaces", True, "admin")
-    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 3, None)
-    await store.record_graph_sync_reconcile("spaces", "2026-01-02T00:00:00+00:00", None, "boom")
+    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 3, None, enabled=True)
+    await store.record_graph_sync_reconcile("spaces", "2026-01-02T00:00:00+00:00", None, "boom", enabled=True)
     (state,) = await store.list_graph_sync_datasets()
     assert (state.node_count, state.last_error, state.last_reconciled_at) == (3, "boom", "2026-01-02T00:00:00+00:00")
+
+
+async def test_only_a_purge_after_the_dataset_was_disabled_reports_it_empty(store):
+    await store.set_graph_sync_dataset("spaces", True, "admin")
+    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 0, None, enabled=True)
+    # Changes applied since then may have added nodes.
+    assert (await store.set_graph_sync_dataset("spaces", False, "admin")).node_count is None
+    # A full check that began before the switch.
+    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 0, None, enabled=True)
+    assert (await store.list_graph_sync_datasets())[0].node_count is None
+    await store.record_graph_sync_reconcile("spaces", "2026-01-01T00:00:00+00:00", 0, None, enabled=False)
+    assert (await store.list_graph_sync_datasets())[0].node_count == 0
+
+
+async def test_a_plugins_key_that_could_never_be_synced_is_refused(store):
+    from reporting.workflow_plugins import database_transaction, enqueue_graph_sync
+
+    async with database_transaction() as connection:
+        with pytest.raises(ValueError, match="empty"):
+            await enqueue_graph_sync(connection, "example", "targets", ["a", ""])
+    assert await store.count_graph_sync_events() == 0
 
 
 async def test_public_report_graph_metadata_is_current_and_public_only(store):
@@ -319,3 +340,20 @@ async def test_every_remediation_write_queues_the_remediation(store):
     )
     await store.update_remediation_pull_request(recorded.remediation_id, {"state": "merged"})
     assert await _outbox(store) == [("remediation", recorded.remediation_id)] * 2
+
+
+async def test_a_plugins_changes_are_queued_in_its_own_transaction(store):
+    from reporting.workflow_plugins import database_transaction, enqueue_graph_sync
+
+    async with database_transaction() as connection:
+        await enqueue_graph_sync(connection, "example", "targets", ["a", "b", "a"])
+        await enqueue_graph_sync(connection, "example", "targets", [])
+    with pytest.raises(RuntimeError):
+        async with database_transaction() as connection:
+            await enqueue_graph_sync(connection, "example", "targets", ["c"])
+            raise RuntimeError
+    with patch("reporting.settings.GRAPH_SYNC_ENABLED", False):
+        async with database_transaction() as connection:
+            await enqueue_graph_sync(connection, "example", "targets", ["d"])
+    assert await _outbox(store) == [("example__targets", "a"), ("example__targets", "b")]
+    assert [e.attempts for e in await store.list_graph_sync_events(10)] == [0, 0]

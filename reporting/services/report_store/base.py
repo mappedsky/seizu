@@ -367,8 +367,14 @@ class ReportStore(ABC):
         reconciled_at: str,
         node_count: int | None,
         error: str | None,
+        *,
+        enabled: bool,
     ) -> None:
-        """Record a reconcile's outcome on a dataset's row; a dataset with no row is left alone."""
+        """Record a reconcile's outcome on a dataset's row; a dataset with no row is left alone.
+
+        ``enabled`` is the switch the reconcile followed. If it has changed since, the count is
+        not recorded: it would say that a purge which has yet to run is done.
+        """
 
     @abstractmethod
     async def get_public_report_graph_metadata(self, report_id: str) -> ReportGraphMetadata | None:

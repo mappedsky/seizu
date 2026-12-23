@@ -33,6 +33,8 @@ the activity type as unavailable, and runs fail with `Unknown activity type`
 until the plugin is installed again. Any [database tables](#storing-data) it
 created are kept too. They are named `plugin_<name>__…`; drop them all,
 including `plugin_<name>__alembic_version`, once you no longer need the data.
+If an admin has enabled one of its [graph sync datasets](#offering-data-to-graph-sync),
+disable it before you remove the plugin, or its nodes stay in the graph.
 
 ## Writing one
 
@@ -186,3 +188,75 @@ async def forget_target(name: str) -> None:
 - **Use only your own tables.** Seizu's are internal, and change without notice.
 - **Delete what you no longer need.** Nothing else does.
 - **SQLAlchemy 2 and Alembic come with Seizu.** Use them as development dependencies.
+
+## Offering data to graph sync
+
+[Graph sync](../install/graph-sync.md) can copy a plugin's records into the graph, next to
+cartography's data. Declare a dataset for each kind of record:
+
+```python
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from reporting.workflow_plugins import GraphSyncDataset, GraphSyncLink
+
+
+async def _read_targets(keys: Sequence[str] | None) -> Sequence[Mapping[str, Any]]:
+    from example_plugin.activities import read_targets
+
+    return await read_targets(keys)
+
+
+TARGETS = GraphSyncDataset(
+    name="targets",
+    title="Example targets",
+    description="The targets that were synchronized, linked to their repositories.",
+    label="SeizuExampleTarget",
+    key="name",
+    properties=("name", "synced_at", "repository_url"),
+    synced=("Target name, repository URL, and when it was last synchronized", "Links to its CodeRepository"),
+    never_synced=("Targets' settings",),
+    read=_read_targets,
+    links=(GraphSyncLink("SEIZU_EXAMPLE_TARGETS", "repository_url", "CodeRepository", "_ont_url"),),
+)
+
+PLUGIN = WorkflowPlugin(
+    name="example",
+    # ... the other fields, as above
+    graph_sync_datasets=[TARGETS],
+)
+```
+
+Queue each change, including a deletion, in the transaction that makes it:
+
+```python
+from reporting.workflow_plugins import database_transaction, enqueue_graph_sync
+
+async with database_transaction() as connection:
+    await connection.execute(sa.text("DELETE FROM plugin_example__targets WHERE name = :name"), {"name": name})
+    await enqueue_graph_sync(connection, "example", "targets", [name])
+```
+
+- **Nothing is copied until an admin enables the dataset.** They decide by `synced` and
+  `never_synced`, so state exactly what is copied. Everyone who can query the graph can read it:
+  leave out secrets, internal locations, and who did what.
+- **`read` returns current records:** those with the given keys, or all of them for `None`. Seizu
+  deletes the node of a record that it leaves out. It runs only in the Temporal worker,
+  must not block the event loop, and is stopped after two minutes.
+- **A new property needs no new consent.** Where the dataset is already enabled, it reaches the graph
+  when the plugin is upgraded. Add only what is no more sensitive than the rest, update `synced`, and
+  name it in the release notes. Offer anything else as a new dataset, which starts disabled.
+- **Only `properties` are copied.** Values are strings, numbers, booleans, `None` or lists of
+  strings. Write times as ISO 8601 strings. The key is a string that is not empty, and no property is named `id`.
+- **The label** is `Seizu`, the plugin's name in CamelCase, and what the record is. Relationship
+  types start with `SEIZU_`.
+- **Links only go to cartography's ontology,** by a property that starts with `_ont_`. Seizu keeps
+  them up to date. Links to `CVE` are not supported.
+- **A missed change is repaired** by the next full check, every hour by default.
+- **Never rename** a dataset, label, key or relationship once released: nothing removes the old
+  nodes.
+- **Document the label, relationship types and ontology properties,** which operators with a
+  [restricted graph user](../install/graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise)
+  must grant.
+
+A plugin that uses this needs a Seizu that has it. An older one does not start.
