@@ -11,9 +11,10 @@ the graph beside cartography's. Workflow plugins can now keep their own database
 tables and offer them to graph sync. This release also stops installing
 `orjson`, which has a critical advisory and no fixed release.
 
-Nothing is removed, and no setting is required. The Temporal worker creates the
-bundled Trivy plugin's tables at startup. See [the upgrade
-notes](docs/root/install/upgrading.md#610).
+**If you run cartography syncs, upgrade the cartography worker to 0.146.0.1
+first:** 0.146.0 refuses syncs from this release. Nothing is removed, and no
+setting is required. The Temporal worker creates the bundled Trivy plugin's
+tables at startup. See [the upgrade notes](docs/root/install/upgrading.md#610).
 
 ### Added
 
@@ -46,7 +47,8 @@ notes](docs/root/install/upgrading.md#610).
 ### Changed
 
 - **The cartography worker and plugin are 0.146.0.1** (#446). The `trivy` module can read
-  its reports from S3, with `CARTOGRAPHY_TRIVY_SOURCE`.
+  its reports from S3, with `CARTOGRAPHY_TRIVY_SOURCE`. The 0.146.0 worker refuses syncs
+  from the new plugin, so upgrade the worker before Seizu.
 - **In `docker-compose.yml`, the cartography worker reads Trivy reports from the
   `trivy_reports` volume** that the new Trivy worker writes, not from
   `.compose/cartography/reports/trivy` (#446).
