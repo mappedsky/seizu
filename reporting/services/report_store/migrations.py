@@ -51,7 +51,7 @@ async def run_schema_migrations(engine: AsyncEngine) -> None:
 
 
 def _tables(connection: Connection) -> set[tuple[str, int | None]]:
-    """Every table's name, with an identity that a table recreated under it does not keep.
+    """The name of every table in the current schema, with an identity that a table recreated under it does not keep.
 
     Only PostgreSQL has the identity.
     """
@@ -73,7 +73,8 @@ async def run_plugin_migrations(engine: AsyncEngine, versions: Path, prefix: str
 
     The revisions have a history of their own, in ``<prefix>alembic_version``. Raises
     ``ValueError``, and changes nothing, if they create, drop or replace a table whose
-    name does not start with ``prefix``. Other changes to such a table are not noticed.
+    name does not start with ``prefix``. Other changes to such a table, and tables in
+    another schema than the current one, are not noticed.
     """
     config = _config(engine)
     # "os" splits on ":" only. The default also splits on spaces and commas.
