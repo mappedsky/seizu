@@ -32,13 +32,14 @@ the tables of the bundled Trivy plugin, in the application database and with Sei
 
 Before you upgrade, check whether you:
 
+- run cartography syncs: replace the worker image with
+  `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1` before you upgrade Seizu. The 0.146.0 worker
+  refuses syncs from Seizu 6.1.0, and the new one also accepts them from 6.0.0;
 - want to scan container images: run the new worker, as in
   [Container Image Scans](trivy-image-scan.html). Without it, nothing changes;
 - want the new Image scans dataset, and graph sync has its own Neo4j user or creates no schema itself:
   add the [new grants](graph-sync.html#a-dedicated-user-for-graph-sync-recommended-on-enterprise) and
   run the schema command again before enabling it;
-- have cartography read Trivy reports from S3: replace the worker image with
-  `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1`;
 - use this repository's `docker-compose.yml` and put your own Trivy reports in
   `.compose/cartography/reports/trivy`: the cartography worker now reads the `trivy_reports` volume
   instead, so copy them there.
