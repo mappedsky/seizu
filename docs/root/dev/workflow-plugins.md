@@ -118,12 +118,18 @@ Rules:
 
 A plugin can keep tables in Seizu's PostgreSQL database. Put
 [Alembic](https://alembic.sqlalchemy.org) revisions in a package of their own, include
-it in the wheel, and name it in the declaration:
+it in the wheel, and name it in the declaration, with the activities that use the tables:
 
 ```python
+def _temporal_activities():
+    from example_plugin.activities import forget_target
+
+    return [forget_target]
+
+
 PLUGIN = WorkflowPlugin(
     name="example",
-    ...,
+    # ... the other fields, as above
     temporal_activities=_temporal_activities,
     database_migrations="example_plugin.migrations",
 )
@@ -163,7 +169,8 @@ async def forget_target(name: str) -> None:
 
 - **Name every table `plugin_<name>__…`,** with the plugin's `name`. That name must then be
   lowercase words joined by single underscores, of at most 32 characters. The Temporal
-  worker refuses to start if a migration creates or drops any other table.
+  worker refuses to start if a migration creates, drops or replaces any other table. It does
+  not notice other changes to one, so don't make any.
 - **The Temporal worker applies new revisions when it starts,** in one transaction, before it
   runs any activity. If one fails, nothing changes and the worker stops with an error naming
   the plugin. Operations that can't run in a transaction, such as

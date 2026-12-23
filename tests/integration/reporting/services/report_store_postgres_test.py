@@ -18,7 +18,7 @@ from reporting import settings
 from reporting.schema.chat import ChatTurnCommand
 from reporting.services.report_store import resource_search, search_indexes
 from reporting.services.report_store import sql as sql_module
-from reporting.services.report_store.migrations import run_plugin_migrations, run_schema_migrations
+from reporting.services.report_store.migrations import _lock, run_plugin_migrations, run_schema_migrations
 from reporting.services.report_store.search_indexes import (
     NAME_COLUMNS,
     SEARCH_COLUMNS,
@@ -353,3 +353,36 @@ async def test_a_plugins_refused_migrations_change_nothing(tmp_path) -> None:
         async with engine.connect() as connection:
             tables = await connection.run_sync(lambda sync: inspect(sync).get_table_names())
         assert set(tables) == {"plugin_one__a", "plugin_one__b", "plugin_one__alembic_version"}
+
+
+async def test_a_plugin_cannot_replace_a_table_under_its_name(tmp_path) -> None:
+    (tmp_path / "0001_step.py").write_text(
+        "import sqlalchemy as sa\nfrom alembic import op\nrevision = '0001'\ndown_revision = None\n"
+        "def upgrade():\n"
+        "    op.drop_table('elsewhere')\n"
+        "    op.create_table('elsewhere', sa.Column('id', sa.Integer))\n"
+    )
+    async with _isolated_engine() as engine:
+        async with engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE elsewhere (id integer)"))
+            await connection.execute(text("INSERT INTO elsewhere VALUES (1)"))
+        with pytest.raises(ValueError, match="replace .'elsewhere'"):
+            await run_plugin_migrations(engine, tmp_path, "plugin_one__")
+        async with engine.connect() as connection:
+            assert await connection.scalar(text("SELECT id FROM elsewhere")) == 1
+
+
+async def test_plugin_migrations_wait_for_seizus_own(tmp_path) -> None:
+    (tmp_path / "0001_step.py").write_text(
+        "import sqlalchemy as sa\nfrom alembic import op\nrevision = '0001'\ndown_revision = None\n"
+        "def upgrade():\n"
+        "    op.create_table('plugin_one__a', sa.Column('id', sa.Integer))\n"
+    )
+    async with _isolated_engine() as engine:
+        async with engine.begin() as connection:
+            await _lock(connection)
+            migration = asyncio.create_task(run_plugin_migrations(engine, tmp_path, "plugin_one__"))
+            await connection.execute(text("CREATE TABLE core_table (id integer)"))
+            await asyncio.sleep(0.5)
+            assert not migration.done()
+        await asyncio.wait_for(migration, 10)

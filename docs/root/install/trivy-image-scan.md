@@ -79,13 +79,14 @@ New vulnerabilities are found in images that have not changed, so scan the image
 - **To spread the work out,** run the workflow more often than images need a new scan, such as every hour with 20. Each run then scans only new images and those that are due.
 - **Any workflow's scan counts,** and so does one of the same digest in another registry. Each activity applies its own number of hours.
 - **0 scans every image at every run.**
+- **The Trivy worker must be running, even if every image is skipped.** Seizu asks it whether each skipped image may still be scanned, so an image from a registry you no longer allow is refused, and its earlier results are not shown.
 - **Images named by tag are always scanned, in full,** because a tag can move to another image. Failed and refused images are tried again at every run.
 
 **Most of those scans don't download the image.** A full scan also saves the image's package list, an SBOM. Until **Full scan after (hours)** has passed since the last full scan, later scans match that list with the current vulnerabilities, which takes well under a second and doesn't contact the registry.
 
 - **The default is 160,** for a full scan each week. One is still needed now and then, because a newer Trivy can detect packages that an older one missed.
 - **0 scans every image in full.**
-- **An image without a usable SBOM is scanned in full,** such as after the files are lost.
+- **An image without a usable SBOM is scanned in full,** such as after the files are lost. If an SBOM can't be saved, the report still is, and the worker logs an error.
 - This needs Trivy worker `0.77.0.1` or later. An older one scans in full every time.
 
 SBOMs are kept beside the reports, as `.cdx` files that cartography ignores, unless you set `TRIVY_SBOM_LOCATION` on the worker. Limit who can write there: whoever can change an SBOM can hide vulnerabilities.
@@ -142,7 +143,7 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 | `the Trivy worker cannot write to its …` | The worker's access to `TRIVY_RESULTS_LOCATION`. A directory must be writable by uid 10001 |
 | `Trivy exited 1: … UNAUTHORIZED` | The worker's credentials for that registry |
 | Images are `skipped`, or scanned only every other run | They were scanned less than **Rescan after (hours)** ago. Lower it, or use 0 to scan them all |
-| `images_from_sbom` stays 0 | The worker is older than `0.77.0.1`, can't read `TRIVY_SBOM_LOCATION` (its log says so), images are named by tag, or **Full scan after (hours)** is 0 or has passed |
+| `images_from_sbom` stays 0 | The worker is older than `0.77.0.1`, can't read or write `TRIVY_SBOM_LOCATION` (its log says so), images are named by tag, or **Full scan after (hours)** is 0 or has passed |
 | Findings disappeared from the graph | The reports of skipped images are gone from the results location. Run the scan once with **Rescan after (hours)** at 0, and keep reports for longer |
 | The scan works, but the graph has no findings | Images are named by digest, are in the graph, and cartography's `trivy` module reads the same location (`CARTOGRAPHY_TRIVY_SOURCE`) |
 

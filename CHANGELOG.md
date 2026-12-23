@@ -13,8 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cartography's `trivy` module can load them into the graph. It is a bundled workflow
   plugin, `seizu-trivy-worker-plugin`, and needs the separate
   `ghcr.io/mappedsky/seizu-trivy-worker` image, which holds the registry credentials.
-  An image scanned within the last 20 hours is skipped, and one scanned in full within
-  the last 160 is scanned from its saved SBOM, without downloading it; **Rescan after
+  An image named by digest is skipped if it was scanned within the last 20 hours, and
+  scanned from its saved SBOM, without downloading it, if it was scanned in full within
+  the last 160. One named by tag is scanned in full at every run. **Rescan after
   (hours)**, **Full scan after (hours)** and their `TRIVY_` settings change that.
   See [container image scans](docs/root/install/trivy-image-scan.md).
 - **Workflow plugins can keep tables in Seizu's database.** A plugin names a package of
