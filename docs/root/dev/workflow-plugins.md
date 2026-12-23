@@ -114,6 +114,34 @@ Rules:
 - **Read your own settings** from environment variables with a prefix of your
   own.
 
+## Trying it in the dev stack
+
+Seizu's dev stack can run a plugin from its checkout, without a release or a change to
+`pyproject.toml`:
+
+```bash
+make plugin_enable PLUGIN=../example-seizu-plugin
+make down && make up
+```
+
+The web service and the Temporal worker then use the checkout, in place of an installed
+version of the same distribution if there is one. Several plugins can be enabled at once.
+After an edit, run `make plugin_reload`, which restarts both. After changing the plugin's
+name, version or entry points, enable it again.
+
+- The plugin runs with the dependencies the image has. One that needs others stops both
+  services with an import error.
+- Tests run through `docker compose run` use the checkout too.
+- An activity worker with an image of its own, such as Trivy's or cartography's, keeps the
+  plugin version in that image. To change it as well, build that image and name it in
+  `TRIVY_WORKER_IMAGE` or `CARTOGRAPHY_WORKER_IMAGE`.
+- The checkout's [database migrations](#storing-data) are applied to the dev database. The
+  Temporal worker does not start with a version of the plugin that lacks one of them, so
+  before going back, drop the plugin's tables, which deletes their data.
+
+`make plugin_disable PLUGIN=../example-seizu-plugin` goes back to the installed version, and
+`make plugin_disable` does so for every plugin. Run `make down && make up` to apply it.
+
 ## Storing data
 
 A plugin can keep tables in Seizu's PostgreSQL database. Put

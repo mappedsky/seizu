@@ -110,6 +110,7 @@ make auth_enable / auth_disable                   # local Authentik
 make external_mcp_enable / external_mcp_disable   # dev MCP servers behind the local Pomerium gateway
 make kms_enable / kms_disable                     # local KMS emulator for session + vault encryption
 make s3_enable / s3_disable                       # Trivy reports through a local S3 server
+make plugin_enable PLUGIN=<dir> / plugin_disable / plugin_reload   # run a workflow plugin's local checkout
 make reseal_vault                                 # re-seal vault rows under the current key
 make apoc_enable / apoc_disable                   # APOC for validator deep testing
 make neo4j_current / neo4j_latest / arcadedb      # the dev graph database (then make down && make up)
@@ -322,7 +323,8 @@ exported name changes incompatibly
 ([WF-025](docs/root/dev/decisions/wf/wf-025.md)). A plugin may keep its own
 `plugin_<name>__` tables, migrated by the Temporal worker
 ([WF-028](docs/root/dev/decisions/wf/wf-028.md)). Docs:
-`docs/root/dev/workflow-plugins.md`.
+`docs/root/dev/workflow-plugins.md`. To try an unreleased one, `make plugin_enable PLUGIN=<dir>`
+(`scripts/dev_plugins.py`) runs its checkout in place of the installed version.
 
 Housekeeping jobs (session reap, remediation reconcile, graph sync) run on
 fixed-id Schedules built and reconciled by `services/fixed_schedules.py`; each

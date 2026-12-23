@@ -22,6 +22,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Alembic revisions, which the Temporal worker applies at startup, and its activities use
   the tables through `database_transaction()`. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#storing-data).
+- **Run a workflow plugin from its checkout in the dev stack** with
+  `make plugin_enable PLUGIN=<directory>`, before it is released. See
+  [workflow plugins](docs/root/dev/workflow-plugins.md#trying-it-in-the-dev-stack).
 
 ### Changed
 
