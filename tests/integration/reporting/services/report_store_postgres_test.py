@@ -378,11 +378,18 @@ async def test_plugin_migrations_wait_for_seizus_own(tmp_path) -> None:
         "def upgrade():\n"
         "    op.create_table('plugin_one__a', sa.Column('id', sa.Integer))\n"
     )
+    # Another session, waiting for a lock that this one holds.
+    waiting = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        " AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+    )
     async with _isolated_engine() as engine:
         async with engine.begin() as connection:
             await _lock(connection)
             migration = asyncio.create_task(run_plugin_migrations(engine, tmp_path, "plugin_one__"))
             await connection.execute(text("CREATE TABLE core_table (id integer)"))
-            await asyncio.sleep(0.5)
-            assert not migration.done()
+            async with asyncio.timeout(10):
+                while not await connection.scalar(waiting):
+                    assert not migration.done()
+                    await asyncio.sleep(0.05)
         await asyncio.wait_for(migration, 10)
