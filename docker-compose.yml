@@ -1219,7 +1219,7 @@ services:
   # Scans container images for the trivy_image_scan activity. The image is built in
   # mappedsky/seizu-trivy-worker.
   seizu-trivy-worker:
-    image: ${TRIVY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-trivy-worker:0.77.0}
+    image: ${TRIVY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-trivy-worker:0.77.0.1}
     restart: on-failure
     init: true
     read_only: true
