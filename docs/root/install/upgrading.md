@@ -25,6 +25,24 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
+## 6.1.0
+
+No setting is required, and Seizu's own schema does not change. At startup, the Temporal worker creates
+the tables of the bundled Trivy plugin, in the application database and with Seizu's own database user.
+
+Before you upgrade, check whether you:
+
+- want to scan container images: run the new worker, as in
+  [Container Image Scans](trivy-image-scan.html). Without it, nothing changes;
+- want the new Image scans dataset, and graph sync has its own Neo4j user or creates no schema itself:
+  add the [new grants](graph-sync.html#a-dedicated-user-for-graph-sync-recommended-on-enterprise) and
+  run the schema command again before enabling it;
+- have cartography read Trivy reports from S3: replace the worker image with
+  `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1`;
+- use this repository's `docker-compose.yml` and put your own Trivy reports in
+  `.compose/cartography/reports/trivy`: the cartography worker now reads the `trivy_reports` volume
+  instead, so copy them there.
+
 ## 6.0.0
 
 Seven additive schema migrations (`0016` to `0022`) apply at startup. The first start also indexes the
