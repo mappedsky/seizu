@@ -68,6 +68,7 @@ from reporting.temporal_workflows.cve_repo_report import CveRepoReportWorkflow
 from reporting.temporal_workflows.graph_sync import GraphSyncWorkflow
 from reporting.temporal_workflows.plugin_loader import (
     check_workflow_plugins,
+    migrate_plugin_databases,
     plugin_temporal_activities,
     plugin_temporal_workflows,
 )
@@ -91,6 +92,8 @@ async def _run_worker() -> None:
     check_workflow_plugins()
     plugin_workflows = plugin_temporal_workflows()
     async with chat_worker_resources():
+        # After the report store's own migrations, and before any activity runs.
+        await migrate_plugin_databases()
         await scheduled_query_modules.load_modules()
         # The worker uses the vault only, so its role need not reach the
         # session purpose.

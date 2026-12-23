@@ -41,6 +41,9 @@ Primary code: `reporting/temporal_workflows/`,
 | [WF-025](wf/wf-025.md) | Workflow plugins are entry points against a small versioned API, and an unusable one stops startup |
 | [WF-026](wf/wf-026.md) | Cartography sync is a workflow plugin that its worker also installs |
 | [WF-027](wf/wf-027.md) | The Trivy worker decides which registries are scanned and where reports go |
+| [WF-028](wf/wf-028.md) | A workflow plugin's tables are its own, in Seizu's database, with their own Alembic history |
+| [WF-029](wf/wf-029.md) | An image scanned recently is skipped, by digest, using records Seizu keeps |
+| [WF-030](wf/wf-030.md) | An image due again is matched from its saved SBOM, and pulled again only now and then |
 <!-- /decision-index -->
 
 ```{toctree}

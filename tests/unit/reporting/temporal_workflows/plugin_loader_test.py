@@ -260,6 +260,12 @@ def test_the_bundled_trivy_plugin_loads(monkeypatch):
     assert definition["input_required"] is True
     # No registry, credential or results location: those are the worker's (WF-027).
     fields = {f["name"] for f in definition["config_fields"]}
-    assert fields == {"timeout_minutes", "max_rows", "query_return_attribute"}
+    assert fields == {
+        "timeout_minutes",
+        "rescan_after_hours",
+        "full_scan_after_hours",
+        "max_rows",
+        "query_return_attribute",
+    }
     names = {workflow._Definition.must_from_class(cls).name for cls in plugin_loader.plugin_temporal_workflows()}
     assert "trivy_image_scan" in names

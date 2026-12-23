@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The `trivy_image_scan` activity scans container images for vulnerabilities with [Trivy](https://trivy.dev). A [workflow](workflows.html) query names the images, such as those cartography found in your registries, and a dedicated container downloads and scans each one. Its reports go to one location that you configure, where cartography can load them into the graph.
+The `trivy_image_scan` activity scans container images for vulnerabilities with [Trivy](https://trivy.dev). A [workflow](workflows.html) query names the images, such as those cartography found in your registries, and a dedicated container downloads and scans each one. Later scans can check the package list of the last download, without the registry. The reports go to one location that you configure, where cartography can load them into the graph.
 
 ## Architecture
 
@@ -48,7 +48,7 @@ There is one location for all scans, set on the worker. Workflows can't choose i
 
 | Location | Use it when |
 |---|---|
-| `s3://bucket/prefix` | You run on AWS, or on more than one host. Give the worker only `s3:PutObject` under that prefix, and set `TRIVY_RESULTS_S3_BUCKET_OWNER` to the bucket's account |
+| `s3://bucket/prefix` | You run on AWS, or on more than one host. Give the worker only `s3:PutObject` and `s3:GetObject` under that prefix, and set `TRIVY_RESULTS_S3_BUCKET_OWNER` to the bucket's account |
 | An absolute path | Everything runs on one host, or your cluster has volumes that several pods can mount |
 
 Each image digest has one report there, which the last scan to finish replaces. An image mirrored in several registries therefore has one report, not one for each. Use a prefix or directory for nothing else, and limit who can write to it: cartography believes what it finds there.
@@ -63,13 +63,35 @@ Each image digest has one report there, which the last scan to finish replaces. 
    RETURN DISTINCT {image: tag.repo_uri + '@' + image.digest} AS details
    ```
 
-3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image.
+3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image, and **Rescan after** and **Full scan after (hours)** say [when to scan an image again](#choosing-when-to-scan-an-image-again).
 
-- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform. An image named by tag is also downloaded in full at every scan; one named by digest is not, while the worker keeps its cache.
+- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform. An image named by tag is also downloaded in full at every scan; one named by digest is not, once it has an SBOM.
 - **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
-The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
+The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. `images_from_sbom` counts the images scanned from their SBOM. A skipped image is listed, and counted, with the vulnerabilities of its last scan and its time in `scanned_at`. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
+
+### Choosing when to scan an image again
+
+New vulnerabilities are found in images that have not changed, so scan the images you use again and again, but not at every run. Seizu records each completed scan, and skips an image scanned within the last **Rescan after (hours)**.
+
+- **Set it a few hours below the time between runs.** An image's scan finishes some time after its run starts, so with a daily run and 24 hours, each image would be scanned only every second day. The default is 20, for a daily run. For weekly scans, use about 160.
+- **To spread the work out,** run the workflow more often than images need a new scan, such as every hour with 20. Each run then scans only new images and those that are due.
+- **Any workflow's scan counts,** and so does one of the same digest in another registry. Each activity applies its own number of hours.
+- **0 scans every image at every run.**
+- **The Trivy worker must be running, even if every image is skipped.** Seizu asks it whether each skipped image may still be scanned, so an image from a registry you no longer allow is refused, and its earlier results are not shown.
+- **Images named by tag are always scanned, in full,** because a tag can move to another image. Failed and refused images are tried again at every run.
+
+**Most of those scans don't download the image.** A full scan also saves the image's package list, an SBOM. Until **Full scan after (hours)** has passed since the last full scan, later scans match that list with the current vulnerabilities, which takes well under a second and doesn't contact the registry.
+
+- **The default is 160,** for a full scan each week. One is still needed now and then, because a newer Trivy can detect packages that an older one missed.
+- **0 scans every image in full.**
+- **An image without a usable SBOM is scanned in full,** such as after the files are lost. If an SBOM can't be saved, the report still is, and the worker logs an error.
+- This needs Trivy worker `0.77.0.1` or later. An older one scans in full every time.
+
+SBOMs are kept beside the reports, as `.cdx` files that cartography ignores, unless you set `TRIVY_SBOM_LOCATION` on the worker. Limit who can write there: whoever can change an SBOM can hide vulnerabilities.
+
+**Keep reports longer than the rescan time.** A skipped image gets no new report, and cartography removes the findings of an image whose report is gone. After you change `TRIVY_RESULTS_LOCATION`, or lose the reports, run the scan once with 0.
 
 ## Loading the results into the graph
 
@@ -80,7 +102,7 @@ Cartography's `trivy` module reads every report in the location, and attaches fi
    - **A directory:** mount it at `/etc/cartography/reports/trivy`, read-only.
 2. In a stage after the scan, add a `cartography_sync` activity with the `trivy` module.
 
-Reports of images you no longer scan stay in the location. For S3, expire them with a lifecycle rule, well above the time between scans.
+Reports of images you no longer scan stay in the location. For S3, expire them with a lifecycle rule, well above the time between runs and the [rescan time](#choosing-when-to-scan-an-image-again), and SBOMs well above the time between full scans.
 
 ## Settings
 
@@ -90,6 +112,8 @@ On Seizu's **web service** and **Temporal worker**:
 |---|---|---|
 | `TRIVY_TASK_QUEUE` | `seizu-trivy` | The task queue the Trivy worker polls |
 | `TRIVY_SCAN_TIMEOUT_SECONDS` | `900` | Default limit for one image |
+| `TRIVY_RESCAN_AFTER_HOURS` | `20` | Default for how recent a scan must be to skip its image. `0` skips none, and `8760` is the most |
+| `TRIVY_FULL_SCAN_AFTER_HOURS` | `160` | Default for how recent a full scan must be to scan an image from its SBOM. `0` scans every image in full, and `8760` is the most |
 | `TRIVY_PARALLEL_SCANS` | `1` | Scans one activity hands out at once. Each worker runs one at a time, so set it to the number of workers |
 | `TRIVY_QUEUE_WAIT_SECONDS` | `1800` | How long a scan waits for a free worker. The whole scan then fails |
 | `TRIVY_SCAN_RETRY_ATTEMPTS` | `3` | Attempts for one image. Each comes after all others had their turn, with a growing wait. A refused image is never retried |
@@ -102,7 +126,7 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 - **Only images in registries you list are scanned.** Trivy sends credentials to the registry an image names, so the worker checks every image against `TRIVY_ALLOWED_REGISTRIES` and refuses the rest.
 - **That list does not limit connections.** A registry tells Trivy where to sign in and where to download layers. Limit what the worker can reach with an egress proxy, a network policy or a security group. [Its README](https://github.com/mappedsky/seizu-trivy-worker#network-access) lists the hosts it needs.
 - **Workflow authors choose images only,** not Trivy's options, credentials or where reports go.
-- **Images are untrusted.** Give the worker read access to registries, write access to the results, and nothing more.
+- **Images are untrusted.** Give the worker read access to registries, write access to the results, read and write access to SBOMs, and nothing more.
 - **Permissions:** creating and editing workflows needs `scheduled_queries:write`.
 
 ## Troubleshooting
@@ -118,12 +142,15 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 | `The input has no rows to scan` | The query returns each row as a map named `details` |
 | `the Trivy worker cannot write to its …` | The worker's access to `TRIVY_RESULTS_LOCATION`. A directory must be writable by uid 10001 |
 | `Trivy exited 1: … UNAUTHORIZED` | The worker's credentials for that registry |
+| Images are `skipped`, or scanned only every other run | They were scanned less than **Rescan after (hours)** ago. Lower it, or use 0 to scan them all |
+| `images_from_sbom` stays 0 | The worker is older than `0.77.0.1`, can't read or write `TRIVY_SBOM_LOCATION` (its log says so), images are named by tag, or **Full scan after (hours)** is 0 or has passed |
+| Findings disappeared from the graph | The reports of skipped images are gone from the results location. Run the scan once with **Rescan after (hours)** at 0, and keep reports for longer |
 | The scan works, but the graph has no findings | Images are named by digest, are in the graph, and cartography's `trivy` module reads the same location (`CARTOGRAPHY_TRIVY_SOURCE`) |
 
 ## Local development
 
 `make up` starts the published worker image as `seizu-trivy-worker`. It may scan public images from Docker Hub, GitHub and Amazon ECR Public, and writes to a volume that the cartography worker reads. It is on a network with Temporal and the local S3 server but not the databases; the network does not restrict it otherwise, so it can still reach the internet and ports published on your machine. Its `/tmp` is in memory, so images over 2 GB are refused; raise `TRIVY_MAX_IMAGE_SIZE` and `TRIVY_TMP_SIZE` together to scan them. For private registries, set `TRIVY_ALLOWED_REGISTRIES` in `.env` and put the credentials in `.compose/trivy/worker.env`.
 
-To send the reports through S3 instead, run `make s3_enable && make down && make up`. It starts a local S3 server ([moto](https://docs.getmoto.org)) and points both workers at the same bucket. It keeps reports in memory and accepts any credentials, so it does not test IAM permissions. While it is on, don't run cartography's `aws` module: its S3 calls go to the local server too. `make s3_disable` goes back to the volume.
+To send the reports through S3 instead, run `make s3_enable && make down && make up`. It starts a local S3 server ([moto](https://docs.getmoto.org)) and points both workers at the same bucket. It keeps reports in memory, so after a restart scan once with **Rescan after (hours)** at 0. It accepts any credentials, so it does not test IAM permissions. While it is on, don't run cartography's `aws` module: its S3 calls go to the local server too. `make s3_disable` goes back to the volume.
 
 To try a local build of the worker's repository, set `TRIVY_WORKER_IMAGE` in `.env`.
