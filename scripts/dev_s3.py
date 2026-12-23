@@ -22,10 +22,10 @@ BASE = "docker-compose.yml"
 OVERLAY = "docker-compose.s3.yml"
 
 
-def compose_file(current: str, enabled: bool) -> str:
+def compose_file(current: str, enabled: bool, overlay: str = OVERLAY) -> str:
     """``COMPOSE_FILE`` with the overlay added last, or removed."""
-    files = [name for name in (current or BASE).split(":") if name and name != OVERLAY]
-    return ":".join([*files, OVERLAY] if enabled else files)
+    files = [name for name in (current or BASE).split(":") if name and name != overlay]
+    return ":".join([*files, overlay] if enabled else files)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -38,8 +38,8 @@ def _write_private(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def switch(enabled: bool) -> bool:
-    """Update .env; False when it already had the setting."""
+def switch(enabled: bool, overlay: str = OVERLAY) -> bool:
+    """List the overlay in .env, or not; False when it already was so."""
     if not ENV_FILE.exists():
         _write_private(ENV_FILE, EXAMPLE_FILE.read_text())
     text = ENV_FILE.read_text()
@@ -47,7 +47,7 @@ def switch(enabled: bool) -> bool:
     # The first uncommented line, as Compose's other switches write it.
     index = next((i for i, line in enumerate(lines) if line.partition("=")[0].strip() == KEY), None)
     current = lines[index].partition("=")[2] if index is not None else ""
-    wanted = compose_file(current, enabled)
+    wanted = compose_file(current, enabled, overlay)
     if wanted == (current or BASE):
         return False
     if index is None:

@@ -30,6 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [new grants](docs/root/install/graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise)
   and run the schema command again before enabling it. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#offering-data-to-graph-sync).
+- **Run a workflow plugin from its checkout in the dev stack** with
+  `make plugin_enable PLUGIN=<directory>`, before it is released. See
+  [workflow plugins](docs/root/dev/workflow-plugins.md#trying-it-in-the-dev-stack).
 
 ### Changed
 
