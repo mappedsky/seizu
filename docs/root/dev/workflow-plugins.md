@@ -241,7 +241,11 @@ async with database_transaction() as connection:
   `never_synced`, so state exactly what is copied. Everyone who can query the graph can read it:
   leave out secrets, internal locations, and who did what.
 - **`read` returns current records:** those with the given keys, or all of them for `None`. Seizu
-  deletes the node of a record that it leaves out. It runs only in the Temporal worker.
+  deletes the node of a record that it leaves out. It runs only in the Temporal worker,
+  must not block the event loop, and is stopped after two minutes.
+- **A new property needs no new consent.** Where the dataset is already enabled, it reaches the graph
+  when the plugin is upgraded. Add only what is no more sensitive than the rest, update `synced`, and
+  name it in the release notes. Offer anything else as a new dataset, which starts disabled.
 - **Only `properties` are copied.** Values are strings, numbers, booleans, `None` or lists of
   strings. Write times as ISO 8601 strings. The key is a string that is not empty, and no property is named `id`.
 - **The label** is `Seizu`, the plugin's name in CamelCase, and what the record is. Relationship

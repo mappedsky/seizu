@@ -3,6 +3,7 @@
 import re
 from unittest.mock import AsyncMock, patch
 
+import neo4j.exceptions
 import pytest
 
 from reporting.services.graph_engine import GraphEngine
@@ -170,6 +171,24 @@ async def test_ensure_schema_follows_the_engine(mocker):
     await graph.ensure_schema()
     sent = [call.args[0][0][0] for call in run_write.await_args_list]
     assert sent == list(_GENERATED.constraints_and_indexes)
+
+
+async def test_only_an_error_in_seizus_own_schema_stops_a_pass(mocker):
+    failing = "seizu_exampletarget_key"
+    sent = []
+
+    async def run_write(statements):
+        sent.append(statements[0][0])
+        if failing in sent[-1]:
+            raise neo4j.exceptions.ClientError("duplicate values")
+
+    mocker.patch.object(graph.neo4j_client, "run_write", side_effect=run_write)
+    mocker.patch("reporting.settings.GRAPH_DB_ENGINE", "neo4j")
+    await graph.ensure_schema()
+    assert sent == list(_SCHEMA)
+    failing = "seizu_report_key"
+    with pytest.raises(neo4j.exceptions.ClientError):
+        await graph.ensure_schema()
 
 
 def test_the_schema_command_prints_the_engine_it_is_asked_for(capsys, mocker):

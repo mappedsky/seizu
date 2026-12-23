@@ -17,12 +17,15 @@ installed workflow plugins, from names fixed in code only: nothing a user writes
 reaches the Cypher text, and a plugin writes none of its own (WF-031).
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from typing import Any
+
+import neo4j.exceptions
 
 from reporting import settings
 from reporting.services import graph_engine
@@ -31,6 +34,8 @@ from reporting.services.graph_engine import GraphEngine
 from reporting.services.graph_sync import neo4j_client
 from reporting.services.graph_sync.datasets import plugin_datasets
 from reporting.services.graph_sync.projection import NodeProjection
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -184,7 +189,10 @@ def schema_statements(engine: GraphEngine) -> tuple[str, ...]:
     and needs none: it creates the type with the first relationship written, for
     any user its group lets write that type (GE-004).
     """
-    generated = statements()
+    return _schema_statements(engine, statements())
+
+
+def _schema_statements(engine: GraphEngine, generated: "Statements") -> tuple[str, ...]:
     if engine is GraphEngine.ARCADEDB:
         return generated.constraints_and_indexes
     return generated.constraints_and_indexes + tuple(
@@ -523,13 +531,23 @@ async def ensure_schema() -> None:
     """Create graph sync's constraints and indexes; idempotent.
 
     Skipped when ``GRAPH_SYNC_MANAGE_SCHEMA`` is off, for deployments that give
-    graph sync no schema privilege and create these with another identity.
+    graph sync no schema privilege and create these with another identity. An error in a
+    workflow plugin's part is logged only, so that it does not stop Seizu's own datasets.
     """
     if not settings.GRAPH_SYNC_MANAGE_SCHEMA:
         return
-    for statement in schema_statements(graph_engine.configured_engine()):
-        # One transaction each: Neo4j refuses schema changes mixed with others.
-        await neo4j_client.run_write([(statement, {})])
+    engine = graph_engine.configured_engine()
+    own = frozenset(_schema_statements(engine, generate(tuple(NODE_SPECS.values()))))
+    for statement in schema_statements(engine):
+        try:
+            # One transaction each: Neo4j refuses schema changes mixed with others.
+            await neo4j_client.run_write([(statement, {})])
+        except neo4j.exceptions.AuthError:
+            raise
+        except neo4j.exceptions.Neo4jError:
+            if statement in own:
+                raise
+            logger.exception("graph sync: a workflow plugin's schema statement failed: %s", statement)
 
 
 async def upsert_instance() -> None:

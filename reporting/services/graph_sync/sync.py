@@ -12,9 +12,11 @@ not taken, and the next pass applies it. A change to a disabled dataset is
 discarded, because disabling queued a purge of the whole dataset already.
 """
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import neo4j.exceptions
 
@@ -154,9 +156,29 @@ async def _sync_remediation(remediation_id: str) -> None:
     await _write("SeizuRemediation", remediation_id, project_remediation(pull_request))
 
 
+#: How long a workflow plugin may take to read its records, once. All datasets share a pass.
+_PLUGIN_READ_SECONDS = 120.0
+
+
+class PluginReadTimeout(Exception):
+    """A workflow plugin did not return its records in time."""
+
+
+async def _read_plugin_records(dataset: str, keys: Sequence[str] | None) -> Sequence[Mapping[str, Any]]:
+    try:
+        async with asyncio.timeout(_PLUGIN_READ_SECONDS) as limit:
+            return await plugin_datasets()[dataset].read(keys)
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise
+        raise PluginReadTimeout(
+            f"The workflow plugin did not return its records within {_PLUGIN_READ_SECONDS:g} seconds"
+        ) from exc
+
+
 async def _sync_plugin_record(dataset: str, key: str) -> None:
     definition = plugin_datasets()[dataset]
-    records = [r for r in await definition.read([key]) if r.get(definition.key) == key]
+    records = [r for r in await _read_plugin_records(dataset, [key]) if r.get(definition.key) == key]
     projection = project_plugin_record(dataset, definition, records[0]) if records else None
     await _write(definition.label, key, projection)
 
@@ -244,8 +266,9 @@ async def _reconcile_remediations() -> int:
 
 async def _reconcile_plugin_dataset(dataset: str) -> int:
     definition = plugin_datasets()[dataset]
-    records = [project_plugin_record(dataset, definition, record) for record in await definition.read(None)]
-    return await _reconcile_label(definition.label, dataset, records)
+    records = await _read_plugin_records(dataset, None)
+    projections = [project_plugin_record(dataset, definition, record) for record in records]
+    return await _reconcile_label(definition.label, dataset, projections)
 
 
 _DATASET_RECONCILE: dict[str, Callable[[], Awaitable[int]]] = {
@@ -284,10 +307,10 @@ async def reconcile_dataset(dataset: str, enabled: bool) -> int:
         raise
     except Exception as exc:
         await report_store.record_graph_sync_reconcile(
-            dataset, _now().isoformat(), None, str(exc) or type(exc).__name__
+            dataset, _now().isoformat(), None, str(exc) or type(exc).__name__, enabled=enabled
         )
         raise
-    await report_store.record_graph_sync_reconcile(dataset, _now().isoformat(), count, None)
+    await report_store.record_graph_sync_reconcile(dataset, _now().isoformat(), count, None, enabled=enabled)
     return count
 
 
@@ -365,7 +388,12 @@ async def run_pass() -> GraphSyncPassResult:
 
     applied: list[int] = []
     failed: dict[str, list[GraphSyncEvent]] = {}
+    # Datasets whose plugin did not answer: the rest of their changes would each wait as long.
+    timed_out: dict[str, str] = {}
     for (entity_type, entity_id), group in ordered:
+        if entity_type in timed_out:
+            failed[timed_out[entity_type]].extend(group)
+            continue
         try:
             await _apply(entity_type, entity_id, states)
         except GRAPH_UNAVAILABLE as exc:
@@ -375,6 +403,8 @@ async def run_pass() -> GraphSyncPassResult:
         except Exception as exc:
             logger.exception("graph sync: applying %s %s failed", entity_type, entity_id)
             failed.setdefault(str(exc) or type(exc).__name__, []).extend(group)
+            if entity_type != "dataset" and isinstance(exc, PluginReadTimeout):
+                timed_out[entity_type] = str(exc)
         else:
             applied.extend(e.event_id for e in group)
             if entity_type == "dataset":

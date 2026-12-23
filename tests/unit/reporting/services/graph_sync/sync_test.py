@@ -1,6 +1,8 @@
 """A graph sync pass: what it writes, deletes, discards, retries and gives up on."""
 
+import asyncio
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -528,3 +530,28 @@ async def test_a_removed_plugins_changes_are_dropped_and_its_dataset_left_alone(
     assert (result.events_applied, result.events_failed, result.aborted) == (2, 0, None)
     for name in ("upsert", "delete", "purge"):
         fx.graph[name].assert_not_awaited()
+
+
+async def test_a_plugin_that_does_not_answer_holds_up_only_its_own_changes(harness, targets, mocker):
+    calls = 0
+
+    async def read(keys):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(60)
+
+    (dataset,) = sync.plugin_datasets().values()
+    mocker.patch.object(sync, "plugin_datasets", return_value={"example__targets": replace(dataset, read=read)})
+    mocker.patch.object(sync, "_PLUGIN_READ_SECONDS", 0.01)
+    changes = [_event(i, "example__targets", str(i)) for i in range(1, 4)]
+    fx = harness([*changes, _event(9, "report", "r1")], [_state("reports"), _state("example__targets")])
+    result = await sync.run_pass()
+    assert (calls, result.events_applied, result.events_failed, result.aborted) == (1, 1, 3, None)
+    assert fx.upserted("SeizuReport") == ["r1"]
+    # Nor does it keep a purge of another dataset from running.
+    fx = harness(
+        [_event(1, "dataset", "example__targets"), _event(2, "dataset", "reports")],
+        [_state("reports", enabled=False), _state("example__targets")],
+    )
+    await sync.run_pass()
+    fx.graph["purge"].assert_awaited_once_with("SeizuReport", "reports")

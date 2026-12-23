@@ -129,6 +129,10 @@ them. The dev ArcadeDB runs in test mode, so that its error messages reach you w
 Seizu. Each engine keeps its own volume, so switching loses no data; run the `make sync_*` targets to
 fill a new one.
 
+What each ArcadeDB user may do is in `.compose/arcadedb/config/server-groups.json`, which `make up`
+copies from `.config/dev/arcadedb/` only once. When an update of Seizu changes the original, compare
+the two, copy the changes, and restart with `make down && make up`.
+
 `make test_graph_live` runs the validator's and the per-engine integration tests against whichever
 engine is selected. CI runs them on Neo4j 5.26, the newest Neo4j tested, and ArcadeDB. The tests that
 check what graph sync's and cartography's users may do get those users from

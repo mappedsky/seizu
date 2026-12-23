@@ -97,7 +97,8 @@ class GraphSyncDataset:
     # The current records with these keys, or every record for None. Leave out those that
     # do not exist or must not be in the graph: their nodes are deleted. Values are
     # strings, numbers, booleans, None or lists of strings. Called only in the Temporal
-    # worker, so import the code that reads the database inside it.
+    # worker, so import the code that reads the database inside it. Stopped after two
+    # minutes, and must not block the event loop.
     read: Callable[[Sequence[str] | None], Awaitable[Sequence[Mapping[str, Any]]]]
     links: Sequence[GraphSyncLink] = ()
 
@@ -146,7 +147,7 @@ async def enqueue_graph_sync(connection: AsyncConnection, plugin: str, dataset: 
 
     Call it with the connection of the :func:`database_transaction` that changes them, so
     both are committed or neither is. Graph sync then reads the records again. Does nothing
-    while graph sync is off.
+    while graph sync is off. Raises :class:`ValueError` for a key that is not a string or is empty.
     """
     from reporting.services.report_store.sql import enqueue_graph_sync_keys
 

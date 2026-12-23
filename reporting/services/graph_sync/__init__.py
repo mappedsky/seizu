@@ -44,7 +44,7 @@ async def graph_readers() -> list[str]:
 def _purge_pending(state: GraphSyncDatasetState | None) -> bool:
     """Disabled after being enabled, and no purge has yet confirmed the graph empty.
 
-    A failed purge leaves the last count in place, so this stays true until one succeeds.
+    Disabling clears the count, and only a purge that succeeds sets it again.
     """
     if state is None or state.enabled or state.acknowledged_at is None:
         return False

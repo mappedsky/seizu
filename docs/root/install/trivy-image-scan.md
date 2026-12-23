@@ -80,7 +80,7 @@ New vulnerabilities are found in images that have not changed, so scan the image
 - **Any workflow's scan counts,** and so does one of the same digest in another registry. Each activity applies its own number of hours.
 - **0 scans every image at every run.**
 - **The Trivy worker must be running, even if every image is skipped.** Seizu asks it whether each skipped image may still be scanned, so an image from a registry you no longer allow is refused, and its earlier results are not shown.
-- **Images named by tag are always scanned, in full,** because a tag can move to another image. Failed and refused images are tried again at every run.
+- **Images named by tag are always scanned, in full,** because a tag can move to another image. A failed or refused scan does not count as recent, so an image is tried again at every run until a scan completes. If its last completed scan is still recent, such as after a forced rescan fails, it is skipped until that one is due.
 
 **Most of those scans don't download the image.** A full scan also saves the image's package list, an SBOM. Until **Full scan after (hours)** has passed since the last full scan, later scans match that list with the current vulnerabilities, which takes well under a second and doesn't contact the registry.
 
