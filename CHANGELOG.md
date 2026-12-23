@@ -4,11 +4,20 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [6.1.0] - 2026-12-23
+
+Scan container images for vulnerabilities with Trivy, and load the results into
+the graph beside cartography's. Workflow plugins can now keep their own database
+tables and offer them to graph sync. This release also stops installing
+`orjson`, which has a critical advisory and no fixed release.
+
+Nothing is removed, and no setting is required. The Temporal worker creates the
+bundled Trivy plugin's tables at startup. See [the upgrade
+notes](docs/root/install/upgrading.md#610).
 
 ### Added
 
-- **Scan container images with Trivy.** The new `trivy_image_scan` workflow activity
+- **Scan container images with Trivy** (#446, #449). The new `trivy_image_scan` workflow activity
   scans the images a query returns and writes their reports to S3 or a directory, where
   cartography's `trivy` module can load them into the graph. It is a bundled workflow
   plugin, `seizu-trivy-worker-plugin`, and needs the separate
@@ -18,11 +27,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the last 160. One named by tag is scanned in full at every run. **Rescan after
   (hours)**, **Full scan after (hours)** and their `TRIVY_` settings change that.
   See [container image scans](docs/root/install/trivy-image-scan.md).
-- **Workflow plugins can keep tables in Seizu's database.** A plugin names a package of
+- **Workflow plugins can keep tables in Seizu's database** (#449). A plugin names a package of
   Alembic revisions, which the Temporal worker applies at startup, and its activities use
   the tables through `database_transaction()`. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#storing-data).
-- **Graph sync can copy workflow plugins' records.** A plugin declares datasets of its own
+- **Graph sync can copy workflow plugins' records** (#452). A plugin declares datasets of its own
   tables, which an admin enables on the Graph Sync page like Seizu's own. The Trivy plugin
   offers **Image scans**: how the last scan of each image ended, and what its last completed
   one found, linked to cartography's image. If
@@ -30,22 +39,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [new grants](docs/root/install/graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise)
   and run the schema command again before enabling it. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#offering-data-to-graph-sync).
-- **Run a workflow plugin from its checkout in the dev stack** with
+- **Run a workflow plugin from its checkout in the dev stack** (#453) with
   `make plugin_enable PLUGIN=<directory>`, before it is released. See
   [workflow plugins](docs/root/dev/workflow-plugins.md#trying-it-in-the-dev-stack).
 
 ### Changed
 
-- In `docker-compose.yml`, the cartography worker reads Trivy reports from the
-  `trivy_reports` volume that the new Trivy worker writes, not from
-  `.compose/cartography/reports/trivy`.
-- Reports in a space are listed by name, instead of in no fixed order.
+- **The cartography worker and plugin are 0.146.0.1** (#446). The `trivy` module can read
+  its reports from S3, with `CARTOGRAPHY_TRIVY_SOURCE`.
+- **In `docker-compose.yml`, the cartography worker reads Trivy reports from the
+  `trivy_reports` volume** that the new Trivy worker writes, not from
+  `.compose/cartography/reports/trivy` (#446).
+- **Reports in a space are listed by name** (#454), instead of in no fixed order.
+
+### Fixed
+
+- **`SEARCH_SUGGEST_TIMEOUT_SECONDS` had no effect in the Compose stack** (#444), because
+  `docker-compose.yml` did not pass it to the web service.
 
 ### Security
 
-- Seizu no longer installs `orjson`, which has open advisories with no fixed release, one
-  of them critical (GHSA-x24x-6cph-g679). The LangGraph and LangSmith packages that
-  needed it now use `meteorjson`, a maintained fork.
+- **Seizu no longer installs `orjson`** (#455), which has open advisories with no
+  fixed release, one of them critical (GHSA-x24x-6cph-g679). The LangGraph and LangSmith
+  packages that needed it now use `meteorjson`, a maintained fork.
+- **`litellm` is 1.101.3** (#445, #448), which fixes GHSA-237m-2qxv-ww7c.
+- **`wcmatch` is 13.0** (#451), which fixes GHSA-5fhc-4v76-7q52.
 
 ## [6.0.0] - 2026-12-21
 
