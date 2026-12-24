@@ -116,8 +116,11 @@ An image scan links to every `Image` in cartography's ontology whose `_ont_diges
 image found in several registries has one scan. `status` and `last_attempted_at` are of the last attempt
 to scan it: `completed`, `failed`, or `refused` by the Trivy worker's settings. The other times and the
 numbers of vulnerabilities are of the last completed scan, and an image that has none lacks them. The
-reason for a failure is in the workflow's result only. A failed or refused image is included only if the
-workflow named it by digest.
+reason for a failure is in the workflow's result only.
+
+`digest` is the image's of one platform, and `image` is the name the workflow asked for, such as a
+container's. A failed or refused image is included only if its digest is known. One named by tag is
+missing if its registry is not allowed or did not answer, so look for those in the workflow's result.
 
 For example, images whose last scan did not complete:
 

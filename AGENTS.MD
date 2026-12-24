@@ -354,7 +354,8 @@ another cartography, move the plugin in `uv.lock` and both cartography images in
 `seizu-trivy-worker-plugin`, run by the image from `mappedsky/seizu-trivy-worker`. Which
 registries may be scanned and where reports go are that worker's settings, never workflow
 fields; its version follows Trivy's and the plugin's does not
-([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Recently scanned images are skipped
+([WF-027](docs/root/dev/decisions/wf/wf-027.md)). The worker resolves a tag or a multi-platform index
+to one platform's image first ([WF-032](docs/root/dev/decisions/wf/wf-032.md)). Recently scanned images are skipped
 ([WF-029](docs/root/dev/decisions/wf/wf-029.md)), and most rescans use a saved SBOM
 ([WF-030](docs/root/dev/decisions/wf/wf-030.md)). Docs:
 `docs/root/install/trivy-image-scan.md`.

@@ -63,13 +63,35 @@ Each image digest has one report there, which the last scan to finish replaces. 
    RETURN DISTINCT {image: tag.repo_uri + '@' + image.digest} AS details
    ```
 
+   Or the images your Kubernetes containers run, on the platform of the node each runs on:
+
+   ```cypher
+   MATCH (c:KubernetesContainer)
+   WHERE toLower(c.status_state) = 'running'
+   RETURN DISTINCT {
+     image: CASE WHEN c.status_image_sha IS NULL THEN c.image
+       ELSE split(c.image, '@')[0] + '@' + c.status_image_sha END,
+     platform: coalesce(c.os_normalized, 'linux') + '/' + c.architecture_normalized
+   } AS details
+   ```
+
 3. In a second stage, add a `trivy_image_scan` activity with the query as its input. **Per-image timeout (minutes)** limits the download and scan of one image, and **Rescan after** and **Full scan after (hours)** say [when to scan an image again](#choosing-when-to-scan-an-image-again).
 
-- **Name images by digest,** as above, and each platform's image by its own. A tag or digest that stands for several platforms is refused, because cartography attaches findings to the image of one platform. An image named by tag is also downloaded in full at every scan; one named by digest is not, once it has an SBOM.
+- **Name images by digest,** as above, if the graph has it. A tag can have moved since the container started, and the scan is of the image it stands for now.
+- **Add `platform` for [multi-platform images](#multi-platform-images).**
 - **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
 The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. `images_from_sbom` counts the images scanned from their SBOM. A skipped image is listed, and counted, with the vulnerabilities of its last scan and its time in `scanned_at`. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
+
+### Multi-platform images
+
+Most public images are an index of several images, one for each platform. The Trivy worker scans one of them, because a container runs only one, and cartography attaches findings to the image of one platform. Reports, records and the `digest` in the output are that image's.
+
+- **A row's `platform` chooses it,** as `os/architecture`, such as `linux/arm64`, or `linux/arm/v7` with a variant. A row for each platform scans each. It has no effect on an image that is for one platform only.
+- **Without a `platform`,** or if part of it is `unknown`, the worker's `TRIVY_DEFAULT_PLATFORM` is scanned: `linux/amd64`, unless you change it. If the image has only one platform, that one is.
+- **A platform the image doesn't have is refused.** The error lists those it has.
+- This needs Trivy worker `0.77.0.2` or later. An older one refuses every multi-platform image.
 
 ### Choosing when to scan an image again
 
@@ -80,7 +102,7 @@ New vulnerabilities are found in images that have not changed, so scan the image
 - **Any workflow's scan counts,** and so does one of the same digest in another registry. Each activity applies its own number of hours.
 - **0 scans every image at every run.**
 - **The Trivy worker must be running, even if every image is skipped.** Seizu asks it whether each skipped image may still be scanned, so an image from a registry you no longer allow is refused, and its earlier results are not shown.
-- **Images named by tag are always scanned, in full,** because a tag can move to another image. A failed or refused scan does not count as recent, so an image is tried again at every run until a scan completes. If its last completed scan is still recent, such as after a forced rescan fails, it is skipped until that one is due.
+- **Images named by tag are looked up at every run,** and skipped if the image the tag stands for was scanned recently. An older Trivy worker than `0.77.0.2` scans them in full every time. A failed or refused scan does not count as recent, so an image is tried again at every run until a scan completes. If its last completed scan is still recent, such as after a forced rescan fails, it is skipped until that one is due.
 
 **Most of those scans don't download the image.** A full scan also saves the image's package list, an SBOM. Until **Full scan after (hours)** has passed since the last full scan, later scans match that list with the current vulnerabilities, which takes well under a second and doesn't contact the registry.
 
@@ -106,7 +128,7 @@ Reports of images you no longer scan stay in the location. For S3, expire them w
 
 ## Seeing when images were scanned
 
-Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if it is named by digest. The reason stays in the workflow's result, and the locations of reports are not included.
+Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if its digest is known, which a tag's is not if its registry is not allowed or did not answer. The reason stays in the workflow's result, and the locations of reports are not included.
 
 ## Settings
 
@@ -140,16 +162,19 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 | `no Trivy worker picked up a scan` | A Trivy worker is running, and `TRIVY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides. If workers are busy, raise `TRIVY_QUEUE_WAIT_SECONDS` or run more of them |
 | `is not in a registry this Trivy worker may scan` | `TRIVY_ALLOWED_REGISTRIES` on the Trivy worker |
 | The Trivy worker stops with `is a local name or a private address` | Name the registry or database mirror by a DNS name with a certificate. Trivy would use plain HTTP for `localhost` or a private IP address |
-| `this is a multi-platform image` | Name the image of one platform by its digest, not the set |
+| `this is a multi-platform image` | The Trivy worker is older than `0.77.0.2`, or Seizu is older than the worker. Upgrade it |
+| `this multi-platform image has none for …` | The row's `platform`, or `TRIVY_DEFAULT_PLATFORM` on the Trivy worker. The error lists the platforms the image has |
+| `could not look up the image` | The image exists, and the worker's credentials for its registry. Docker Hub limits downloads without an account |
+| Graph sync shows fewer images than were scanned | Images in several registries, or named by several tags, have one node for each digest. Failed or refused images whose digest is not known have none: see the workflow's result |
 | `exceeds maximum allowed size`, or `Trivy's report is …MB` | `TRIVY_MAX_IMAGE_SIZE` or `TRIVY_MAX_REPORT_SIZE` on the Trivy worker, and the size of its `/tmp` |
 | `is not a container image reference` | The query's `image`. It has no `https://`, and a digest is `@sha256:` and 64 characters |
 | `The input has no rows to scan` | The query returns each row as a map named `details` |
 | `the Trivy worker cannot write to its …` | The worker's access to `TRIVY_RESULTS_LOCATION`. A directory must be writable by uid 10001 |
 | `Trivy exited 1: … UNAUTHORIZED` | The worker's credentials for that registry |
 | Images are `skipped`, or scanned only every other run | They were scanned less than **Rescan after (hours)** ago. Lower it, or use 0 to scan them all |
-| `images_from_sbom` stays 0 | The worker is older than `0.77.0.1`, can't read or write `TRIVY_SBOM_LOCATION` (its log says so), images are named by tag, or **Full scan after (hours)** is 0 or has passed |
+| `images_from_sbom` stays 0 | The worker is older than `0.77.0.1`, can't read or write `TRIVY_SBOM_LOCATION` (its log says so), or **Full scan after (hours)** is 0 or has passed |
 | Findings disappeared from the graph | The reports of skipped images are gone from the results location. Run the scan once with **Rescan after (hours)** at 0, and keep reports for longer |
-| The scan works, but the graph has no findings | Images are named by digest, are in the graph, and cartography's `trivy` module reads the same location (`CARTOGRAPHY_TRIVY_SOURCE`) |
+| The scan works, but the graph has no findings | The images are in the graph as `Image` nodes, which cartography loads from registries and not from Kubernetes, and cartography's `trivy` module reads the same location (`CARTOGRAPHY_TRIVY_SOURCE`) |
 
 ## Local development
 
