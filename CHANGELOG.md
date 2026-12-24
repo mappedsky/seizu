@@ -28,6 +28,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   chooses it, or `TRIVY_DEFAULT_PLATFORM` on the Trivy worker. Images named by tag are now skipped
   while a scan of what the tag stands for is recent. Needs Trivy worker 0.77.0.2.
 
+- **Image scans say why an image was not scanned.** `reason` is a code, such as `registry_not_allowed` or
+  `timed_out`, in the activity's output and in the graph. **If you enabled graph sync's Image scans dataset, it
+  is copied after the upgrade without asking again**: see
+  [the upgrade notes](docs/root/install/upgrading.md#what-graph-sync-copies-after-this-upgrade).
+
+### Changed
+
+- **The Graph Sync page says "Not synced" instead of "Never synced",** as a later release can add to what a
+  dataset copies. The upgrade notes now list what each release adds.
+
 ### Fixed
 
 - **Failed and refused scans of images named by tag reach graph sync,** when the image's digest is known.

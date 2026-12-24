@@ -39,7 +39,23 @@ Before you upgrade, check whether you:
 - have the seeded `skill_authoring` plugin, or a skill that uses a `skillsets__*` tool:
   [update it](#skills-that-use-the-skillsets-tools);
 - have `skillsets` in a seed file, in `MCP_ENABLED_BUILTINS`, in a script or in a role:
-  [move them to plugins](#moving-from-skillsets-to-plugins).
+  [move them to plugins](#moving-from-skillsets-to-plugins);
+- enabled graph sync's Image scans dataset: [more is copied into the graph](#what-graph-sync-copies-after-this-upgrade);
+- scan images with Trivy: also upgrade the Trivy worker to `0.77.0.2`, for
+  [multi-platform images](trivy-image-scan.html#multi-platform-images). It then asks registries which image
+  each tag stands for at every run. The older worker keeps working as before.
+
+### What graph sync copies after this upgrade
+
+A dataset that is already enabled starts to copy these without asking again. To prevent it, disable the
+dataset before you upgrade. That removes its nodes.
+
+| Dataset | Added |
+|---|---|
+| Image scans | `reason`: why the last attempt to scan an image failed or was refused, as one of [these codes](trivy-image-scan.html#why-an-image-was-not-scanned). The error message is not copied |
+| Image scans | Failed and refused images that the workflow named by tag, if their digest is known. Until now, only those named by digest were copied |
+
+The other datasets copy what they did in 6.1.0.
 
 ### Skillset edits that never reached a plugin
 

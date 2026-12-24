@@ -128,7 +128,24 @@ Reports of images you no longer scan stay in the location. For S3, expire them w
 
 ## Seeing when images were scanned
 
-Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if its digest is known, which a tag's is not if its registry is not allowed or did not answer. The reason stays in the workflow's result, and the locations of reports are not included.
+Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if its digest is known, which a tag's is not if its registry is not allowed or did not answer. `reason` says why as a code. The error message stays in the workflow's result, and the locations of reports are not included.
+
+## Why an image was not scanned
+
+In the activity's output and in the graph, `reason` is one of these. The output's `error` has the details.
+
+| `reason` | `status` | Meaning |
+|---|---|---|
+| `registry_not_allowed` | `refused` | The registry is not in `TRIVY_ALLOWED_REGISTRIES` |
+| `platform_not_available` | `refused` | The image has none for the platform asked for |
+| `invalid_reference` | `refused` | The query's `image` or `platform` is malformed |
+| `image_too_large` | `refused` | Over `TRIVY_MAX_IMAGE_SIZE` |
+| `report_too_large` | `refused` | Over `TRIVY_MAX_REPORT_SIZE` |
+| `lookup_failed` | `failed` | The registry did not say which image the name stands for: it may not exist, need credentials or be unavailable |
+| `timed_out` | `failed` | It took longer than the per-image timeout |
+| `scan_failed` | `failed` | Anything else |
+
+It is missing for images refused by a Trivy worker older than `0.77.0.2`, and for those not tried since you upgraded Seizu.
 
 ## Settings
 

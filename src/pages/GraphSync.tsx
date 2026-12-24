@@ -155,7 +155,7 @@ function DatasetCard({
 
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={3} sx={{ mt: 2 }}>
         <FieldList title="Synced" items={dataset.synced} />
-        <FieldList title="Never synced" items={dataset.never_synced} />
+        <FieldList title="Not synced" items={dataset.never_synced} />
       </Stack>
 
       <Stack
