@@ -328,10 +328,14 @@ class ToolItem(BaseModel):
     updated_by: str | None = None
     effective_enabled: bool | None = None
     disabled_reason: str | None = None
+    #: The name an agent calls the tool by. A package's ``allowed-tools`` spells it differently (AGT-042).
+    tool_name: str | None = None
 
     def model_post_init(self, __context: Any) -> None:
         if self.effective_enabled is None:
             self.effective_enabled = self.enabled
+        if self.tool_name is None:
+            self.tool_name = f"{self.toolset_id}__{self.tool_id}"
 
     @field_validator("current_version", mode="before")
     @classmethod

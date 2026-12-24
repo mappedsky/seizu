@@ -165,6 +165,7 @@ def external_tool_to_item(proxy: ExternalMCPProxy, tool: Tool) -> ToolItem:
         toolset_id=external_toolset_id(proxy.name),
         name=tool.title or remote_name,
         description=tool.description or "",
+        tool_name=namespaced_name,
         cypher=f"-- External MCP handler: {namespaced_name}",
         parameters=params_from_input_schema(tool.input_schema),
         enabled=True,

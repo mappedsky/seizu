@@ -19,6 +19,15 @@ def _require_user(current_user: CurrentUser | None) -> CurrentUser:
     return current_user
 
 
+def _read_only_error(toolset_id: str) -> dict[str, Any] | None:
+    # Imported lazily here and below: the catalog reads the built-in registry,
+    # which imports this module.
+    from reporting.services import toolset_catalog
+
+    reason = toolset_catalog.read_only_reason(toolset_id)
+    return {"error": reason} if reason is not None else None
+
+
 def _toolset_id_prop() -> dict[str, Any]:
     return {"toolset_id": {"type": "string"}}
 
@@ -42,6 +51,8 @@ async def _confirm_toolset_update(
     args: dict[str, Any],
     current_user: CurrentUser | None,
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("update", "toolset", args["toolset_id"])
 
 
@@ -49,24 +60,32 @@ async def _confirm_toolset_delete(
     args: dict[str, Any],
     current_user: CurrentUser | None,
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("delete", "toolset", args["toolset_id"])
 
 
 async def _confirm_tool_create(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("create", "tool", args.get("tool_id", "new"))
 
 
 async def _confirm_tool_update(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("update", "tool", args["tool_id"])
 
 
 async def _confirm_tool_delete(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("delete", "tool", args["tool_id"])
 
 
@@ -76,12 +95,16 @@ async def _confirm_tool_delete(
 
 
 async def _list_toolsets(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    items = await report_store.list_toolsets()
+    from reporting.services import toolset_catalog
+
+    items = await toolset_catalog.list_toolsets()
     return {"toolsets": [i.model_dump() for i in items]}
 
 
 async def _get_toolset(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    item = await report_store.get_toolset(args["toolset_id"])
+    from reporting.services import toolset_catalog
+
+    item = await toolset_catalog.get_toolset(args["toolset_id"])
     if not item:
         return {"error": "Toolset not found"}
     return item.model_dump()
@@ -105,6 +128,8 @@ async def _create_toolset(args: dict[str, Any], current_user: CurrentUser | None
 async def _update_toolset(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
     user = _require_user(current_user)
     toolset_id = args["toolset_id"]
+    if (error := _read_only_error(toolset_id)) is not None:
+        return error
     body = UpdateToolsetRequest.model_validate({k: v for k, v in args.items() if k != "toolset_id"})
     item = await report_store.update_toolset(
         toolset_id=toolset_id,
@@ -120,6 +145,8 @@ async def _update_toolset(args: dict[str, Any], current_user: CurrentUser | None
 
 
 async def _delete_toolset(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
+    if (error := _read_only_error(args["toolset_id"])) is not None:
+        return error
     ok = await report_store.delete_toolset(args["toolset_id"])
     if not ok:
         return {"error": "Toolset not found"}
@@ -127,10 +154,14 @@ async def _delete_toolset(args: dict[str, Any], current_user: CurrentUser | None
 
 
 async def _list_toolset_versions(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
+    from reporting.services import toolset_catalog
+
     toolset_id = args["toolset_id"]
-    item = await report_store.get_toolset(toolset_id)
+    item = await toolset_catalog.get_toolset(toolset_id)
     if not item:
         return {"error": "Toolset not found"}
+    if toolset_catalog.read_only_reason(toolset_id) is not None:
+        return {"versions": []}
     versions = await report_store.list_toolset_versions(toolset_id)
     return {"versions": [v.model_dump() for v in versions]}
 
@@ -148,17 +179,21 @@ async def _get_toolset_version(args: dict[str, Any], current_user: CurrentUser |
 
 
 async def _list_tools(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    toolset_id = args["toolset_id"]
-    ts = await report_store.get_toolset(toolset_id)
-    if not ts:
+    from reporting.services import toolset_catalog
+
+    tools = await toolset_catalog.list_tools(args["toolset_id"], _require_user(current_user), raise_authentication=True)
+    if tools is None:
         return {"error": "Toolset not found"}
-    tools = await report_store.list_tools(toolset_id)
     return {"tools": [t.model_dump() for t in tools]}
 
 
 async def _get_tool(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    tool = await report_store.get_tool(args["tool_id"])
-    if not tool or tool.toolset_id != args["toolset_id"]:
+    from reporting.services import toolset_catalog
+
+    tool = await toolset_catalog.get_tool(
+        args["toolset_id"], args["tool_id"], _require_user(current_user), raise_authentication=True
+    )
+    if tool is None:
         return {"error": "Tool not found"}
     return tool.model_dump()
 
@@ -166,6 +201,8 @@ async def _get_tool(args: dict[str, Any], current_user: CurrentUser | None) -> d
 async def _create_tool(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
     user = _require_user(current_user)
     toolset_id = args["toolset_id"]
+    if (error := _read_only_error(toolset_id)) is not None:
+        return error
     body = CreateToolRequest.model_validate({k: v for k, v in args.items() if k != "toolset_id"})
     if await report_store.get_tool(body.tool_id):
         return {"error": "Tool already exists"}
@@ -191,6 +228,8 @@ async def _update_tool(args: dict[str, Any], current_user: CurrentUser | None) -
     user = _require_user(current_user)
     toolset_id = args["toolset_id"]
     tool_id = args["tool_id"]
+    if (error := _read_only_error(toolset_id)) is not None:
+        return error
     existing = await report_store.get_tool(tool_id)
     if not existing or existing.toolset_id != toolset_id:
         return {"error": "Tool not found"}
@@ -215,6 +254,8 @@ async def _update_tool(args: dict[str, Any], current_user: CurrentUser | None) -
 
 async def _delete_tool(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
     tool_id = args["tool_id"]
+    if (error := _read_only_error(args["toolset_id"])) is not None:
+        return error
     existing = await report_store.get_tool(tool_id)
     if not existing or existing.toolset_id != args["toolset_id"]:
         return {"error": "Tool not found"}
@@ -225,7 +266,13 @@ async def _delete_tool(args: dict[str, Any], current_user: CurrentUser | None) -
 
 
 async def _list_tool_versions(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
+    from reporting.services import toolset_catalog
+
     tool_id = args["tool_id"]
+    if toolset_catalog.read_only_reason(args["toolset_id"]) is not None:
+        # The same lookup as toolsets__get_tool, so an unknown tool is still an error.
+        found = await _get_tool(args, current_user)
+        return {"versions": []} if "tool_id" in found else found
     tool = await report_store.get_tool(tool_id)
     if not tool or tool.toolset_id != args["toolset_id"]:
         return {"error": "Tool not found"}
@@ -246,7 +293,10 @@ GROUP_DEF = BuiltinGroup(
         BuiltinTool(
             name="toolsets__list",
             group=GROUP,
-            description="List all toolsets.",
+            description=(
+                "List all toolsets: built-in groups, external MCP servers (IDs starting with __external_), and "
+                "user-defined toolsets. Built-in and external toolsets are read-only."
+            ),
             input_schema={"type": "object", "properties": {}},
             required_permissions=[Permission.TOOLSETS_READ.value],
             handler=_list_toolsets,
@@ -332,7 +382,12 @@ GROUP_DEF = BuiltinGroup(
         BuiltinTool(
             name="toolsets__list_tools",
             group=GROUP,
-            description="List all tools in a toolset.",
+            description=(
+                "List all tools in a toolset. tool_name is the name a tool is called by. A plugin skill's allowed-tools"
+                " spells it mcp__seizu__<tool_name>, or mcp__<server>__<tool> for an external tool whose server the "
+                "package's mcp.json declares. An external MCP toolset lists what the current user may use on that "
+                "server. A listed tool is not necessarily callable from this session."
+            ),
             input_schema={
                 "type": "object",
                 "properties": _toolset_id_prop(),

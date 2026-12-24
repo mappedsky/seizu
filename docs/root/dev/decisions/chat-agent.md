@@ -168,6 +168,7 @@ Primary code: `reporting/services/external_mcp.py`,
 | [AGT-059](agt/agt-059.md) | Users delegate to Seizu through the gateway's OAuth; Seizu holds that grant |
 | [AGT-060](agt/agt-060.md) | The connect callback trusts only its own browser and issuer, and one process refreshes a grant at a time |
 | [AGT-063](agt/agt-063.md) | Keep HTTP connections alive between MCP requests |
+| [AGT-064](agt/agt-064.md) | External tools can be looked up over MCP, but not called there |
 <!-- /decision-index -->
 
 ```{toctree}

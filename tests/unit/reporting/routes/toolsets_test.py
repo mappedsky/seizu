@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from reporting.authnz import CurrentUser, get_current_user
@@ -408,6 +409,18 @@ async def test_list_tools_discovers_external_proxy_tools(mocker):
     assert ret.status_code == 200
     assert ret.json()["tools"][0]["tool_id"] == item.tool_id
     discover.assert_awaited_once_with(proxy, _FAKE_CURRENT_USER)
+
+
+@pytest.mark.parametrize("path", ["tools", "tools/t1", "tools/t1/versions"])
+async def test_unreachable_external_proxy_is_a_bad_gateway(mocker, path):
+    mocker.patch.object(external_mcp, "parse_external_toolset_id", return_value=_external_proxy())
+    failure = external_mcp.ExternalMCPError("External MCP proxy 'github' request failed")
+    mocker.patch.object(external_mcp, "list_tool_items_for_proxy", new=AsyncMock(side_effect=failure))
+    app = _make_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        ret = await client.get(f"/api/v1/toolsets/{_EXTERNAL_TOOLSET_ID}/{path}")
+    assert ret.status_code == 502
+    assert "github" in ret.text
 
 
 async def test_list_tools_marks_parent_disabled_tools_effectively_disabled(mocker):

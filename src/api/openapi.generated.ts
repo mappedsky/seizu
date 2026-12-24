@@ -5326,6 +5326,8 @@ export interface components {
             effective_enabled?: boolean | null;
             /** Disabled Reason */
             disabled_reason?: string | null;
+            /** Tool Name */
+            tool_name?: string | null;
         };
         /** ToolListResponse */
         ToolListResponse: {
