@@ -328,7 +328,7 @@ class ToolItem(BaseModel):
     updated_by: str | None = None
     effective_enabled: bool | None = None
     disabled_reason: str | None = None
-    #: The name an agent calls the tool by, which a skill's ``allowed-tools`` refers to.
+    #: The name an agent calls the tool by. A package's ``allowed-tools`` spells it differently (AGT-042).
     tool_name: str | None = None
 
     def model_post_init(self, __context: Any) -> None:

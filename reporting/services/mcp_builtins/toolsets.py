@@ -51,6 +51,8 @@ async def _confirm_toolset_update(
     args: dict[str, Any],
     current_user: CurrentUser | None,
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("update", "toolset", args["toolset_id"])
 
 
@@ -58,24 +60,32 @@ async def _confirm_toolset_delete(
     args: dict[str, Any],
     current_user: CurrentUser | None,
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("delete", "toolset", args["toolset_id"])
 
 
 async def _confirm_tool_create(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("create", "tool", args.get("tool_id", "new"))
 
 
 async def _confirm_tool_update(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("update", "tool", args["tool_id"])
 
 
 async def _confirm_tool_delete(
     args: dict[str, Any], current_user: CurrentUser | None
 ) -> ActionConfirmationTarget | None:
+    if _read_only_error(args["toolset_id"]) is not None:
+        return None  # the handler refuses it; nothing to approve
     return _target("delete", "tool", args["tool_id"])
 
 
@@ -169,32 +179,20 @@ async def _get_toolset_version(args: dict[str, Any], current_user: CurrentUser |
 
 
 async def _list_tools(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    from reporting.services import external_mcp, toolset_catalog
+    from reporting.services import toolset_catalog
 
-    try:
-        tools = await toolset_catalog.list_tools(
-            args["toolset_id"], _require_user(current_user), raise_authentication=True
-        )
-    except external_mcp.ExternalMCPAuthenticationRequired as exc:
-        return external_mcp.authentication_payload(exc)
-    except external_mcp.ExternalMCPError as exc:
-        return {"error": str(exc)}
+    tools = await toolset_catalog.list_tools(args["toolset_id"], _require_user(current_user), raise_authentication=True)
     if tools is None:
         return {"error": "Toolset not found"}
     return {"tools": [t.model_dump() for t in tools]}
 
 
 async def _get_tool(args: dict[str, Any], current_user: CurrentUser | None) -> dict[str, Any]:
-    from reporting.services import external_mcp, toolset_catalog
+    from reporting.services import toolset_catalog
 
-    try:
-        tool = await toolset_catalog.get_tool(
-            args["toolset_id"], args["tool_id"], _require_user(current_user), raise_authentication=True
-        )
-    except external_mcp.ExternalMCPAuthenticationRequired as exc:
-        return external_mcp.authentication_payload(exc)
-    except external_mcp.ExternalMCPError as exc:
-        return {"error": str(exc)}
+    tool = await toolset_catalog.get_tool(
+        args["toolset_id"], args["tool_id"], _require_user(current_user), raise_authentication=True
+    )
     if tool is None:
         return {"error": "Tool not found"}
     return tool.model_dump()
@@ -385,9 +383,10 @@ GROUP_DEF = BuiltinGroup(
             name="toolsets__list_tools",
             group=GROUP,
             description=(
-                "List all tools in a toolset. tool_name is the name a tool is called by, and the name a skill "
-                "declares. An external MCP toolset lists what the current user may use on that server. A listed "
-                "tool is not necessarily callable from this session."
+                "List all tools in a toolset. tool_name is the name a tool is called by. A plugin skill's allowed-tools"
+                " spells it mcp__seizu__<tool_name>, or mcp__<server>__<tool> for an external tool whose server the "
+                "package's mcp.json declares. An external MCP toolset lists what the current user may use on that "
+                "server. A listed tool is not necessarily callable from this session."
             ),
             input_schema={
                 "type": "object",

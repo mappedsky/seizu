@@ -12,7 +12,8 @@ from reporting.authnz.permissions import ALL_PERMISSIONS
 from reporting.schema.external_mcp import ExternalMCPProxy
 from reporting.schema.mcp_config import ToolItem, ToolsetListItem, ToolsetVersion, ToolVersion
 from reporting.schema.report_config import User
-from reporting.services import external_mcp
+from reporting.services import external_mcp, mcp_runtime
+from reporting.services.mcp_runtime import ChatBlockReason
 from reporting.services.mcp_server import _build_mcp_server, _mcp_current_user, _mcp_permissions, _mcp_session_key
 from reporting.services.query_validator import ValidationResult
 from tests.unit.reporting.services import mcp_dispatch
@@ -923,3 +924,46 @@ async def test_mcp_endpoint_does_not_expose_external_tools_for_calling(proxy, mo
     data = await _call_json("ext__drive__search_files", {})
     assert "error" in data
     call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("toolset_id", [_EXTERNAL, "__builtin_reports__"])
+async def test_a_read_only_toolset_is_refused_without_asking_for_approval(proxy, mocker, toolset_id):
+    confirm = mocker.patch("reporting.services.mcp_runtime._ensure_tool_confirmation", new=AsyncMock())
+    tool = {"tool_id": "t1", "name": "t", "cypher": "RETURN 1"}
+    for name, extra in (
+        ("toolsets__update", {"name": "x"}),
+        ("toolsets__delete", {}),
+        ("toolsets__create_tool", tool),
+        ("toolsets__update_tool", tool),
+        ("toolsets__delete_tool", {"tool_id": "t1"}),
+    ):
+        data = await _call_json(name, {"toolset_id": toolset_id, **extra})
+        assert "read-only" in data["error"], name
+    confirm.assert_not_awaited()
+
+
+async def test_unconnected_external_toolset_blocks_the_chat_call(proxy, mocker):
+    refused = external_mcp.ExternalMCPAuthenticationRequired(external_mcp.OAuthChallenge(proxy_name="drive"))
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(side_effect=refused))
+    outcome = await mcp_runtime.call_tool_for_user(
+        _current_user(), "toolsets__list_tools", {"toolset_id": _EXTERNAL}, chat_safe_only=True
+    )
+    assert outcome.blocked == ChatBlockReason.AUTHENTICATION_REQUIRED
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_every_listed_builtin_tool_can_be_fetched(mocker, enabled):
+    mocker.patch.object(settings, "SANDBOX_ENABLED", enabled)
+    listed = await _call_json("toolsets__list_tools", {"toolset_id": "__builtin_sandbox__"})
+    assert bool(listed["tools"]) is enabled
+    for item in listed["tools"]:
+        args = {"toolset_id": item["toolset_id"], "tool_id": item["tool_id"]}
+        assert (await _call_json("toolsets__get_tool", args))["tool_name"] == item["tool_name"]
+
+
+async def test_external_tools_with_boolean_property_schemas_are_listed(proxy, mocker):
+    schema = {"type": "object", "properties": {"payload": True, "never": False}, "required": ["payload"]}
+    tool = Tool(name="ext__drive__upload", input_schema=schema)
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[tool]))
+    listed = await _call_json("toolsets__list_tools", {"toolset_id": _EXTERNAL})
+    assert [(p["name"], p["required"]) for p in listed["tools"][0]["parameters"]] == [("payload", True)]

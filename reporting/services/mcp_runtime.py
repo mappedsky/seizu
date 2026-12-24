@@ -840,6 +840,10 @@ async def _call_tool_core(
             message = _format_validation_error(exc)
             logger.warning("Invalid arguments for built-in MCP tool %s: %s", name, message)
             return text_response({"error": message}), None
+        except external_mcp.ExternalMCPAuthenticationRequired as exc:
+            return text_response(external_mcp.authentication_payload(exc)), ChatBlockReason.AUTHENTICATION_REQUIRED
+        except external_mcp.ExternalMCPError as exc:
+            return text_response({"error": str(exc)}), None
         except Exception:
             logger.exception("Failed to execute built-in MCP tool %s", name)
             return text_response({"error": f"Failed to execute tool '{name}'"}), None

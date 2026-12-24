@@ -14,7 +14,7 @@ ID shape (preserved for frontend backwards compat):
 from typing import Any
 
 from reporting.schema.mcp_config import ToolDisplayParamDef, ToolItem, ToolsetListItem
-from reporting.services.mcp_builtins import find_builtin, list_builtin_groups
+from reporting.services.mcp_builtins import find_builtin, list_builtin_groups, list_builtin_tools
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
 
 _BUILTIN_PREFIX = "__builtin_"
@@ -82,6 +82,11 @@ def params_from_input_schema(schema: dict[str, Any]) -> list[ToolDisplayParamDef
     required = set(schema.get("required", []) or [])
     params: list[ToolDisplayParamDef] = []
     for name, prop in properties.items():
+        if prop is False:
+            # JSON Schema for "this property must not be sent".
+            continue
+        if not isinstance(prop, dict):
+            prop = {}
         json_type = prop.get("type")
         if isinstance(json_type, list):
             json_type = next((t for t in json_type if t != "null"), "string")
@@ -146,17 +151,15 @@ def builtin_toolset(group_name: str) -> ToolsetListItem | None:
 
 
 def builtin_tools_for_group(group_name: str) -> list[ToolItem]:
-    for g in list_builtin_groups():
-        if g.name == group_name:
-            return [builtin_tool_to_tool_item(t) for t in g.tools]
-    return []
+    """The group's tools that are switched on, chat-only ones included."""
+    return [builtin_tool_to_tool_item(t) for t in list_builtin_tools(include_chat_only=True) if t.group == group_name]
 
 
 def builtin_tool(tool_id: str) -> ToolItem | None:
     tool_name = tool_name_from_tool_id(tool_id)
     if tool_name is None:
         return None
-    t = find_builtin(tool_name)
+    t = find_builtin(tool_name, include_chat_only=True)
     if t is None:
         return None
     return builtin_tool_to_tool_item(t)
