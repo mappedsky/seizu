@@ -14,7 +14,7 @@ Rows are rendered in the order specified, and panels within rows are also render
 Report and dashboard configurations are stored in PostgreSQL, not in the YAML configuration file.
 The YAML file contains a top-level `queries` dict (used only by `scheduled_queries` references), `scheduled_queries`, a `dashboard` pointer, and `model_profiles`, `spaces`, `reports`, `toolsets`, `skillsets`, and `plugins` sections — all used to seed the report store.
 Skills belong under `plugins`; the `skillsets` section is the compatibility surface and cannot express a package's `mcp.json`, scripts or references.
-A report may name a `space` (and optionally a `subspace`) from the `spaces` section to be filed into it — see [Spaces](spaces.html#seeding).
+A report may name a `space` (and optionally a `subspace`) from the `spaces` section to be filed into it — see [Spaces](spaces.md#seeding).
 Each report has its own `queries` dict for named Cypher strings used by its panels.
 
 Plugin entries name a package directory or ZIP. Relative sources resolve from
@@ -215,7 +215,7 @@ are indexed when Seizu starts after an upgrade, which can take a few seconds on 
 ## Panels
 
 Seizu supports various panel types that can be used to visualize graph data.
-See [the Panel schema](schema.html#panel) for more detailed info about specific fields.
+See [the Panel schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more detailed info about specific fields.
 
 ### Severity values
 
@@ -257,10 +257,10 @@ To simply display a count of a particular query, use a ``count`` panel.
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. The query must return the count as ``total``. |
 | details\_cypher | A cypher to use for displaying a table view of the data, in a details view. Either a key from the report's `queries` dict, or a direct Cypher string. Supports the same return formats as the ``table`` panel. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``count``, for this panel type. |
-| thresholds | A list of ``{value, color}`` rules; the rule with the highest ``value`` at or below the metric colors it. Use a palette name for ``color`` — ``flare`` (red), ``ember`` (yellow), ``aurora`` (green), ``starlight``, ``beacon``, ``pulsar`` or ``night`` — so it reads in both light and dark mode; any CSS color also works. See [the PanelThreshold schema](schema.html#panelthreshold). |
+| thresholds | A list of ``{value, color}`` rules; the rule with the highest ``value`` at or below the metric colors it. Use a palette name for ``color`` — ``flare`` (red), ``ember`` (yellow), ``aurora`` (green), ``starlight``, ``beacon``, ``pulsar`` or ``night`` — so it reads in both light and dark mode; any CSS color also works. See [the PanelThreshold schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json). |
 | w, h, x, y, min_h | Layout fields. See [Panel layout](#panel-layout). |
 
 #### Example
@@ -284,11 +284,11 @@ By default, this panel will color the progress data based on a threshold of <70%
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. The query must return the counts as ``numerator`` and ``denominator``. |
 | details\_cypher | A cypher to use for displaying a table view of the data, in a details view. Either a key from the report's `queries` dict, or a direct Cypher string. Supports the same return formats as the ``table`` panel. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``progress``, for this panel type. |
 | threshold | The lower threshold percentage to consider this result an error. Set to `0` to disable threshold. Default: ``70`` |
-| thresholds | A list of ``{value, color}`` rules; the rule with the highest ``value`` at or below the metric colors it. Use a palette name for ``color`` — ``flare`` (red), ``ember`` (yellow), ``aurora`` (green), ``starlight``, ``beacon``, ``pulsar`` or ``night`` — so it reads in both light and dark mode; any CSS color also works. See [the PanelThreshold schema](schema.html#panelthreshold). |
+| thresholds | A list of ``{value, color}`` rules; the rule with the highest ``value`` at or below the metric colors it. Use a palette name for ``color`` — ``flare`` (red), ``ember`` (yellow), ``aurora`` (green), ``starlight``, ``beacon``, ``pulsar`` or ``night`` — so it reads in both light and dark mode; any CSS color also works. See [the PanelThreshold schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json). |
 | w, h, x, y, min_h | Layout fields. See [Panel layout](#panel-layout). |
 
 #### Example
@@ -315,7 +315,7 @@ To display a pie graph, use a ``pie`` panel.
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. The query must return rows with keys ``id`` and ``value``; example: ``RETURN {id: c.base_severity, value: count(c.id)} AS details`` |
 | details\_cypher | A cypher to use for displaying a table view of the data, in a details view. Either a key from the report's `queries` dict, or a direct Cypher string. Supports the same return formats as the ``table`` panel. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``pie``, for this panel type. |
 | pie\_settings | An object of settings specific to pie panels. |
@@ -343,7 +343,7 @@ To display a bar graph, use a ``bar`` panel.
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. The query must return rows with keys ``id`` and ``value``; example: ``RETURN {id: c.base_severity, value: count(c.id)} AS details`` |
 | details\_cypher | A cypher to use for displaying a table view of the data, in a details view. Either a key from the report's `queries` dict, or a direct Cypher string. Supports the same return formats as the ``table`` panel. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``bar``, for this panel type. |
 | bar\_settings | An object of settings specific to bar panels. |
@@ -379,7 +379,7 @@ When `columns` is specified in the panel config, those column names are read dir
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. Columns are auto-detected from the result; no specific return alias is required. |
 | columns | Optional list of `{name, label}` objects to explicitly define which columns to show and their display labels. When omitted, columns are derived from the first result row. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``table``, for this panel type. |
 | w, h, x, y, min_h | Layout fields. See [Panel layout](#panel-layout). |
@@ -409,7 +409,7 @@ Supports the same return formats as the ``table`` panel (named columns, map, or 
 | Field | Description |
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. Columns are auto-detected from the result; no specific return alias is required. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``vertical-table``, for this panel type. |
 | table\_id | The attribute in the result row to use as a caption for each row. If not set, row captions will show as ``undefined``. |
@@ -470,7 +470,7 @@ If the query does not return graph-compatible data (e.g. ``RETURN n`` or a plain
 | Field | Description |
 |-------|-------------|
 | cypher | A cypher query to use for this panel. Either a key from the report's `queries` dict, or a direct Cypher string. See formats above. |
-| params | A list of parameters to pass into the query. See [the PanelParam schema](schema.html#panelparam) for more info. |
+| params | A list of parameters to pass into the query. See [the PanelParam schema](https://github.com/mappedsky/seizu/blob/master/schema/reporting-schema.json) for more info. |
 | caption | The caption to show as the title of this panel. |
 | type | The type of panel. ``graph``, for this panel type. |
 | graph\_settings | An object of settings specific to graph panels. |

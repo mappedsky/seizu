@@ -170,9 +170,10 @@ language = "en"
 # by the docs site.
 exclude_patterns = ["_build", "_venv", "Thumbs.db", ".DS_Store", "info.md"]
 
-# myst-parser: suppress xref warnings for relative .html links (intentional
-# HTML output links that myst-parser cannot resolve as source cross-references)
-suppress_warnings = ["myst.xref_missing"]
+# myst-parser: give headings GitHub-style anchors, so `page.md#heading` links
+# resolve. Link pages by their `.md` source, never `.html`: myst-parser takes an
+# unknown `page.html` for an anchor and renders a dead `#page.html` link.
+myst_heading_anchors = 4
 
 # The reST default role (used for this markup: `text`) to use for all
 # documents.

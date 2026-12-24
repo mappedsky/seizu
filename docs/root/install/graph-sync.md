@@ -9,11 +9,11 @@ space becomes a `SeizuSpace` node, and its sub-spaces become `SeizuSubspace` nod
 reports filed in them. Workflows, toolsets and their tools, agent plugins and their skills, and the
 pull requests CVE remediation opens can be synced too. A remediation is linked to the repository it
 changes and to the CVE findings it addresses, so open vulnerabilities can be checked against the
-fixes already in flight. [Workflow plugins](../dev/workflow-plugins.html) can offer datasets too, such
-as the last [Trivy scan](trivy-image-scan.html) of each container image.
+fixes already in flight. [Workflow plugins](../dev/workflow-plugins.md) can offer datasets too, such
+as the last [Trivy scan](trivy-image-scan.md) of each container image.
 
 Report contents (markdown, captions and Cypher) are never copied to the graph. To find reports by
-their contents, use [report search](dashboard.html#searching-reports), which applies each user's own
+their contents, use [report search](dashboard.md#searching-reports), which applies each user's own
 access to every report.
 
 ## What it exposes

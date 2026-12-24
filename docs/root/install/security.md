@@ -255,7 +255,7 @@ Recommendations:
 - Run the Temporal worker with only the cloud permissions its configured activities need.
 - Treat workflows that run an AI session (`agent_chat`) as the widest case: they
   execute as their creator with that user's permissions and no interactive
-  confirmation. See [headless runs](chat.html#tool-access-and-action-confirmations).
+  confirmation. See [headless runs](chat.md#tool-access-and-action-confirmations).
 
 ## Report Store And Secrets
 
