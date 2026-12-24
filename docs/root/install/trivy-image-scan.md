@@ -123,6 +123,7 @@ RETURN target AS details
 - **Leave out registries you don't allow,** with a condition on `c.image`. An image named by tag that is refused for its registry, or whose registry doesn't answer, has no record, so it comes first at every run.
 - **Match by name and platform, or by the digest of a completed scan.** One tag has an image for each platform, and each needs its own turn. Only a completed scan's digest is sure to be one platform's.
 - **An image with several names is recorded under the latest one.** The others can look never attempted, and take a row at every run, though the image is skipped if it was scanned recently. So can all but one of several platforms that an image lacks, which share a record.
+- **If several Seizu deployments share the graph,** count only the attempts of this one: match `(scan:SeizuTrivyImageScan {deployment_id: 'prod'})`, with your `SEIZU_DEPLOYMENT_ID`.
 - On Neo4j before 5.23, write `CALL {` instead of `CALL () {`.
 
 ### Multi-platform images
@@ -130,7 +131,7 @@ RETURN target AS details
 Most public images are an index of several images, one for each platform. The Trivy worker scans one of them, because a container runs only one, and cartography attaches findings to the image of one platform. Reports, records and the `digest` in the output are that image's.
 
 - **A row's `platform` chooses it,** as `os/architecture`, such as `linux/arm64`, or `linux/arm/v7` with a variant. A row for each platform scans each. It has no effect on an image that is for one platform only.
-- **Without a `platform`,** or if part of it is `unknown`, the worker's `TRIVY_DEFAULT_PLATFORM` is scanned: `linux/amd64`, unless you change it. If the image has only one platform, that one is.
+- **Without a `platform`,** the worker's `TRIVY_DEFAULT_PLATFORM` is scanned: `linux/amd64`, unless you change it. If the image has only one platform, that one is. A part of the `platform` that is `unknown` is the default's too.
 - **A platform the image doesn't have is refused.** The error lists those it has.
 - This needs Trivy worker `0.77.0.2` or later. An older one refuses every multi-platform image.
 
