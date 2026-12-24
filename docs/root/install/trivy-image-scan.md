@@ -79,10 +79,45 @@ Each image digest has one report there, which the last scan to finish replaces. 
 
 - **Name images by digest,** as above, if the graph has it. A tag can have moved since the container started, and the scan is of the image it stands for now.
 - **Add `platform` for [multi-platform images](#multi-platform-images).**
-- **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows.
+- **Mind the row limits.** A query returns at most `WORKFLOW_QUERY_MAX_ROWS` rows, and the activity's **Max result rows** defaults to `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS`. Both settings are 200 by default, and the rest are dropped. Raise both for more images. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows. If you can't fit them all, [scan the ones that have waited longest first](#more-images-than-one-run-can-take).
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
 The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. `images_from_sbom` counts the images scanned from their SBOM. A skipped image is listed, and counted, with the vulnerabilities of its last scan and its time in `scanned_at`. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
+
+### More images than one run can take
+
+Rows over the limits are dropped, and a query without `ORDER BY` can return the same first ones at every run, so some images may never be scanned. Recently scanned images are skipped only after that, so they take up rows too. Sort the images by their last attempt, and the ones left out come first next time. This needs [graph sync](graph-sync.html)'s **Image scans** dataset; without it, every image looks never attempted:
+
+```cypher
+CALL () {
+  MATCH (c:KubernetesContainer)
+  WHERE toLower(c.status_state) = 'running'
+  WITH DISTINCT c.status_image_sha AS digest, {
+    image: CASE WHEN c.status_image_sha IS NULL THEN c.image
+      ELSE split(c.image, '@')[0] + '@' + c.status_image_sha END,
+    platform: coalesce(c.os_normalized, 'linux') + '/' + c.architecture_normalized
+  } AS target
+  UNWIND [target.image, digest] AS key
+  RETURN key, target, null AS attempted
+  UNION ALL
+  MATCH (scan:SeizuTrivyImageScan)
+  UNWIND [scan.image, scan.digest] AS key
+  RETURN key, null AS target, scan.last_attempted_at AS attempted
+}
+WITH key, collect(DISTINCT target) AS targets, max(attempted) AS attempted
+UNWIND targets AS target
+WITH target, max(attempted) AS attempted
+ORDER BY coalesce(attempted, ''), target.image
+LIMIT 200
+RETURN target AS details
+```
+
+- **Set `LIMIT` to the lower of the two row limits.**
+- **Run it often enough.** 200 images an hour is at most 4,800 a day, and less if the scans take longer than that.
+- **Sort by `last_attempted_at`, not `scanned_at`.** An image that always fails has no `scanned_at`, so it would come first every time.
+- **Leave out registries you don't allow,** with a condition on `c.image`. An image named by tag that is refused for its registry, or whose registry doesn't answer, has no record, so it comes first at every run.
+- **An image with several names is recorded under the latest one.** The others can look never attempted, and take a row at every run, though the image is skipped if it was scanned recently.
+- On Neo4j before 5.23, write `CALL {` instead of `CALL () {`.
 
 ### Multi-platform images
 
