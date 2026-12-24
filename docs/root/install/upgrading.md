@@ -25,7 +25,7 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
-## Unreleased
+## 7.0.0
 
 Skillsets are removed; [Agent Plugins](agent-plugins.html) hold every skill. One data-only migration (`0023`)
 applies at startup.
