@@ -257,18 +257,18 @@ Built-in tools are grouped by area. Permissions for each tool mirror the equival
 | Group | Tools |
 |-------|-------|
 | `graph` | `graph__schema` (Neo4j labels/relationship types/property keys/indexes), `graph__validate_query` (validation without execution), `graph__explain` (retained execution plan), `graph__query` (validated read-only Cypher with risky unindexed plans rejected by default) |
-| `reports` | list / get / create / update metadata / delete / pin / set_dashboard / get_dashboard reports, save/list/get version history, and `reports__search` (full-text search over the reports the caller can see; see [Searching reports](dashboard.html#searching-reports)) |
+| `reports` | list / get / create / update metadata / delete / pin / set_dashboard / get_dashboard reports, save/list/get version history, and `reports__search` (full-text search over the reports the caller can see; see [Searching reports](dashboard.md#searching-reports)) |
 | `scheduled_queries` | Full CRUD plus version history and an on-demand `run` (picked up by the worker's next poll). Create/update reuse the same Cypher + action-config validation as the REST routes. |
-| `spaces` | CRUD for spaces and their sub-spaces, the space overview pointer, and filing reports into a space. No version history — spaces are flat records. See [Spaces](spaces.html#mcp-tools). |
+| `spaces` | CRUD for spaces and their sub-spaces, the space overview pointer, and filing reports into a space. No version history — spaces are flat records. See [Spaces](spaces.md#mcp-tools). |
 | `toolsets` | Full CRUD for toolsets and nested tools, plus version history. Create/update tool calls reuse Cypher validation. |
 | `roles` | List built-in and user-defined roles; CRUD for user-defined roles; role version history. |
-| `plugins` | Install, publish, enable and delete [Agent Plugins](agent-plugins.html) and toggle individual skills, plus revision history. |
-| `workflows` | CRUD and version history for [workflows](workflows.html), plus running one on demand. |
-| `skillsets` | Legacy aliases for the plugin tools, kept for one release. See [upgrading](upgrading.html). |
+| `plugins` | Install, publish, enable and delete [Agent Plugins](agent-plugins.md) and toggle individual skills, plus revision history. |
+| `workflows` | CRUD and version history for [workflows](workflows.md), plus running one on demand. |
+| `skillsets` | Legacy aliases for the plugin tools, kept for one release. See [upgrading](upgrading.md). |
 
 The `sandbox` group is **not** exposed here: those tools are available only to
 the built-in chat assistant, which is the only caller that has a sandbox
-session to act on. See [Sandbox](sandbox.html).
+session to act on. See [Sandbox](sandbox.md).
 
 ``graph__query`` plans each query as part of its existing validation pass. By
 default, it rejects a plan when the graph database reports a performance
@@ -280,13 +280,13 @@ scans feeding a cartesian product multiply past that threshold
 products it refused, so the caller can rewrite the Cypher without making a
 separate ``graph__explain`` call. A bounded scan below the threshold is still
 allowed. See the
-[backend settings](backend.html#mcp-server) to tighten or disable this policy.
+[backend settings](backend.md#mcp-server) to tighten or disable this policy.
 
-Which groups are exposed is controlled by the `MCP_ENABLED_BUILTINS` setting (see [backend configuration](backend.html#mcp-server)). All groups are enabled by default; set it to ``none`` to disable all built-ins, or to a comma-separated list (e.g. ``graph,reports``) to enable only specific groups.
+Which groups are exposed is controlled by the `MCP_ENABLED_BUILTINS` setting (see [backend configuration](backend.md#mcp-server)). All groups are enabled by default; set it to ``none`` to disable all built-ins, or to a comma-separated list (e.g. ``graph,reports``) to enable only specific groups.
 
 ## Tools from other MCP servers
 
-With [external MCP](external-mcp.html) enabled, Seizu can reach tools on other
+With [external MCP](external-mcp.md) enabled, Seizu can reach tools on other
 MCP servers through a configured proxy. They are discovered per user, namespaced
 `ext__<proxy>__<tool>`, and appear on the Toolsets page as read-only synthetic
 toolsets so you can see what each proxy offers for your identity.
@@ -365,9 +365,9 @@ http://localhost:8888/callback
 
 Without this, the OAuth handshake will be rejected. For the development Authentik stack this is pre-configured automatically by the blueprint. For any other OIDC provider (Authentik in production, Okta, Keycloak, etc.) you must add it manually.
 
-> **VM / remote development:** If Claude is running on the VM, its OAuth callback server binds to port **8888 on the VM**. Authentik redirects the browser (on your local machine) to `http://localhost:8888/callback`, which means your local machine's port 8888 must be tunnelled to the VM. Add `-L 8888:localhost:8888` to your SSH tunnel command alongside the other ports — see the [quickstart](quickstart.html#running-on-a-vm-or-remote-host) for the full tunnel commands.
+> **VM / remote development:** If Claude is running on the VM, its OAuth callback server binds to port **8888 on the VM**. Authentik redirects the browser (on your local machine) to `http://localhost:8888/callback`, which means your local machine's port 8888 must be tunnelled to the VM. Add `-L 8888:localhost:8888` to your SSH tunnel command alongside the other ports — see the [quickstart](quickstart.md#running-on-a-vm-or-remote-host) for the full tunnel commands.
 
-See the [backend configuration](backend.html#mcp-server) for available settings.
+See the [backend configuration](backend.md#mcp-server) for available settings.
 
 ## Result limits
 

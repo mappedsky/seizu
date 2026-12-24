@@ -148,7 +148,7 @@ seizu seed --force
 Model profiles are matched by exact name and seeded first. The declared default
 is reconciled before non-default profiles so changing defaults remains atomic.
 Spaces are seeded before reports, and report membership and space overviews are applied after — see
-[Spaces](spaces.html#seeding).
+[Spaces](spaces.md#seeding).
 
 Export writes the latest API state back into the YAML file:
 

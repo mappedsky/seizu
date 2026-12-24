@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Seizu ships code-defined workflows that a [workflow](workflows.html) can use as
+Seizu ships code-defined workflows that a [workflow](workflows.md) can use as
 an activity type, alongside the generic `query`, `slack`, `sqs` and `log`
 activities. Each one is a Temporal workflow in its own right, started and
 awaited as a child of the workflow that names it:
@@ -11,13 +11,13 @@ awaited as a child of the workflow that names it:
 |---------------|--------------|
 | `agent_chat` | Runs an AI session against a prompt you supply, optionally over an earlier stage's rows. |
 | `cve_repo_report` | Runs an AI session per affected repository that assesses new CVEs and writes a findings report. |
-| `cve_dependency_remediation` | Opens pull requests that upgrade vulnerable dependencies. Documented separately in [CVE remediation](cve-remediation.html). |
-| `cartography_sync` | Runs cartography intel modules. Provided by a bundled [workflow plugin](../dev/workflow-plugins.html); see [Cartography sync](cartography-sync.html). |
-| `trivy_image_scan` | Scans the container images in an earlier stage's rows for vulnerabilities with Trivy. Provided by a bundled workflow plugin; see [Container image scans](trivy-image-scan.html). |
+| `cve_dependency_remediation` | Opens pull requests that upgrade vulnerable dependencies. Documented separately in [CVE remediation](cve-remediation.md). |
+| `cartography_sync` | Runs cartography intel modules. Provided by a bundled [workflow plugin](../dev/workflow-plugins.md); see [Cartography sync](cartography-sync.md). |
+| `trivy_image_scan` | Scans the container images in an earlier stage's rows for vulnerabilities with Trivy. Provided by a bundled workflow plugin; see [Container image scans](trivy-image-scan.md). |
 
 `TEMPORAL_ENABLED_WORKFLOWS` controls which are offered in the workflow editor
 and accepted at dispatch; unset means all of them. Settings live with
-[workflow configuration](workflows.html#configuration).
+[workflow configuration](workflows.md#configuration).
 
 ## Architecture
 
@@ -158,7 +158,7 @@ chats (`reporting/services/agent_run.py`, which wraps `run_headless_chat()`).
 They therefore share identity resolution, the untrusted-evidence boundary,
 token/cost accounting, role-specific model selection, degradation behavior,
 terminal statuses, and the final budget ledger. Scheduled chats also run on
-Temporal (see the [scheduled chats documentation](chat-schedules.html)), so a
+Temporal (see the [scheduled chats documentation](chat-schedules.md)), so a
 Temporal server is required for them; interactive chat is not.
 
 The seeded example workflow **New CVEs affecting repositories** watches the
@@ -173,7 +173,7 @@ published earlier.
 Where `cve_repo_report` *assesses*, `cve_dependency_remediation` *fixes*: it
 drives an ephemeral sandbox to run a headless coding-agent CLI that upgrades a
 vulnerable dependency, then opens a pull request. It has its own credential,
-GitHub and CI setup — see [CVE remediation](cve-remediation.html).
+GitHub and CI setup — see [CVE remediation](cve-remediation.md).
 
 ## Local development
 

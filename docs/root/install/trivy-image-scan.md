@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The `trivy_image_scan` activity scans container images for vulnerabilities with [Trivy](https://trivy.dev). A [workflow](workflows.html) query names the images, such as those cartography found in your registries, and a dedicated container downloads and scans each one. Later scans can check the package list of the last download, without the registry. The reports go to one location that you configure, where cartography can load them into the graph.
+The `trivy_image_scan` activity scans container images for vulnerabilities with [Trivy](https://trivy.dev). A [workflow](workflows.md) query names the images, such as those cartography found in your registries, and a dedicated container downloads and scans each one. Later scans can check the package list of the last download, without the registry. The reports go to one location that you configure, where cartography can load them into the graph.
 
 ## Architecture
 
@@ -24,7 +24,7 @@ workflow ── query ──> images ── trivy_image_scan activity ──> Te
 
 | Part | Comes from | Version |
 |---|---|---|
-| The activity and its workflow | [seizu-trivy-worker-plugin](https://github.com/mappedsky/seizu-trivy-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package |
+| The activity and its workflow | [seizu-trivy-worker-plugin](https://github.com/mappedsky/seizu-trivy-worker-plugin), a [workflow plugin](../dev/workflow-plugins.md) | Included in Seizu's image and package |
 | Trivy and the worker | [seizu-trivy-worker](https://github.com/mappedsky/seizu-trivy-worker), published as `ghcr.io/mappedsky/seizu-trivy-worker` | The Trivy release, such as `0.77.0`. Upgrade it whenever you like |
 
 ## Setting it up
@@ -97,7 +97,7 @@ SBOMs are kept beside the reports, as `.cdx` files that cartography ignores, unl
 
 Cartography's `trivy` module reads every report in the location, and attaches findings to images already in the graph.
 
-1. Point the [cartography worker](cartography-sync.html) at the location:
+1. Point the [cartography worker](cartography-sync.md) at the location:
    - **S3:** set `CARTOGRAPHY_TRIVY_SOURCE` on it to the same URL, ending with `/`, as in `s3://bucket/prefix/`. S3 matches by prefix, so without the slash `trivy` also matches `trivy-old/`. Give it `s3:ListBucket` on the bucket and `s3:GetObject` under the prefix, through its IAM role or its `CARTOGRAPHY_AWS_*` variables. This needs cartography worker `0.146.0.1` or later.
    - **A directory:** mount it at `/etc/cartography/reports/trivy`, read-only.
 2. In a stage after the scan, add a `cartography_sync` activity with the `trivy` module.
@@ -106,7 +106,7 @@ Reports of images you no longer scan stay in the location. For S3, expire them w
 
 ## Seeing when images were scanned
 
-Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.html), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.html#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if it is named by digest. The reason stays in the workflow's result, and the locations of reports are not included.
+Cartography shows what a scan found, not when it ran, that it found nothing, or that it failed. With [graph sync](graph-sync.md), an admin can enable the **Image scans** dataset. It adds a `SeizuTrivyImageScan` node for each image, linked to the image. It has how the last attempt ended (completed, failed or refused) and when, and the times and number of vulnerabilities by severity of the last completed scan. [Examples](graph-sync.md#image-scans) find images whose scans fail, and images that were not scanned recently. A failed or refused image is included only if it is named by digest. The reason stays in the workflow's result, and the locations of reports are not included.
 
 ## Settings
 

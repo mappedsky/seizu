@@ -2,7 +2,7 @@
 
 ## Demo/Quickstart/Development
 
-If you're just wanting to quickly evaluate or demo Seizu, please see the [quickstart documentation](quickstart.html).
+If you're just wanting to quickly evaluate or demo Seizu, please see the [quickstart documentation](quickstart.md).
 
 ## Installation on Kubernetes (Helm)
 
@@ -10,7 +10,7 @@ For Kubernetes deployments, use the Helm charts at
 [`mappedsky/mappedsky-helm-charts`](https://github.com/mappedsky/mappedsky-helm-charts).
 They deploy the web/API process and, optionally, the Temporal and Cartography
 workers, mapping the settings below to structured values. See
-[Kubernetes (Helm)](helm.html).
+[Kubernetes (Helm)](helm.md).
 
 ## Installation using docker image
 
@@ -45,7 +45,7 @@ pip install seizu-cli
 seizu --api-url https://seizu.example.com reports list
 ```
 
-See the [CLI documentation](cli.html) for authentication, configuration, seed/export, and common command examples.
+See the [CLI documentation](cli.md) for authentication, configuration, seed/export, and common command examples.
 
 ## Backend configuration
 
@@ -272,7 +272,7 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   definitions used by the chat agent. The same value and referenced token
   environment variables must be provided to the Temporal worker. External
   servers support SSE and Streamable HTTP and are not re-exported through
-  Seizu's MCP endpoint. See [External MCP proxies](external-mcp.html).
+  Seizu's MCP endpoint. See [External MCP proxies](external-mcp.md).
 * ``MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS``: Comma-separated, fully
   namespaced external tool names that always require action confirmation,
   regardless of MCP annotations or the proxy fallback.
@@ -346,7 +346,7 @@ When ``MCP_OAUTH_AUTHORIZATION_ENDPOINT`` and ``MCP_OAUTH_TOKEN_ENDPOINT`` are s
 
 ### Sandbox delegation
 
-The sandbox delegation feature lets the chat agent run Python code, execute shell commands, and read/write files in an isolated ephemeral sandbox. See the [sandbox documentation](sandbox.html) for architecture details, provider options, and development setup.
+The sandbox delegation feature lets the chat agent run Python code, execute shell commands, and read/write files in an isolated ephemeral sandbox. See the [sandbox documentation](sandbox.md) for architecture details, provider options, and development setup.
 
 * ``SANDBOX_ENABLED``: Enable the ``sandbox__delegate`` chat tool; default: ``False``
 * ``SANDBOX_API_KEY``: API key for the sandbox provider. Required for E2B cloud; leave empty for self-hosted deployments that use internal auth; default: ``""``

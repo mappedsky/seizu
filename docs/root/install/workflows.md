@@ -49,7 +49,7 @@ top-level types.
 runs a headless agent session as the workflow's creator, publishing the
 session's summary as its output. Its input reference is optional — referenced
 rows are passed to the agent as untrusted evidence rather than instructions.
-See the [built-in workflows documentation](built-in-workflows.html#the-agent-chat-workflow).
+See the [built-in workflows documentation](built-in-workflows.md#the-agent-chat-workflow).
 
 When one activity fails, the other activities already running in that stage
 are allowed to settle. The workflow then fails and no later stage starts.
@@ -173,5 +173,5 @@ workflow detail page.
 Workflows that run an AI session (`agent_chat`, `cve_repo_report`) additionally
 need the chat configuration (`CHAT_LLM_*`, `CHAT_CHECKPOINT_*`) on the worker;
 `CHAT_LLM_PROVIDER=mock` cannot call tools, so exercising them end to end needs
-a real provider. [CVE remediation](cve-remediation.html) has its own settings and
+a real provider. [CVE remediation](cve-remediation.md) has its own settings and
 uses no chat LLM at all.

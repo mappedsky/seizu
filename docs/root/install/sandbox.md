@@ -7,7 +7,7 @@ data processing, scripting or file manipulation that a Cypher query cannot
 express, the assistant hands it to an isolated VM that can run Python, run shell
 commands, and read and write files, then reports back what happened.
 
-It is also what makes [Agent Plugin](agent-plugins.html) skills that ship
+It is also what makes [Agent Plugin](agent-plugins.md) skills that ship
 `scripts/` runnable: without a sandbox those skills still load, but their
 scripts cannot be executed.
 
@@ -541,7 +541,7 @@ idle sweep described above.
 
 ## Other users of the sandbox
 
-The `cve_dependency_remediation` [workflow](cve-remediation.html)
+The `cve_dependency_remediation` [workflow](cve-remediation.md)
 drives a sandbox directly, with no chat session involved, to run a coding-agent
 CLI against a cloned repository with phase-isolated credentials. It runs on
 `SANDBOX_PROVIDER` unless `SANDBOX_AGENT_SANDBOX_PROVIDER` says otherwise, so
