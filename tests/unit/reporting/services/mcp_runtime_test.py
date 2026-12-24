@@ -9,7 +9,7 @@ from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.confirmations import ActionConfirmation
 from reporting.schema.external_mcp import ExternalMCPProxy
-from reporting.schema.mcp_config import SkillItem, ToolItem, ToolParamDef
+from reporting.schema.mcp_config import ToolItem, ToolParamDef
 from reporting.schema.plugins import PluginFile, PluginListItem, PluginSkillItem
 from reporting.schema.report_config import ReportAccess, ReportListItem, ReportVersion, User
 from reporting.services import action_confirmations, external_mcp, mcp_runtime, report_store
@@ -74,20 +74,23 @@ def _external_proxy(*, require_confirmation: bool = True) -> ExternalMCPProxy:
     )
 
 
-def _skill() -> SkillItem:
-    return SkillItem(
-        skill_id="summarize",
-        skillset_id="security",
-        name="Summarize",
-        description="Summarize a topic",
-        template="Summarize {% $topic %}.",
-        parameters=[ToolParamDef(name="topic", type="string", required=True)],
-        enabled=True,
-        current_version=1,
-        created_at=_NOW,
-        updated_at=_NOW,
-        created_by="user-1",
+def _simple_skill(**changes: object) -> PluginSkillItem:
+    """A skill with one input, written the older way, and no dependencies."""
+    return _plugin_skill().model_copy(
+        update={
+            "template": "Summarize {% $topic %}.",
+            "parameters": [ToolParamDef(name="topic", type="string", required=True)],
+            "allowed_tools": [],
+            "mcp_servers": {},
+            **changes,
+        }
     )
+
+
+def _stub_skills(mocker, *skills: PluginSkillItem) -> None:
+    mocker.patch.object(report_store, "is_initialized", return_value=True)
+    mocker.patch.object(report_store, "list_enabled_plugin_skills", return_value=list(skills))
+    mocker.patch.object(report_store, "get_enabled_plugin_skill", return_value=skills[0])
 
 
 def _plugin_skill() -> PluginSkillItem:
@@ -887,22 +890,15 @@ async def test_builtin_handler_validation_error_returns_actionable_message(mocke
         "reporting.services.mcp_runtime.report_store.claim_action_confirmation_for_execution",
         return_value=_confirmation("executed"),
     )
-    mocker.patch(
-        "reporting.services.mcp_builtins.skillsets.report_store.get_skill",
-        return_value=_skill(),
-    )
-    current = _user(frozenset({Permission.SKILLS_WRITE.value}))
+    current = _user(frozenset({Permission.PLUGINS_WRITE.value}))
 
     result = await mcp_runtime.call_tool_for_user(
         current,
-        "skillsets__update_skill",
+        "plugins__update_skill",
         {
-            "skillset_id": "security",
+            "plugin_id": "security",
             "skill_id": "summarize",
-            "name": "Summarize",
-            "template": "Summarize {% $topic %}.",
-            "parameters": [{"name": "topic", "type": "string", "required": True}],
-            "tools_required": ["toolsets__"],
+            "parameters": [{"name": "Not Snake", "type": "string"}],
         },
         confirmation_source="mcp",
         confirmation_session_key="session-1",
@@ -910,7 +906,7 @@ async def test_builtin_handler_validation_error_returns_actionable_message(mocke
 
     payload = json.loads(result.content[0].text)
     assert "Invalid arguments" in payload["error"]
-    assert "tools_required" in payload["error"]
+    assert "parameters.0.name" in payload["error"]
 
 
 async def test_concurrent_claim_race_returns_notice_not_confirmation_required(mocker):
@@ -990,24 +986,22 @@ async def test_denied_mutating_builtin_blocks_handler(mocker):
 
 
 async def test_builtin_call_validates_required_arguments_before_handler(mocker):
-    get_skillset = mocker.patch("reporting.services.mcp_builtins.skillsets.report_store.get_skillset")
-    current = _user(frozenset({Permission.SKILLS_READ.value}))
+    get_plugin = mocker.patch("reporting.services.mcp_builtins.plugins.report_store.get_plugin")
+    current = _user(frozenset({Permission.PLUGINS_READ.value}))
 
     result = await mcp_runtime.call_tool_for_user(
         current,
-        "skillsets__list_skills",
+        "plugins__list_skills",
         {},
     )
 
     # Wording follows the SDK's pre-2.0 check, which this replaced.
-    assert json.loads(result.content[0].text) == {
-        "error": "Input validation error: 'skillset_id' is a required property"
-    }
-    get_skillset.assert_not_called()
+    assert json.loads(result.content[0].text) == {"error": "Input validation error: 'plugin_id' is a required property"}
+    get_plugin.assert_not_called()
 
 
 async def test_chat_skill_gate_blocks_listing_before_store_lookup(mocker):
-    list_enabled_skills = mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_skills")
+    list_skills = mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_plugin_skills")
     current = _user(frozenset({Permission.SKILLS_RENDER.value}))
 
     prompts = await mcp_runtime.list_prompts_for_user(
@@ -1016,22 +1010,13 @@ async def test_chat_skill_gate_blocks_listing_before_store_lookup(mocker):
     )
 
     assert prompts == []
-    list_enabled_skills.assert_not_called()
+    list_skills.assert_not_called()
 
 
 async def test_chat_skill_listing_includes_triggers_in_description(mocker):
-    mocker.patch(
-        "reporting.services.mcp_runtime.report_store.list_enabled_skills",
-        return_value=[
-            _skill().model_copy(
-                update={
-                    "triggers": [
-                        "Investigate a GitHub organization",
-                        "Investigate a specific GitHub repository",
-                    ]
-                }
-            )
-        ],
+    _stub_skills(
+        mocker,
+        _simple_skill(triggers=["Investigate a GitHub organization", "Investigate a specific GitHub repository"]),
     )
     current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
 
@@ -1049,11 +1034,11 @@ async def test_chat_skill_listing_includes_triggers_in_description(mocker):
         mcp_runtime.SKILL_TOOLS_META_KEY: [],
         mcp_runtime.SKILL_ID_META_KEY: "security__summarize",
         mcp_runtime.SKILL_NAME_META_KEY: "Summarize",
-        mcp_runtime.SKILL_VERSION_META_KEY: 1,
+        mcp_runtime.SKILL_VERSION_META_KEY: 3,
     }
 
 
-async def test_plugin_shadows_legacy_skill_and_renders_materialized_package(mocker):
+async def test_plugin_skill_is_listed_and_renders_its_materialized_package(mocker):
     proxy = _external_proxy()
     proxy.upstream_urls = ["https://github.example/mcp"]
     mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", [proxy])
@@ -1069,7 +1054,6 @@ async def test_plugin_shadows_legacy_skill_and_renders_materialized_package(mock
             "has_scripts": True,
         }
     )
-    legacy_skill = _skill().model_copy(update={"template": "Legacy summary {% $topic %}."})
     available_tools = [
         mcp_runtime.Tool(name="reports__list", description="List reports", input_schema={"type": "object"}),
         mcp_runtime.Tool(name="ext__drive__search", description="Search GitHub", input_schema={"type": "object"}),
@@ -1077,10 +1061,8 @@ async def test_plugin_shadows_legacy_skill_and_renders_materialized_package(mock
     ]
     mocker.patch.object(report_store, "is_initialized", return_value=True)
     mocker.patch.object(report_store, "list_enabled_plugin_skills", return_value=[plugin_skill])
-    mocker.patch.object(report_store, "list_enabled_skills", return_value=[legacy_skill])
     mocker.patch.object(mcp_runtime, "list_tools_for_user", return_value=available_tools)
     mocker.patch.object(report_store, "get_enabled_plugin_skill", return_value=plugin_skill)
-    get_legacy = mocker.patch.object(report_store, "get_enabled_skill")
     materialize = mocker.patch(
         "reporting.services.mcp_builtins.sandbox.materialize_plugin_skill",
         return_value="/home/user/seizu_plugins/security/3-abc/skills/summarize",
@@ -1106,27 +1088,10 @@ async def test_plugin_shadows_legacy_skill_and_renders_materialized_package(mock
     assert [prompt.name for prompt in prompts] == ["security__summarize"]
     assert outcome.blocked is None
     assert "Plugin summary alerts." in outcome.text
-    assert "Legacy summary" not in outcome.text
     assert "Supporting plugin files are available" in outcome.text
     assert "/home/user/seizu_plugins/security/3-abc/skills/summarize" in outcome.text
     assert outcome.tools_required == ("sandbox__run_script", "reports__list", "ext__drive__search")
-    get_legacy.assert_not_awaited()
     materialize.assert_awaited_once_with(plugin_skill)
-
-
-async def test_unavailable_plugin_still_shadows_same_named_legacy_skill(mocker):
-    plugin_skill = _plugin_skill().model_copy(update={"allowed_tools": ["mcp__seizu__reports__missing"]})
-    legacy_skill = _skill()
-    other_legacy_skill = _skill().model_copy(update={"skill_id": "other"})
-    mocker.patch.object(report_store, "is_initialized", return_value=True)
-    mocker.patch.object(report_store, "list_enabled_plugin_skills", return_value=[plugin_skill])
-    mocker.patch.object(report_store, "list_enabled_skills", return_value=[legacy_skill, other_legacy_skill])
-    mocker.patch.object(mcp_runtime, "list_tools_for_user", return_value=[])
-    current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
-
-    prompts = await mcp_runtime.list_prompts_for_user(current, gate_permission=Permission.CHAT_SKILLS_CALL)
-
-    assert [prompt.name for prompt in prompts] == ["security__other"]
 
 
 def test_plugin_allowed_tools_resolve_through_configured_proxy(mocker):
@@ -1294,7 +1259,7 @@ async def test_any_packaged_file_is_still_readable_by_uri(mocker):
 
 
 async def test_skill_render_still_requires_underlying_mcp_permission(mocker):
-    get_enabled_skill = mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_skill")
+    get_skill = mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_plugin_skill")
     current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value}))
 
     result = await mcp_runtime.get_prompt_for_user(
@@ -1305,11 +1270,11 @@ async def test_skill_render_still_requires_underlying_mcp_permission(mocker):
     )
 
     assert result.messages[0].content.text == "Permission denied: skills:render"
-    get_enabled_skill.assert_not_called()
+    get_skill.assert_not_called()
 
 
 async def test_chat_skill_render_uses_mcp_acl_and_renders_prompt(mocker):
-    mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_skill", return_value=_skill())
+    _stub_skills(mocker, _simple_skill())
     current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
 
     result = await mcp_runtime.get_prompt_for_user(
@@ -1319,7 +1284,7 @@ async def test_chat_skill_render_uses_mcp_acl_and_renders_prompt(mocker):
         gate_permission=Permission.CHAT_SKILLS_CALL,
     )
 
-    assert result.messages[0].content.text == "Summarize alerts."
+    assert result.messages[0].content.text.startswith("Summarize alerts.\n")
 
 
 # ---------------------------------------------------------------------------
@@ -1390,7 +1355,7 @@ async def test_call_tool_for_chat_returns_none_blocked_on_success(mocker):
 
 
 async def test_render_prompt_for_chat_flags_permission_denied_with_enum(mocker):
-    get_enabled_skill = mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_skill")
+    get_skill = mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_plugin_skill")
     current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value}))
 
     outcome = await mcp_runtime.render_prompt_for_chat(
@@ -1402,13 +1367,15 @@ async def test_render_prompt_for_chat_flags_permission_denied_with_enum(mocker):
 
     assert outcome.blocked == mcp_runtime.ChatBlockReason.PERMISSION_DENIED
     assert "Permission denied: skills:render" in outcome.text
-    get_enabled_skill.assert_not_called()
+    get_skill.assert_not_called()
 
 
 async def test_render_prompt_for_chat_returns_none_blocked_on_success(mocker):
-    mocker.patch(
-        "reporting.services.mcp_runtime.report_store.get_enabled_skill",
-        return_value=_skill().model_copy(update={"tools_required": ["security__lookup"]}),
+    _stub_skills(mocker, _simple_skill(allowed_tools=["mcp__seizu__security__lookup"]))
+    mocker.patch.object(
+        mcp_runtime,
+        "list_tools_for_user",
+        return_value=[mcp_runtime.Tool(name="security__lookup", input_schema={"type": "object"})],
     )
     current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
 

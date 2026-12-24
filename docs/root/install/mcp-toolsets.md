@@ -262,9 +262,8 @@ Built-in tools are grouped by area. Permissions for each tool mirror the equival
 | `spaces` | CRUD for spaces and their sub-spaces, the space overview pointer, and filing reports into a space. No version history — spaces are flat records. See [Spaces](spaces.html#mcp-tools). |
 | `toolsets` | Full CRUD for toolsets and nested tools, plus version history. Create/update tool calls reuse Cypher validation. |
 | `roles` | List built-in and user-defined roles; CRUD for user-defined roles; role version history. |
-| `plugins` | Install, publish, enable and delete [Agent Plugins](agent-plugins.html) and toggle individual skills, plus revision history. |
+| `plugins` | Install, create, enable and delete [Agent Plugins](agent-plugins.html), [write the skills in them](agent-plugins.html#editing-skills-from-chat-or-mcp), and read past revisions. |
 | `workflows` | CRUD and version history for [workflows](workflows.html), plus running one on demand. |
-| `skillsets` | Legacy aliases for the plugin tools, kept for one release. See [upgrading](upgrading.html). |
 
 The `sandbox` group is **not** exposed here: those tools are available only to
 the built-in chat assistant, which is the only caller that has a sandbox

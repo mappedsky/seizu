@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-import json
 import zipfile
 from pathlib import PurePosixPath
 
@@ -32,7 +31,7 @@ from reporting.schema.plugins import (
     PluginVersion,
     PluginVersionListResponse,
 )
-from reporting.services import plugin_packages, report_store
+from reporting.services import plugin_authoring, plugin_packages, report_store
 from reporting.services.report_store.base import PluginRevisionConflict
 
 router = APIRouter()
@@ -63,45 +62,10 @@ async def _publish(
     comment: str | None = None,
     expected_revision: int | None = None,
 ) -> PluginListItem:
-    parsed = plugin_packages.parse_package(files)
-    if not parsed.valid:
-        raise HTTPException(status_code=400, detail=parsed.response().model_dump(mode="json"))
-    existing = await report_store.get_plugin(parsed.plugin_id)
-    # Checked before the no-op short circuit so a stale base is always refused,
-    # never quietly reported as success. The store re-checks it under the row
-    # lock; this only spares the write when the answer is already known.
-    if expected_revision is not None and (existing is None or existing.current_revision != expected_revision):
-        raise PluginRevisionConflict(parsed.plugin_id)
-    if existing and existing.package_digest == parsed.package_digest:
-        return existing
-    diagnostics = list(parsed.diagnostics)
-    declared_version = parsed.manifest.get("version")
-    if existing is not None and declared_version and declared_version == existing.package_version:
-        # Not an error: identity inside Seizu is the revision and the package
-        # digest, both server-assigned. It matters once the package leaves --
-        # an exported ZIP carries only the manifest version.
-        diagnostics.append(
-            plugin_packages.diagnostic(
-                "warning",
-                "unchanged_package_version",
-                f"Package contents changed but version is still {declared_version!r}."
-                " Seizu tracks this revision by its digest, but once this package is"
-                " exported and installed elsewhere, tools outside Seizu have only the"
-                " version to compare and cannot tell it apart from the previous one.",
-                path="plugin.json",
-            )
-        )
-    return await report_store.publish_plugin(
-        plugin_id=parsed.plugin_id,
-        manifest=parsed.manifest,
-        files=parsed.files,
-        skills=parsed.skills,
-        diagnostics=[item.model_dump() for item in diagnostics],
-        package_digest=parsed.package_digest,
-        created_by=current.user.user_id,
-        comment=comment,
-        expected_revision=expected_revision,
-    )
+    try:
+        return await plugin_authoring.publish_package(files, current.user.user_id, comment, expected_revision)
+    except plugin_authoring.InvalidPackage as exc:
+        raise HTTPException(status_code=400, detail=exc.response.model_dump(mode="json")) from exc
 
 
 async def _staged_files(plugin_id: str, body: PluginPackageRequest) -> list[PluginFile]:
@@ -177,31 +141,12 @@ async def create_plugin(
     body: PluginCreateRequest,
     current: CurrentUser = Depends(require_permission(Permission.PLUGINS_WRITE)),
 ) -> PluginListItem:
-    plugin_id = plugin_packages.derive_seizu_id(body.name)
-    if plugin_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Package name does not derive a Seizu id. Use lower-case words separated by single "
-                "hyphens, starting with a letter and at most 31 characters."
-            ),
-        )
-    if await report_store.get_plugin(plugin_id):
-        raise HTTPException(status_code=409, detail="Plugin already exists")
-    manifest = {
-        "$schema": plugin_packages.PLUGIN_SCHEMA,
-        "name": body.name,
-        "version": body.version,
-        "description": body.description,
-    }
-    files = [
-        PluginFile(
-            path="plugin.json",
-            content=json.dumps(manifest, indent=2).encode(),
-            media_type="application/json",
-        )
-    ]
-    return await _publish(files, current, "Created plugin")
+    try:
+        return await plugin_authoring.create_plugin(body.name, body.description, body.version, current.user.user_id)
+    except plugin_authoring.PluginExists as exc:
+        raise HTTPException(status_code=409, detail="Plugin already exists") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/v1/plugins/{plugin_id}", response_model=PluginListItem)
@@ -429,7 +374,7 @@ async def validate_plugin_package(
     if parsed.plugin_id and parsed.plugin_id != plugin_id:
         parsed.diagnostics.append(
             plugin_packages.diagnostic(
-                "error", "immutable_skillset_id", "A published plugin's skillsetId cannot change", path="plugin.json"
+                "error", "immutable_plugin_name", "A published plugin's name cannot change", path="plugin.json"
             )
         )
     return parsed.response()
@@ -446,7 +391,7 @@ async def publish_plugin_package(
     files = await _staged_files(plugin_id, body)
     parsed = plugin_packages.parse_package(files)
     if parsed.valid and parsed.plugin_id != plugin_id:
-        raise HTTPException(status_code=400, detail="A published plugin's skillsetId cannot change")
+        raise HTTPException(status_code=400, detail="A published plugin's name cannot change")
     try:
         return await _publish(files, current, body.comment, body.base_revision)
     except PluginRevisionConflict as exc:

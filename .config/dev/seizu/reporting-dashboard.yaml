@@ -79,12 +79,12 @@ reports:
         ORDER BY runtime
       seizu-store-count: |-
         UNWIND [
-          {backend: 'PostgreSQL', stores: 'Reports, versions, roles, toolsets, skillsets, schedules, chat sessions, and turn logs', used_for: 'Sole Seizu application store; LangGraph checkpoints use a separately configurable PostgreSQL database'}
+          {backend: 'PostgreSQL', stores: 'Reports, versions, roles, toolsets, plugins, schedules, chat sessions, and turn logs', used_for: 'Sole Seizu application store; LangGraph checkpoints use a separately configurable PostgreSQL database'}
         ] AS row
         RETURN count(row.backend) AS total
       seizu-store-details: |-
         UNWIND [
-          {backend: 'PostgreSQL', stores: 'Reports, versions, roles, toolsets, skillsets, schedules, chat sessions, and turn logs', used_for: 'Sole Seizu application store; LangGraph checkpoints use a separately configurable PostgreSQL database'}
+          {backend: 'PostgreSQL', stores: 'Reports, versions, roles, toolsets, plugins, schedules, chat sessions, and turn logs', used_for: 'Sole Seizu application store; LangGraph checkpoints use a separately configurable PostgreSQL database'}
         ] AS row
         RETURN row.backend AS backend,
                row.stores AS stores,
@@ -95,7 +95,7 @@ reports:
           {surface: 'Reports', seeded: true, example: 'Seizu Overview, CVEs, Panel Examples, GitHub Organization Security Overview'},
           {surface: 'Scheduled queries', seeded: true, example: 'Recently published HIGH/CRITICAL CVEs and CVE severity counts'},
           {surface: 'Toolsets', seeded: true, example: 'CVE Analysis, Graph Exploration, GitHub Security'},
-          {surface: 'Skillsets', seeded: true, example: 'GitHub Security Investigations, Report Authoring'},
+          {surface: 'Agent Plugins', seeded: true, example: 'GitHub Security Investigations, Report Authoring'},
           {surface: 'Dashboard pointer', seeded: true, example: 'Seizu Overview is the default dashboard'}
         ] AS surface
         WITH count(*) AS denominator,
@@ -106,7 +106,7 @@ reports:
           {surface: 'Reports', seeded: true, example: 'Seizu Overview, CVEs, Panel Examples, GitHub Organization Security Overview'},
           {surface: 'Scheduled queries', seeded: true, example: 'Recently published HIGH/CRITICAL CVEs and CVE severity counts'},
           {surface: 'Toolsets', seeded: true, example: 'CVE Analysis, Graph Exploration, GitHub Security'},
-          {surface: 'Skillsets', seeded: true, example: 'GitHub Security Investigations, Report Authoring'},
+          {surface: 'Agent Plugins', seeded: true, example: 'GitHub Security Investigations, Report Authoring'},
           {surface: 'Dashboard pointer', seeded: true, example: 'Seizu Overview is the default dashboard'}
         ] AS surface
         RETURN surface.surface AS surface,
@@ -133,7 +133,7 @@ reports:
           {area: 'MCP tools', sort: 4, capability: 'Built-in Seizu tools'},
           {area: 'MCP tools', sort: 4, capability: 'User-defined Cypher tools'},
           {area: 'MCP tools', sort: 4, capability: 'Toolsets'},
-          {area: 'MCP tools', sort: 4, capability: 'Skillsets'},
+          {area: 'MCP tools', sort: 4, capability: 'Agent Plugins'},
           {area: 'MCP tools', sort: 4, capability: 'OAuth-aware MCP endpoint'},
           {area: 'RBAC', sort: 5, capability: 'Built-in roles'},
           {area: 'RBAC', sort: 5, capability: 'User-defined roles'},
@@ -246,7 +246,7 @@ reports:
               The graph below shows how Seizu separates data, configuration,
               runtimes, clients, and outputs. Neo4j remains the source for
               security graph facts, while the report store keeps versioned
-              dashboards, toolsets, skillsets, roles, and scheduled-query
+              dashboards, toolsets, plugins, roles, and scheduled-query
               definitions.
           - cypher: seizu-architecture-graph
             type: graph
@@ -1958,6 +1958,6 @@ plugins:
   report_authoring:
     source: plugins/report-authoring
     enabled: true
-  skill_authoring:
-    source: plugins/skill-authoring
+  plugin_authoring:
+    source: plugins/plugin-authoring
     enabled: true

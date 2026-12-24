@@ -4,14 +4,11 @@ import zipfile
 
 import pytest
 
-from reporting.schema.mcp_config import SkillItem, SkillsetListItem
 from reporting.schema.plugins import PluginFile
 from reporting.services.plugin_packages import (
     MCP_SCHEMA,
     PLUGIN_SCHEMA,
     files_from_zip,
-    is_legacy_skillset_projection,
-    legacy_skillset_package,
     parse_package,
 )
 
@@ -101,38 +98,6 @@ def test_zip_rejects_path_traversal():
         files_from_zip(output.getvalue())
 
 
-def test_legacy_projection_preserves_namespaced_identity_and_tools():
-    skillset = SkillsetListItem(
-        skillset_id="incident_response",
-        name="Incident response",
-        current_version=2,
-        created_at=_NOW,
-        updated_at=_NOW,
-        created_by="user",
-    )
-    skill = SkillItem(
-        skill_id="review_alert",
-        skillset_id="incident_response",
-        name="Review alert",
-        description="Review one alert",
-        template="Review the alert.",
-        tools_required=["graph__query"],
-        current_version=3,
-        created_at=_NOW,
-        updated_at=_NOW,
-        created_by="user",
-    )
-    parsed = legacy_skillset_package(skillset, [skill])
-    assert parsed.valid
-    assert parsed.plugin_id == "incident_response"
-    assert is_legacy_skillset_projection(parsed.manifest)
-    assert parsed.skills[0].skill_id == "review_alert"
-    # One vocabulary for every dependency, Seizu's own included (AGT-042). A
-    # bare name here reads back as the consumer's own built-in and the
-    # dependency disappears -- see allowed_tools_contract_test.py.
-    assert parsed.skills[0].allowed_tools == ["mcp__seizu__graph__query"]
-
-
 def _package(body: str, *, projection: bool = False) -> object:
     extension: dict = {
         "skills": {"review": {"parameters": [{"name": "repo", "type": "string", "required": True}]}},
@@ -171,11 +136,11 @@ def test_a_static_body_publishes_without_the_advisory():
     assert "templated_skill_body" not in [item.code for item in parsed.diagnostics]
 
 
-def test_the_legacy_projection_is_not_advised_to_restructure():
-    """Its bodies are generated from records the author cannot restructure."""
-    parsed = _package("Review {% $repo %}.", projection=True)
+def test_a_package_stored_with_the_retired_skillset_marker_still_parses():
+    parsed = _package("Review the `repo` input.", projection=True)
 
-    assert "templated_skill_body" not in [item.code for item in parsed.diagnostics]
+    assert parsed.valid
+    assert parsed.diagnostics == []
 
 
 def _named_package(name: str, *, extension: dict | None = None) -> object:

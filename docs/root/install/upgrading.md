@@ -25,6 +25,88 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
+## Unreleased
+
+Skillsets are removed; [Agent Plugins](agent-plugins.html) hold every skill. One data-only migration (`0023`)
+applies at startup.
+
+Before you upgrade, check whether you:
+
+- run a release that predates Agent Plugins: upgrade to 6.1.0 and start it once first. It turns each skillset
+  into a plugin, and this release does not;
+- edited skills as skillsets, on their pages, through the API or by asking chat:
+  [check that the edits reached the plugins](#skillset-edits-that-never-reached-a-plugin);
+- have the seeded `skill_authoring` plugin, or a skill that uses a `skillsets__*` tool:
+  [update it](#skills-that-use-the-skillsets-tools);
+- have `skillsets` in a seed file, in `MCP_ENABLED_BUILTINS`, in a script or in a role:
+  [move them to plugins](#moving-from-skillsets-to-plugins).
+
+### Skillset edits that never reached a plugin
+
+If a package had been published over a skillset's plugin, a later edit to the skillset was saved and shown
+there, but the plugin kept its old text, and chat used the plugin. This release no longer shows
+the skillset text.
+
+Before you upgrade, compare each skillset's page with its plugin. Copy the text you want to keep into the
+plugin editor and publish it.
+
+If you have already upgraded, nothing is lost: the migration leaves the old tables in place and logs a warning
+naming each skillset that differs from its plugin, and the skills that differ. Either side may be the newer one:
+a plugin edited or installed after the skillset is reported too, and needs nothing. Read the skillset's text with:
+
+```sql
+SELECT skill_id, name, updated_at, template FROM skills WHERE skillset_id = '<id>';
+```
+
+Seizu no longer reads `skillsets`, `skillset_versions`, `skills` or `skill_versions`. Drop them once you need
+nothing from them.
+
+### Skills that use the skillsets tools
+
+Installed skills are not rewritten: the arguments changed along with the names, so a new name alone would not
+make their instructions right. What happens depends on where a skill names the old tool:
+
+- in `allowed-tools`: the skill disappears from chat and MCP until you change it;
+- only in its instructions: the skill still runs, but that step fails.
+
+The migration logs a warning naming each skill of either kind. It does not look inside a skill's
+`references/` or `scripts/`.
+
+The seeded `skill_authoring` plugin is now `plugin_authoring`. Run `seizu seed`, or install
+`.config/dev/seizu/plugins/plugin-authoring`, then delete `skill_authoring`, whose skills stay hidden. Copy
+anything you changed in it first. A workflow, or a scheduled chat's prompt, that names `skill_authoring__…` needs the new name:
+`plugin_authoring__authoring_workflow` or `plugin_authoring__inventory_review`. To find the rest from chat,
+ask it to review your plugins for missing tools.
+
+In your own skills, use these names:
+
+| Removed | Use |
+|---------|-----|
+| `skillsets__list`, `get`, `update`, `delete`, `list_versions` | `plugins__` and the same name |
+| `skillsets__create` | `plugins__create`, which takes a package `name` such as `cloud-review` |
+| `skillsets__list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`, `render_skill` | `plugins__` and the same name |
+| `skillsets__list_skill_versions`, `get_version`, `get_skill_version` | `plugins__list_versions`, then `plugins__get_skill` with a `revision` |
+
+The arguments change too: `skillset_id` is `plugin_id`, a skill's `name` is `title`, and `tools_required` is
+`allowed_tools`. To turn a skill or plugin on or off, use `plugins__set_skill_enabled` or `plugins__set_enabled`.
+
+### Moving from skillsets to plugins
+
+- **Seed files.** A file with skills under `skillsets` is refused. Package them, and list the package under
+  `plugins`. An empty `skillsets` is ignored.
+- **`MCP_ENABLED_BUILTINS`.** Replace `skillsets` with `plugins`. The old name is ignored, so without the change
+  the tools are missing. The `plugins` group does more than `skillsets` did: `plugins__install` publishes a whole
+  ZIP package, which can carry scripts and external MCP server declarations, to anyone with `plugins:write`, and
+  `plugins__delete` removes a package with all its revisions for anyone with `plugins:delete`. Review who holds
+  those permissions before you add it. The group is on by default if you don't set this variable.
+- **API and CLI.** `/api/v1/skillsets` and `seizu skillsets` are gone. Use `/api/v1/plugins` and `seizu plugins`.
+- **Roles.** `skillsets:*`, `skills:read`, `skills:write` and `skills:delete` are gone. A role that held both
+  `skillsets:write` and `skills:write` now holds `plugins:write`, and the same for read and delete. A role
+  that held only one of a pair loses it, so review those. `skills:render` is unchanged, except that `plugins__render_skill` also
+  needs `plugins:read`, because it shows skills that are turned off.
+- **Workflow activities that run a skill** now fail if the skill is missing, instead of running without it. A
+  scheduled chat only names skills in its prompt, so check those prompts yourself.
+
 ## 6.1.0
 
 No setting is required, and Seizu's own schema does not change. At startup, the Temporal worker creates

@@ -123,22 +123,6 @@ def mock_store():
         "get_tool_version": None,
         "list_enabled_tools": [],
         "get_enabled_tool": None,
-        "list_skillsets": [],
-        "get_skillset": None,
-        "create_skillset": None,
-        "update_skillset": None,
-        "delete_skillset": True,
-        "list_skillset_versions": [],
-        "get_skillset_version": None,
-        "list_skills": [],
-        "get_skill": None,
-        "create_skill": None,
-        "update_skill": None,
-        "delete_skill": True,
-        "list_skill_versions": [],
-        "get_skill_version": None,
-        "list_enabled_skills": [],
-        "get_enabled_skill": None,
         "list_plugins": [],
         "get_plugin": None,
         "publish_plugin": None,
@@ -180,56 +164,6 @@ def mock_store():
 async def test_initialize_delegates(mock_store):
     await report_store.initialize()
     mock_store.initialize.assert_called_once()
-
-
-async def test_legacy_update_does_not_overwrite_explicit_plugin(mock_store):
-    mock_store.update_skillset.return_value = MagicMock()
-    mock_store.get_plugin.return_value = MagicMock(plugin_id="security", current_revision=2)
-    mock_store.list_plugin_versions.return_value = [
-        MagicMock(
-            revision=2,
-            manifest={"extensions": {"com.mappedsky.seizu": {"skillsetId": "security"}}},
-        )
-    ]
-
-    await report_store.update_skillset("security", "Security", "Explicit package", False, "u1")
-
-    mock_store.publish_plugin.assert_not_awaited()
-
-
-async def test_legacy_delete_preserves_explicit_plugin(mock_store):
-    mock_store.get_plugin.return_value = MagicMock(plugin_id="security", current_revision=2)
-    mock_store.list_plugin_versions.return_value = [
-        MagicMock(
-            revision=2,
-            manifest={"extensions": {"com.mappedsky.seizu": {"skillsetId": "security"}}},
-        )
-    ]
-
-    assert await report_store.delete_skillset("security")
-
-    mock_store.delete_plugin.assert_not_awaited()
-
-
-async def test_legacy_delete_removes_projection_owned_plugin(mock_store):
-    mock_store.get_plugin.return_value = MagicMock(plugin_id="security", current_revision=2)
-    mock_store.list_plugin_versions.return_value = [
-        MagicMock(
-            revision=2,
-            manifest={
-                "extensions": {
-                    "com.mappedsky.seizu": {
-                        "legacySkillsetProjection": True,
-                        "skillsetId": "security",
-                    }
-                }
-            },
-        )
-    ]
-
-    assert await report_store.delete_skillset("security")
-
-    mock_store.delete_plugin.assert_awaited_once_with("security")
 
 
 async def test_list_reports_delegates(mock_store):
@@ -531,74 +465,6 @@ async def test_facade_delegates_remaining_methods(mock_store):
     mock_store.list_enabled_tools.assert_awaited_once_with()
     await report_store.get_enabled_tool("ts1", "t1")
     mock_store.get_enabled_tool.assert_awaited_once_with("ts1", "t1")
-
-    await report_store.list_skillsets()
-    mock_store.list_skillsets.assert_awaited_once_with()
-    await report_store.get_skillset("ss1")
-    mock_store.get_skillset.assert_awaited_once_with("ss1")
-    await report_store.create_skillset("ss1", "n", "d", True, "u1")
-    mock_store.create_skillset.assert_awaited_once_with(
-        skillset_id="ss1",
-        name="n",
-        description="d",
-        enabled=True,
-        created_by="u1",
-    )
-    await report_store.update_skillset("ss1", "n2", "d2", False, "u2")
-    mock_store.update_skillset.assert_awaited_once_with(
-        skillset_id="ss1",
-        name="n2",
-        description="d2",
-        enabled=False,
-        updated_by="u2",
-        comment=None,
-    )
-    await report_store.delete_skillset("ss1")
-    mock_store.delete_skillset.assert_awaited_once_with("ss1")
-    await report_store.list_skillset_versions("ss1")
-    mock_store.list_skillset_versions.assert_awaited_once_with("ss1")
-    await report_store.get_skillset_version("ss1", 1)
-    mock_store.get_skillset_version.assert_awaited_once_with("ss1", 1)
-    await report_store.list_skills("ss1")
-    mock_store.list_skills.assert_awaited_once_with("ss1")
-    await report_store.get_skill("sk1")
-    mock_store.get_skill.assert_awaited_once_with("sk1")
-    await report_store.create_skill("ss1", "sk1", "n", "d", "template", [], [], [], True, "u1")
-    mock_store.create_skill.assert_awaited_once_with(
-        skillset_id="ss1",
-        skill_id="sk1",
-        name="n",
-        description="d",
-        template="template",
-        parameters=[],
-        triggers=[],
-        tools_required=[],
-        enabled=True,
-        created_by="u1",
-    )
-    await report_store.update_skill("sk1", "n2", "d2", "template2", [], [], [], False, "u2")
-    mock_store.update_skill.assert_awaited_once_with(
-        skill_id="sk1",
-        name="n2",
-        description="d2",
-        template="template2",
-        parameters=[],
-        triggers=[],
-        tools_required=[],
-        enabled=False,
-        updated_by="u2",
-        comment=None,
-    )
-    await report_store.delete_skill("sk1")
-    mock_store.delete_skill.assert_awaited_once_with("sk1")
-    await report_store.list_skill_versions("sk1")
-    mock_store.list_skill_versions.assert_awaited_once_with("sk1")
-    await report_store.get_skill_version("sk1", 1)
-    mock_store.get_skill_version.assert_awaited_once_with("sk1", 1)
-    await report_store.list_enabled_skills()
-    mock_store.list_enabled_skills.assert_awaited_once_with()
-    await report_store.get_enabled_skill("ss1", "sk1")
-    mock_store.get_enabled_skill.assert_awaited_once_with("ss1", "sk1")
 
     await report_store.save_query_history("u1", "RETURN 1")
     mock_store.save_query_history.assert_awaited_once_with(user_id="u1", query="RETURN 1", prompt=None)

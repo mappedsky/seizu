@@ -234,12 +234,13 @@ on the **`mcp` 2.x** SDK (don't pin back under `<2`).
 
 ### Agent plugins (`services/plugin_packages.py`, `routes/plugins.py`)
 
-Agent Plugins 1.0.0 packages are the canonical skill surface; skillsets/skills
-are compatibility aliases. `parse_package` is the single validator for every
-entry point and returns diagnostics rather than raising.
+Agent Plugins 1.0.0 packages are the only place a skill is stored (STO-022).
+`parse_package` is the single validator for every entry point and returns
+diagnostics rather than raising; `plugin_authoring.py` publishes for REST and MCP
+alike, and edits one skill by rewriting its files and publishing the package.
 
 - Storage is immutable revisions over shared content-addressed blobs (STO-006); edits are staged client-side and published whole against a `base_revision` (STO-010).
-- `plugins:X` implies legacy `skillsets:X` + `skills:X`, never the reverse.
+- The `plugins__*` tools author skills as well as install packages. `skills:render` is separate from `plugins:*`.
 - `allowed-tools` is a dependency declaration, not a grant (AGT-061), named `mcp__<server>__<tool>` with Seizu's own as `mcp__seizu__…` (AGT-042).
 - Skill scripts run only via `sandbox__run_script`, and rendering a skill never provisions a sandbox for anyone without `sandbox:delegate` (SBX-017, SBX-018).
 - Docs: `docs/root/install/agent-plugins.md`.

@@ -66,10 +66,6 @@ from reporting.schema.graph_sync import (
     ReportGraphMetadata,
 )
 from reporting.schema.mcp_config import (
-    SkillItem,
-    SkillsetListItem,
-    SkillsetVersion,
-    SkillVersion,
     ToolItem,
     ToolParamDef,
     ToolsetListItem,
@@ -550,70 +546,6 @@ class ToolVersionRecord(SQLModel, table=True):  # type: ignore
     description: str = ""
     cypher: str
     parameters: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    enabled: bool = True
-    created_at: str
-    created_by: str
-    comment: str | None = None
-
-
-class SkillsetRecord(SQLModel, table=True):  # type: ignore
-    __tablename__ = "skillsets"
-    skillset_id: str = Field(primary_key=True)
-    name: str
-    description: str = ""
-    enabled: bool = True
-    current_version: int = 0
-    created_at: str
-    updated_at: str
-    created_by: str
-    updated_by: str | None = None
-
-
-class SkillsetVersionRecord(SQLModel, table=True):  # type: ignore
-    __tablename__ = "skillset_versions"
-    __table_args__ = (UniqueConstraint("skillset_id", "version"),)
-    id: int | None = Field(default=None, primary_key=True)
-    skillset_id: str = Field(index=True)
-    version: int
-    name: str
-    description: str = ""
-    enabled: bool = True
-    created_at: str
-    created_by: str
-    comment: str | None = None
-
-
-class SkillRecord(SQLModel, table=True):  # type: ignore
-    __tablename__ = "skills"
-    skill_id: str = Field(primary_key=True)
-    skillset_id: str = Field(index=True)
-    name: str
-    description: str = ""
-    template: str
-    parameters: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    triggers: list[str] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    tools_required: list[str] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    enabled: bool = True
-    current_version: int = 0
-    created_at: str
-    updated_at: str
-    created_by: str
-    updated_by: str | None = None
-
-
-class SkillVersionRecord(SQLModel, table=True):  # type: ignore
-    __tablename__ = "skill_versions"
-    __table_args__ = (UniqueConstraint("skill_id", "version"),)
-    id: int | None = Field(default=None, primary_key=True)
-    skill_id: str = Field(index=True)
-    skillset_id: str
-    version: int
-    name: str
-    description: str = ""
-    template: str
-    parameters: list[dict[str, Any]] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    triggers: list[str] = Field(default=[], sa_column=Column(JSON, nullable=False))
-    tools_required: list[str] = Field(default=[], sa_column=Column(JSON, nullable=False))
     enabled: bool = True
     created_at: str
     created_by: str
@@ -2115,7 +2047,6 @@ class SQLModelReportStore(ReportStore):
         from reporting.services.report_store.migrations import run_schema_migrations
 
         await run_schema_migrations(_get_engine())
-        await self._migrate_legacy_skillsets()
         await self._reindex_report_search()
         logger.info("SQL report store tables initialised")
 
@@ -2184,41 +2115,6 @@ class SQLModelReportStore(ReportStore):
             )
             await _index_report_text(session, report_id, report.name, version.config if version else {})
             await session.commit()
-
-    async def _migrate_legacy_skillsets(self) -> None:
-        """Serialize and reconcile canonical packages for skillsets predating plugins."""
-        # Checked before the lock: every worker runs startup on every boot, and
-        # once a deployment holds no legacy skillsets there is nothing to
-        # serialize -- so the common path is one query, not a lock plus a scan.
-        if not await self.list_skillsets():
-            return
-        engine = _get_engine()
-        if engine.dialect.name != "postgresql":
-            await self._migrate_legacy_skillsets_unlocked()
-            return
-        async with engine.begin() as connection:
-            # Every web worker runs startup. Keep the projection single-writer
-            # so its check-and-publish sequence cannot race another worker.
-            await connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('seizu-plugin-legacy-migration'))"))
-            await self._migrate_legacy_skillsets_unlocked()
-
-    async def _migrate_legacy_skillsets_unlocked(self) -> None:
-        """Reconcile projection-owned packages while the startup lock is held.
-
-        Reconciling rather than only creating is what carries a change to *what*
-        the projection serializes into deployments whose packages already exist:
-        an unchanged skillset re-projects to the same digest and publishes
-        nothing, so the steady state is still one read per skillset.
-        """
-        from reporting.services.report_store import reconcile_legacy_projection
-
-        for skillset in await self.list_skillsets():
-            await reconcile_legacy_projection(
-                self,
-                skillset.skillset_id,
-                skillset.updated_by or skillset.created_by,
-                "Projected from legacy skillset",
-            )
 
     async def list_reports(self, user_id: str | None = None) -> list[ReportListItem]:
         async with AsyncSession(_get_engine()) as session:
@@ -4043,483 +3939,6 @@ class SQLModelReportStore(ReportStore):
             return self._tool_item_from_record(record) if record else None
 
     # ------------------------------------------------------------------
-    # Skillsets
-    # ------------------------------------------------------------------
-
-    def _skillset_item_from_record(self, record: SkillsetRecord) -> SkillsetListItem:
-        return SkillsetListItem(
-            skillset_id=record.skillset_id,
-            name=record.name,
-            description=record.description or "",
-            enabled=record.enabled,
-            current_version=record.current_version,
-            created_at=record.created_at,
-            updated_at=record.updated_at,
-            created_by=record.created_by,
-            updated_by=record.updated_by,
-        )
-
-    async def list_skillsets(self) -> list[SkillsetListItem]:
-        async with AsyncSession(_get_engine()) as session:
-            result = await session.execute(select(SkillsetRecord))
-            rows = result.scalars().all()
-            return [self._skillset_item_from_record(r) for r in rows]
-
-    async def get_skillset(self, skillset_id: str) -> SkillsetListItem | None:
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillsetRecord, skillset_id)
-            if not record:
-                return None
-            return self._skillset_item_from_record(record)
-
-    async def create_skillset(
-        self,
-        skillset_id: str,
-        name: str,
-        description: str,
-        enabled: bool,
-        created_by: str,
-    ) -> SkillsetListItem:
-        now = datetime.now(tz=UTC).isoformat()
-        version = 1
-        async with AsyncSession(_get_engine()) as session:
-            record = SkillsetRecord(
-                skillset_id=skillset_id,
-                name=name,
-                description=description,
-                enabled=enabled,
-                current_version=version,
-                created_at=now,
-                updated_at=now,
-                created_by=created_by,
-                updated_by=created_by,
-            )
-            session.add(record)
-            session.add(
-                SkillsetVersionRecord(
-                    skillset_id=skillset_id,
-                    version=version,
-                    name=name,
-                    description=description,
-                    enabled=enabled,
-                    created_at=now,
-                    created_by=created_by,
-                    comment=None,
-                )
-            )
-            await session.commit()
-        return SkillsetListItem(
-            skillset_id=skillset_id,
-            name=name,
-            description=description,
-            enabled=enabled,
-            current_version=version,
-            created_at=now,
-            updated_at=now,
-            created_by=created_by,
-            updated_by=created_by,
-        )
-
-    async def update_skillset(
-        self,
-        skillset_id: str,
-        name: str,
-        description: str,
-        enabled: bool,
-        updated_by: str,
-        comment: str | None = None,
-    ) -> SkillsetListItem | None:
-        now = datetime.now(tz=UTC).isoformat()
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillsetRecord, skillset_id)
-            if not record:
-                return None
-            original_created_at = record.created_at
-            original_created_by = record.created_by
-            version = record.current_version + 1
-            record.name = name
-            record.description = description
-            record.enabled = enabled
-            record.current_version = version
-            record.updated_at = now
-            record.updated_by = updated_by
-            session.add(record)
-            session.add(
-                SkillsetVersionRecord(
-                    skillset_id=skillset_id,
-                    version=version,
-                    name=name,
-                    description=description,
-                    enabled=enabled,
-                    created_at=now,
-                    created_by=updated_by,
-                    comment=comment,
-                )
-            )
-            await session.commit()
-        return SkillsetListItem(
-            skillset_id=skillset_id,
-            name=name,
-            description=description,
-            enabled=enabled,
-            current_version=version,
-            created_at=original_created_at,
-            updated_at=now,
-            created_by=original_created_by,
-            updated_by=updated_by,
-        )
-
-    async def delete_skillset(self, skillset_id: str) -> bool:
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillsetRecord, skillset_id)
-            if not record:
-                return False
-
-            skills_stmt = select(SkillRecord).where(SkillRecord.skillset_id == skillset_id)
-            skills_result = await session.execute(skills_stmt)
-            for skill_record in skills_result.scalars().all():
-                versions_stmt = select(SkillVersionRecord).where(SkillVersionRecord.skill_id == skill_record.skill_id)
-                versions_result = await session.execute(versions_stmt)
-                for ver in versions_result.scalars().all():
-                    await session.delete(ver)
-                await session.delete(skill_record)
-
-            ss_versions_stmt = select(SkillsetVersionRecord).where(SkillsetVersionRecord.skillset_id == skillset_id)
-            ss_versions_result = await session.execute(ss_versions_stmt)
-            for ss_ver in ss_versions_result.scalars().all():
-                await session.delete(ss_ver)
-
-            await session.delete(record)
-            await session.commit()
-        return True
-
-    async def list_skillset_versions(self, skillset_id: str) -> list[SkillsetVersion]:
-        async with AsyncSession(_get_engine()) as session:
-            ss = await session.get(SkillsetRecord, skillset_id)
-            if not ss:
-                return []
-            stmt = (
-                select(SkillsetVersionRecord)
-                .where(SkillsetVersionRecord.skillset_id == skillset_id)
-                .order_by(col(SkillsetVersionRecord.version).desc())
-            )
-            result = await session.execute(stmt)
-            rows = result.scalars().all()
-            return [
-                SkillsetVersion(
-                    skillset_id=r.skillset_id,
-                    name=r.name,
-                    description=r.description or "",
-                    enabled=r.enabled,
-                    version=r.version,
-                    created_at=r.created_at,
-                    created_by=r.created_by,
-                    comment=r.comment,
-                )
-                for r in rows
-            ]
-
-    async def get_skillset_version(self, skillset_id: str, version: int) -> SkillsetVersion | None:
-        async with AsyncSession(_get_engine()) as session:
-            stmt = (
-                select(SkillsetVersionRecord)
-                .where(SkillsetVersionRecord.skillset_id == skillset_id)
-                .where(SkillsetVersionRecord.version == version)
-            )
-            result = await session.execute(stmt)
-            row = result.scalars().first()
-            if not row:
-                return None
-            return SkillsetVersion(
-                skillset_id=row.skillset_id,
-                name=row.name,
-                description=row.description or "",
-                enabled=row.enabled,
-                version=row.version,
-                created_at=row.created_at,
-                created_by=row.created_by,
-                comment=row.comment,
-            )
-
-    # ------------------------------------------------------------------
-    # Skills
-    # ------------------------------------------------------------------
-
-    def _skill_item_from_record(self, record: SkillRecord) -> SkillItem:
-        return SkillItem(
-            skill_id=record.skill_id,
-            skillset_id=record.skillset_id,
-            name=record.name,
-            description=record.description or "",
-            template=record.template,
-            parameters=[ToolParamDef(**p) if isinstance(p, dict) else p for p in (record.parameters or [])],
-            triggers=record.triggers or [],
-            tools_required=record.tools_required or [],
-            enabled=record.enabled,
-            current_version=record.current_version,
-            created_at=record.created_at,
-            updated_at=record.updated_at,
-            created_by=record.created_by,
-            updated_by=record.updated_by,
-        )
-
-    async def list_skills(self, skillset_id: str) -> list[SkillItem]:
-        async with AsyncSession(_get_engine()) as session:
-            stmt = select(SkillRecord).where(SkillRecord.skillset_id == skillset_id)
-            result = await session.execute(stmt)
-            return [self._skill_item_from_record(r) for r in result.scalars().all()]
-
-    async def get_skill(self, skill_id: str) -> SkillItem | None:
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillRecord, skill_id)
-            if not record:
-                return None
-            return self._skill_item_from_record(record)
-
-    async def create_skill(
-        self,
-        skillset_id: str,
-        skill_id: str,
-        name: str,
-        description: str,
-        template: str,
-        parameters: list[dict[str, Any]],
-        triggers: list[str],
-        tools_required: list[str],
-        enabled: bool,
-        created_by: str,
-    ) -> SkillItem | None:
-        async with AsyncSession(_get_engine()) as session:
-            ss = await session.get(SkillsetRecord, skillset_id)
-            if not ss:
-                return None
-            now = datetime.now(tz=UTC).isoformat()
-            version = 1
-            record = SkillRecord(
-                skill_id=skill_id,
-                skillset_id=skillset_id,
-                name=name,
-                description=description,
-                template=template,
-                parameters=parameters,
-                triggers=triggers,
-                tools_required=tools_required,
-                enabled=enabled,
-                current_version=version,
-                created_at=now,
-                updated_at=now,
-                created_by=created_by,
-                updated_by=created_by,
-            )
-            session.add(record)
-            session.add(
-                SkillVersionRecord(
-                    skill_id=skill_id,
-                    skillset_id=skillset_id,
-                    version=version,
-                    name=name,
-                    description=description,
-                    template=template,
-                    parameters=parameters,
-                    triggers=triggers,
-                    tools_required=tools_required,
-                    enabled=enabled,
-                    created_at=now,
-                    created_by=created_by,
-                    comment=None,
-                )
-            )
-            await session.commit()
-        return SkillItem(
-            skill_id=skill_id,
-            skillset_id=skillset_id,
-            name=name,
-            description=description,
-            template=template,
-            parameters=[ToolParamDef(**p) if isinstance(p, dict) else p for p in parameters],
-            triggers=triggers,
-            tools_required=tools_required,
-            enabled=enabled,
-            current_version=version,
-            created_at=now,
-            updated_at=now,
-            created_by=created_by,
-            updated_by=created_by,
-        )
-
-    async def update_skill(
-        self,
-        skill_id: str,
-        name: str,
-        description: str,
-        template: str,
-        parameters: list[dict[str, Any]],
-        triggers: list[str],
-        tools_required: list[str],
-        enabled: bool,
-        updated_by: str,
-        comment: str | None = None,
-    ) -> SkillItem | None:
-        now = datetime.now(tz=UTC).isoformat()
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillRecord, skill_id)
-            if not record:
-                return None
-            skillset_id = record.skillset_id
-            original_created_at = record.created_at
-            original_created_by = record.created_by
-            version = record.current_version + 1
-            record.name = name
-            record.description = description
-            record.template = template
-            record.parameters = parameters
-            record.triggers = triggers
-            record.tools_required = tools_required
-            record.enabled = enabled
-            record.current_version = version
-            record.updated_at = now
-            record.updated_by = updated_by
-            session.add(record)
-            session.add(
-                SkillVersionRecord(
-                    skill_id=skill_id,
-                    skillset_id=skillset_id,
-                    version=version,
-                    name=name,
-                    description=description,
-                    template=template,
-                    parameters=parameters,
-                    triggers=triggers,
-                    tools_required=tools_required,
-                    enabled=enabled,
-                    created_at=now,
-                    created_by=updated_by,
-                    comment=comment,
-                )
-            )
-            await session.commit()
-        return SkillItem(
-            skill_id=skill_id,
-            skillset_id=skillset_id,
-            name=name,
-            description=description,
-            template=template,
-            parameters=[ToolParamDef(**p) if isinstance(p, dict) else p for p in parameters],
-            triggers=triggers,
-            tools_required=tools_required,
-            enabled=enabled,
-            current_version=version,
-            created_at=original_created_at,
-            updated_at=now,
-            created_by=original_created_by,
-            updated_by=updated_by,
-        )
-
-    async def delete_skill(self, skill_id: str) -> bool:
-        async with AsyncSession(_get_engine()) as session:
-            record = await session.get(SkillRecord, skill_id)
-            if not record:
-                return False
-            stmt = select(SkillVersionRecord).where(SkillVersionRecord.skill_id == skill_id)
-            result = await session.execute(stmt)
-            for ver in result.scalars().all():
-                await session.delete(ver)
-            await session.delete(record)
-            await session.commit()
-        return True
-
-    async def list_skill_versions(self, skill_id: str) -> list[SkillVersion]:
-        async with AsyncSession(_get_engine()) as session:
-            skill = await session.get(SkillRecord, skill_id)
-            if not skill:
-                return []
-            stmt = (
-                select(SkillVersionRecord)
-                .where(SkillVersionRecord.skill_id == skill_id)
-                .order_by(col(SkillVersionRecord.version).desc())
-            )
-            result = await session.execute(stmt)
-            rows = result.scalars().all()
-            return [
-                SkillVersion(
-                    skill_id=r.skill_id,
-                    skillset_id=r.skillset_id,
-                    name=r.name,
-                    description=r.description or "",
-                    template=r.template,
-                    parameters=[ToolParamDef(**p) if isinstance(p, dict) else p for p in (r.parameters or [])],
-                    triggers=r.triggers or [],
-                    tools_required=r.tools_required or [],
-                    enabled=r.enabled,
-                    version=r.version,
-                    created_at=r.created_at,
-                    created_by=r.created_by,
-                    comment=r.comment,
-                )
-                for r in rows
-            ]
-
-    async def get_skill_version(self, skill_id: str, version: int) -> SkillVersion | None:
-        async with AsyncSession(_get_engine()) as session:
-            stmt = (
-                select(SkillVersionRecord)
-                .where(SkillVersionRecord.skill_id == skill_id)
-                .where(SkillVersionRecord.version == version)
-            )
-            result = await session.execute(stmt)
-            row = result.scalars().first()
-            if not row:
-                return None
-            return SkillVersion(
-                skill_id=row.skill_id,
-                skillset_id=row.skillset_id,
-                name=row.name,
-                description=row.description or "",
-                template=row.template,
-                parameters=[ToolParamDef(**p) if isinstance(p, dict) else p for p in (row.parameters or [])],
-                triggers=row.triggers or [],
-                tools_required=row.tools_required or [],
-                enabled=row.enabled,
-                version=row.version,
-                created_at=row.created_at,
-                created_by=row.created_by,
-                comment=row.comment,
-            )
-
-    async def list_enabled_skills(self) -> list[SkillItem]:
-        from sqlmodel import col
-
-        async with AsyncSession(_get_engine()) as session:
-            ss_stmt = select(SkillsetRecord).where(
-                col(SkillsetRecord.enabled) == True  # noqa: E712
-            )
-            ss_result = await session.execute(ss_stmt)
-            enabled_skillset_ids = [r.skillset_id for r in ss_result.scalars().all()]
-            if not enabled_skillset_ids:
-                return []
-            skill_stmt = (
-                select(SkillRecord)
-                .where(col(SkillRecord.skillset_id).in_(enabled_skillset_ids))
-                .where(col(SkillRecord.enabled) == True)  # noqa: E712
-            )
-            skill_result = await session.execute(skill_stmt)
-            return [self._skill_item_from_record(r) for r in skill_result.scalars().all()]
-
-    async def get_enabled_skill(self, skillset_id: str, skill_id: str) -> SkillItem | None:
-        async with AsyncSession(_get_engine()) as session:
-            stmt = (
-                select(SkillRecord)
-                .join(SkillsetRecord, col(SkillRecord.skillset_id) == SkillsetRecord.skillset_id)
-                .where(SkillRecord.skill_id == skill_id)
-                .where(SkillRecord.skillset_id == skillset_id)
-                .where(SkillRecord.enabled == True)  # noqa: E712
-                .where(SkillsetRecord.enabled == True)  # noqa: E712
-            )
-            result = await session.execute(stmt)
-            record = result.scalars().first()
-            return self._skill_item_from_record(record) if record else None
-
-    # ------------------------------------------------------------------
     # Agent plugins
     # ------------------------------------------------------------------
 
@@ -4605,7 +4024,7 @@ class SQLModelReportStore(ReportStore):
                 .scalars()
                 .first()
             )
-            if expected_revision is not None and (record is None or record.current_revision != expected_revision):
+            if expected_revision is not None and expected_revision != (record.current_revision if record else 0):
                 raise PluginRevisionConflict(plugin_id)
             if record:
                 revision = record.current_revision + 1
@@ -4641,72 +4060,73 @@ class SQLModelReportStore(ReportStore):
                     created_by=created_by,
                     updated_by=created_by,
                 )
-            session.add(record)
-            session.add(
-                PluginVersionRecord(
-                    plugin_id=plugin_id,
-                    revision=revision,
-                    manifest=manifest,
-                    diagnostics=diagnostics,
-                    package_digest=package_digest,
-                    created_at=now,
-                    created_by=created_by,
-                    comment=comment,
-                )
-            )
-            for file in files:
-                sha256 = hashlib.sha256(file.content).hexdigest()
-                if await session.get(PluginBlobRecord, sha256) is None:
-                    session.add(PluginBlobRecord(sha256=sha256, content=file.content, size=len(file.content)))
-                session.add(
-                    PluginFileRecord(
-                        plugin_id=plugin_id,
-                        revision=revision,
-                        path=file.path,
-                        blob_sha256=sha256,
-                        media_type=file.media_type,
-                        executable=file.executable,
-                    )
-                )
-            old_skills = (
-                (await session.execute(select(PluginSkillRecord).where(PluginSkillRecord.plugin_id == plugin_id)))
-                .scalars()
-                .all()
-            )
-            # Whether a skill is on is the operator's, not the package's, so a
-            # republish carries it forward rather than resetting it. A skill
-            # this revision introduces starts on (AGT-041).
-            previously_enabled = {record.skill_id: record.enabled for record in old_skills}
-            for old_skill in old_skills:
-                await session.delete(old_skill)
-            for skill in skills:
-                session.add(
-                    PluginSkillRecord(
-                        plugin_id=plugin_id,
-                        skill_id=skill.skill_id,
-                        portable_name=skill.portable_name,
-                        title=skill.title,
-                        description=skill.description,
-                        template=skill.template,
-                        parameters=[item.model_dump() for item in skill.parameters],
-                        triggers=skill.triggers,
-                        allowed_tools=skill.allowed_tools,
-                        source_path=skill.source_path,
-                        aliases=skill.aliases,
-                        mcp_servers=skill.mcp_servers,
-                        enabled=previously_enabled.get(skill.skill_id, True),
-                        revision=revision,
-                        package_digest=package_digest,
-                        has_scripts=skill.has_scripts,
-                    )
-                )
             try:
+                session.add(record)
+                session.add(
+                    PluginVersionRecord(
+                        plugin_id=plugin_id,
+                        revision=revision,
+                        manifest=manifest,
+                        diagnostics=diagnostics,
+                        package_digest=package_digest,
+                        created_at=now,
+                        created_by=created_by,
+                        comment=comment,
+                    )
+                )
+                for file in files:
+                    sha256 = hashlib.sha256(file.content).hexdigest()
+                    if await session.get(PluginBlobRecord, sha256) is None:
+                        session.add(PluginBlobRecord(sha256=sha256, content=file.content, size=len(file.content)))
+                    session.add(
+                        PluginFileRecord(
+                            plugin_id=plugin_id,
+                            revision=revision,
+                            path=file.path,
+                            blob_sha256=sha256,
+                            media_type=file.media_type,
+                            executable=file.executable,
+                        )
+                    )
+                old_skills = (
+                    (await session.execute(select(PluginSkillRecord).where(PluginSkillRecord.plugin_id == plugin_id)))
+                    .scalars()
+                    .all()
+                )
+                # Whether a skill is on is the operator's, not the package's, so a
+                # republish carries it forward rather than resetting it. A skill
+                # this revision introduces starts on (AGT-041).
+                previously_enabled = {record.skill_id: record.enabled for record in old_skills}
+                for old_skill in old_skills:
+                    await session.delete(old_skill)
+                for skill in skills:
+                    session.add(
+                        PluginSkillRecord(
+                            plugin_id=plugin_id,
+                            skill_id=skill.skill_id,
+                            portable_name=skill.portable_name,
+                            title=skill.title,
+                            description=skill.description,
+                            template=skill.template,
+                            parameters=[item.model_dump() for item in skill.parameters],
+                            triggers=skill.triggers,
+                            allowed_tools=skill.allowed_tools,
+                            source_path=skill.source_path,
+                            aliases=skill.aliases,
+                            mcp_servers=skill.mcp_servers,
+                            enabled=previously_enabled.get(skill.skill_id, True),
+                            revision=revision,
+                            package_digest=package_digest,
+                            has_scripts=skill.has_scripts,
+                        )
+                    )
                 _enqueue_graph_sync(session, "plugin", plugin_id)
                 await session.commit()
             except IntegrityError as exc:
                 # Two first publishes of the same plugin race past the row lock,
                 # which cannot lock a row that does not exist yet. The unique
-                # constraint decides; the loser is a conflict, not a 500.
+                # constraint decides; the loser is a conflict, not a 500. Any
+                # query above may flush the insert, so all of them are inside.
                 await session.rollback()
                 raise PluginRevisionConflict(plugin_id) from exc
         return PluginListItem(

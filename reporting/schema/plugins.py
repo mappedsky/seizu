@@ -187,4 +187,5 @@ class SeizuPluginExtension(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     skills: dict[str, SeizuSkillExtension] = Field(default_factory=dict)
+    # Accepted and ignored: packages stored by releases that had skillsets carry it.
     legacy_skillset_projection: bool = Field(default=False, alias="legacySkillsetProjection")

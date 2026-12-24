@@ -52,19 +52,8 @@ class Permission(StrEnum):
     TOOLS_DELETE = "tools:delete"
     TOOLS_CALL = "tools:call"
 
-    # Skillsets
-    SKILLSETS_READ = "skillsets:read"
-    SKILLSETS_WRITE = "skillsets:write"
-    SKILLSETS_DELETE = "skillsets:delete"
-
-    # Skills
-    SKILLS_READ = "skills:read"
-    SKILLS_WRITE = "skills:write"
-    SKILLS_DELETE = "skills:delete"
+    # Agent Plugins, and rendering the skills they package
     SKILLS_RENDER = "skills:render"
-
-    # Agent Plugins are the canonical skill package surface. Skillset/skill
-    # permissions remain bidirectional aliases for one compatibility release.
     PLUGINS_READ = "plugins:read"
     PLUGINS_WRITE = "plugins:write"
     PLUGINS_DELETE = "plugins:delete"
@@ -113,8 +102,6 @@ VIEWER_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.TOOLSETS_READ,
         Permission.TOOLS_READ,
         Permission.TOOLS_CALL,
-        Permission.SKILLSETS_READ,
-        Permission.SKILLS_READ,
         Permission.SKILLS_RENDER,
         Permission.PLUGINS_READ,
         Permission.SCHEDULED_QUERIES_READ,
@@ -158,10 +145,6 @@ ADMIN_PERMISSIONS: frozenset[Permission] = frozenset(
         Permission.TOOLSETS_DELETE,
         Permission.TOOLS_WRITE,
         Permission.TOOLS_DELETE,
-        Permission.SKILLSETS_WRITE,
-        Permission.SKILLSETS_DELETE,
-        Permission.SKILLS_WRITE,
-        Permission.SKILLS_DELETE,
         Permission.PLUGINS_WRITE,
         Permission.PLUGINS_DELETE,
         Permission.CHAT_SCHEDULE_READ_ALL,
@@ -208,41 +191,15 @@ async def resolve_permissions(jwt_claims: dict[str, Any]) -> frozenset[str]:
         return frozenset()
 
     if role_name in BUILTIN_ROLES:
-        return _expand_permission_aliases(frozenset(p.value for p in BUILTIN_ROLES[role_name]))
+        return expand_permission_aliases(frozenset(p.value for p in BUILTIN_ROLES[role_name]))
 
     # User-defined role: single lookup by name.
     role = await report_store.get_role_by_name(role_name)
-    return _expand_permission_aliases(frozenset(role.permissions) if role else frozenset())
-
-
-# Agent Plugins replaced skillsets and skills, so one plugin permission covers
-# what two legacy permissions used to. Holding the canonical one therefore
-# implies both legacy ones -- but the reverse needs *both*, because a role
-# scoped to writing skills inside an existing skillset never had the authority
-# to install a package, and must not acquire it by being renamed.
-_PLUGIN_PERMISSION_ALIASES: dict[str, tuple[str, ...]] = {
-    "plugins:read": ("skillsets:read", "skills:read"),
-    "plugins:write": ("skillsets:write", "skills:write"),
-    "plugins:delete": ("skillsets:delete", "skills:delete"),
-}
-
-
-def _expand_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:
-    expanded = set(_expand_workflow_permission_aliases(permissions))
-    for canonical, legacy_values in _PLUGIN_PERMISSION_ALIASES.items():
-        if canonical in expanded:
-            expanded.update(legacy_values)
-        elif all(value in expanded for value in legacy_values):
-            expanded.add(canonical)
-    return frozenset(expanded)
+    return expand_permission_aliases(frozenset(role.permissions) if role else frozenset())
 
 
 def expand_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:
     """The permissions a stored permission list grants once aliases are applied."""
-    return _expand_permission_aliases(permissions)
-
-
-def _expand_workflow_permission_aliases(permissions: frozenset[str]) -> frozenset[str]:
     expanded = set(permissions)
     for suffix in ("read", "write", "delete"):
         legacy = f"scheduled_queries:{suffix}"

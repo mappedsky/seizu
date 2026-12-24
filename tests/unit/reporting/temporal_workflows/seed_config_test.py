@@ -1,10 +1,11 @@
+import re
 from pathlib import Path
 
 import yaml
 
 from reporting.schema.external_mcp import parse_external_mcp_proxies
 from reporting.services import external_mcp, mcp_runtime
-from reporting.services.mcp_builtins import registered_tool_names
+from reporting.services.mcp_builtins import find_builtin, registered_tool_names
 from reporting.services.plugin_packages import (
     SEIZU_MCP_SERVER_NAME,
     ParsedPlugin,
@@ -80,7 +81,7 @@ def test_portable_plugin_dependencies_match_development_proxy_aliases(mocker) ->
     assert missing == []
 
 
-def test_production_security_plugin_is_seeded_independently_of_legacy_skillsets(mocker) -> None:
+def test_production_security_plugin_is_seeded(mocker) -> None:
     root = Path(__file__).parents[4]
     config_path = root / ".config/dev/seizu/reporting-dashboard.yaml"
     config = yaml.safe_load(config_path.read_text())
@@ -203,26 +204,43 @@ def test_cve_dependency_remediation_workflow() -> None:
     }
 
 
-def test_the_seed_ships_skills_as_packages_rather_than_legacy_skillsets() -> None:
-    """Legacy skillsets are a compatibility surface, not the shape to seed in.
-
-    A skillset is projected into a package before it can be rendered, and the
-    projection cannot express an `mcp.json`, so an external dependency in one is
-    unreachable. Authoring the package directly is what the plugin surface is
-    for.
-    """
+def test_the_seed_ships_its_skills_as_packages() -> None:
     _config_path, config = _seed_config()
 
-    assert config.get("skillsets") is None
     assert set(config["plugins"]) == {
         "cve_response",
         "elicitation_testing",
         "external_mcp_checks",
         "github_security_investigations",
+        "plugin_authoring",
         "portable_security_review",
         "report_authoring",
-        "skill_authoring",
     }
+
+
+def test_the_authoring_skills_match_the_tools_they_describe() -> None:
+    """Their text lists tools and arguments, which a changed tool would leave wrong."""
+    for skill in _seeded_package("plugin_authoring").skills:
+        declared = {ref[1] for entry in skill.allowed_tools if (ref := mcp_tool_ref(entry))}
+        called = set(re.findall(r"`((?:plugins|toolsets|graph)__[a-z_]+[a-z])`", skill.template))
+        assert called - declared <= {"graph__query"}, skill.skill_id  # an example, never called
+
+        documented = re.findall(r"^- ((?:plugins|toolsets)__\w+): (.+)$", skill.template, re.MULTILINE)
+        for name, arguments in documented:
+            tool = find_builtin(name)
+            assert tool is not None, name
+            assert set(arguments.split(", ")) == set(tool.input_schema["properties"]), name
+        assert bool(documented) == (skill.skill_id == "authoring_workflow")
+
+
+def test_no_seeded_skill_is_dropped_by_the_parser() -> None:
+    """An invalid skill is left out of an otherwise valid package, so nothing else fails."""
+    _config_path, config = _seed_config()
+
+    for plugin_id in config["plugins"]:
+        parsed = _seeded_package(plugin_id)
+        written = {file.path.split("/")[1] for file in parsed.files if file.path.endswith("/SKILL.md")}
+        assert {skill.portable_name for skill in parsed.skills} == written, parsed.diagnostics
 
 
 def test_every_seeded_package_declares_seizu_tools_that_exist() -> None:
@@ -271,7 +289,7 @@ def test_every_seeded_package_declares_the_mcp_servers_it_depends_on() -> None:
 
 def test_the_cve_workflow_targets_a_seeded_package_skill() -> None:
     """`cve_repo_report` renders one named skill; the seed has to keep supplying it."""
-    parsed = _seeded_package(activities._CVE_SKILLSET_ID)  # noqa: SLF001
+    parsed = _seeded_package(activities._CVE_PLUGIN_ID)  # noqa: SLF001
 
     assert activities._CVE_SKILL_ID in {skill.skill_id for skill in parsed.skills}  # noqa: SLF001
 

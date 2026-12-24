@@ -4,13 +4,15 @@ import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
 from reporting.authnz.permissions import ALL_PERMISSIONS
-from reporting.schema.mcp_config import SkillItem, ToolItem, ToolParamDef, ToolsetListItem
+from reporting.schema.mcp_config import ToolItem, ToolParamDef, ToolsetListItem
+from reporting.schema.plugins import PluginSkillItem
 from reporting.schema.report_config import User
 from reporting.services import mcp_server as mcp_module
 from reporting.services.mcp_server import (
@@ -461,27 +463,30 @@ def _tool(
     )
 
 
-def _skill(
-    skill_id: str = "summarize",
-    skillset_id: str = "prompts",
-    name: str = "Summarize",
-    enabled: bool = True,
-    parameters=None,
-    template: str = "Summarize {% $topic %} in {% $count %} bullets.",
-):
-    return SkillItem(
-        skill_id=skill_id,
-        skillset_id=skillset_id,
-        name=name,
+def _skill(parameters=None, template: str = "Summarize {% $topic %} in {% $count %} bullets."):
+    return PluginSkillItem(
+        plugin_id="prompts",
+        skill_id="summarize",
+        portable_name="summarize",
+        title="Summarize",
         description="A test skill",
         template=template,
         parameters=parameters or [],
-        enabled=enabled,
-        current_version=1,
-        created_at=_NOW,
-        updated_at=_NOW,
-        created_by="user@example.com",
+        source_path="skills/summarize",
+        revision=1,
     )
+
+
+@pytest.fixture
+def skill_store():
+    """The store calls that find a skill; each test sets what they return."""
+    store = "reporting.services.mcp_server.report_store"
+    with (
+        patch(f"{store}.is_initialized", return_value=True),
+        patch(f"{store}.list_enabled_plugin_skills", new_callable=AsyncMock, return_value=[]) as listing,
+        patch(f"{store}.get_enabled_plugin_skill", new_callable=AsyncMock, return_value=None) as get,
+    ):
+        yield SimpleNamespace(listing=listing, get=get)
 
 
 async def _list_tools(server, permissions=ALL_PERMISSIONS):
@@ -1547,20 +1552,16 @@ async def test_call_tool_user_defined_execution_error():
 # ---------------------------------------------------------------------------
 
 
-async def test_list_prompts_includes_user_defined_skill():
-    skill = _skill(
-        parameters=[
-            ToolParamDef(name="topic", type="string", required=True),
-            ToolParamDef(name="count", type="integer", required=False, default=3),
-        ]
-    )
-    with patch(
-        "reporting.services.mcp_server.report_store.list_enabled_skills",
-        new_callable=AsyncMock,
-        return_value=[skill],
-    ):
-        server = _build_mcp_server()
-        prompts = await _list_prompts(server)
+_SUMMARIZE_PARAMETERS = [
+    ToolParamDef(name="topic", type="string", required=True),
+    ToolParamDef(name="count", type="integer", required=False, default=3),
+]
+
+
+async def test_list_prompts_includes_a_plugin_skill(skill_store):
+    skill_store.listing.return_value = [_skill(_SUMMARIZE_PARAMETERS)]
+
+    prompts = await _list_prompts(_build_mcp_server())
 
     prompt = next(p for p in prompts if p.name == "prompts__summarize")
     assert prompt.title == "Summarize"
@@ -1568,51 +1569,35 @@ async def test_list_prompts_includes_user_defined_skill():
     assert [arg.required for arg in prompt.arguments] == [True, False]
 
 
-async def test_list_prompts_requires_render_permission():
-    with patch(
-        "reporting.services.mcp_server.report_store.list_enabled_skills",
-        new_callable=AsyncMock,
-        return_value=[_skill()],
-    ):
-        server = _build_mcp_server()
-        prompts = await _list_prompts(server, permissions=frozenset())
+async def test_list_prompts_requires_render_permission(skill_store):
+    skill_store.listing.return_value = [_skill()]
 
-    assert prompts == []
+    assert await _list_prompts(_build_mcp_server(), permissions=frozenset()) == []
 
 
-async def test_get_prompt_renders_skill_template():
-    skill = _skill(
-        parameters=[
-            ToolParamDef(name="topic", type="string", required=True),
-            ToolParamDef(name="count", type="integer", required=False, default=3),
-        ]
-    )
-    get_enabled_skill = AsyncMock(return_value=skill)
-    with patch(
-        "reporting.services.mcp_server.report_store.get_enabled_skill",
-        new=get_enabled_skill,
-    ):
-        server = _build_mcp_server()
-        result = await _get_prompt(server, "prompts__summarize", {"topic": "alerts", "count": "2"})
+async def test_get_prompt_renders_skill_template(skill_store):
+    skill_store.get.return_value = _skill(_SUMMARIZE_PARAMETERS)
+
+    result = await _get_prompt(_build_mcp_server(), "prompts__summarize", {"topic": "alerts", "count": "2"})
 
     assert result.description == "A test skill"
-    assert result.messages[0].content.text == "Summarize alerts in 2 bullets."
-    get_enabled_skill.assert_awaited_once_with("prompts", "summarize")
+    assert result.messages[0].content.text.startswith("Summarize alerts in 2 bullets.\n")
+    skill_store.get.assert_awaited_once_with("prompts", "summarize")
 
 
-async def test_get_prompt_reports_render_errors():
-    skill = _skill(parameters=[ToolParamDef(name="topic", type="string", required=True)])
-    get_enabled_skill = AsyncMock(return_value=skill)
-    with patch(
-        "reporting.services.mcp_server.report_store.get_enabled_skill",
-        new=get_enabled_skill,
-    ):
-        server = _build_mcp_server()
-        result = await _get_prompt(server, "prompts__summarize", {})
+async def test_get_prompt_reports_render_errors(skill_store):
+    skill_store.get.return_value = _skill(_SUMMARIZE_PARAMETERS[:1], "Summarize {% $topic %}.")
+
+    result = await _get_prompt(_build_mcp_server(), "prompts__summarize", {})
 
     data = json.loads(result.messages[0].content.text)
     assert "Required parameter 'topic' is missing" in data["errors"]
-    get_enabled_skill.assert_awaited_once_with("prompts", "summarize")
+
+
+async def test_get_prompt_reports_an_unknown_skill(skill_store):
+    result = await _get_prompt(_build_mcp_server(), "prompts__summarize", {})
+
+    assert result.messages[0].content.text == "Skill 'prompts__summarize' not found"
 
 
 # ---------------------------------------------------------------------------
