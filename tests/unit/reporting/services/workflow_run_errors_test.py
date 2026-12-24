@@ -23,12 +23,19 @@ def _activity(activity_id, status="completed", activity_type="some_activity", fa
     )
 
 
-def _summarize(activities, results=None, *, status="completed_with_errors", failure=None, include_results=True):
+def _summarize(
+    activities, results=None, *, status="completed_with_errors", failure=None, failed_by=None, include_results=True
+):
     wrapped = {
         key: WorkflowErrors(found) if isinstance(found, list) else found for key, found in (results or {}).items()
     }
     return workflow_run_errors.summarize_run_errors(
-        activities, wrapped, run_status=status, run_failure=failure, include_results=include_results
+        activities,
+        wrapped,
+        run_status=status,
+        run_failure=failure,
+        failed_by=failed_by,
+        include_results=include_results,
     )
 
 
@@ -130,6 +137,7 @@ def test_errors_are_grouped_by_reason_then_message():
 
 
 def test_every_failed_activity_is_listed_in_stage_order():
+    ended = _activity("stage:2:activity:1:a:query", "failed", failure="ValueError: one")
     summary = _summarize(
         [
             _activity(
@@ -137,11 +145,12 @@ def test_every_failed_activity_is_listed_in_stage_order():
             ),
             _activity("7", "failed", "record_configured_workflow_result", "database is down"),
             _activity("stage:2:activity:2:b:query", "timed_out"),
-            _activity("stage:2:activity:1:a:query", "failed", failure="ValueError: one"),
+            ended,
             _activity("stage:1:activity:1:rows:query", last_attempt_failure="retried", attempts=2),
         ],
         status="failed",
         failure="ChildWorkflowError: x; caused by: ValueError: one",
+        failed_by=ended,
     )
     assert [(group.stage, group.activity_position, group.message) for group in summary.groups] == [
         (2, 1, "ValueError: one"),
@@ -309,22 +318,32 @@ def test_the_failure_that_ended_a_run_is_listed_beside_errors_that_did_not():
         ("example", "failed"),
         ("normalize_output", "earlier"),
     ]
-    # An unrelated failure that shares only Temporal's wrapper explains nothing.
-    other = _activity("a", "failed", failure="Child Workflow execution failed; caused by: ValueError: other")
-    assert _summarize([other], status="failed", failure=run_failure).total == 2
+    # The same words are no proof: only Temporal says which failure ended the run.
+    same = _activity("a", "failed", failure="TimeoutError: a; caused by: ValueError: the end")
+    assert _summarize([same], status="failed", failure=run_failure).total == 2
+    assert _summarize([same], status="failed", failure=run_failure, failed_by=same).total == 1
+
+
+def test_what_ended_the_run_is_listed_however_many_activities_failed():
+    activities = [
+        _activity(f"stage:1:activity:{n}:out:query", "failed", failure=f"error {n}")
+        for n in range(1, workflow_run_errors.MAX_GROUPS + 1)
+    ]
+    summary = _summarize(activities, status="failed", failure="the end")
+    assert summary.groups[0].message == "the end"
+    assert (len(summary.groups), summary.omitted) == (workflow_run_errors.MAX_GROUPS, 1)
 
 
 def test_outright_failures_are_never_cut_for_errors_in_results(mocker):
     built = mocker.spy(workflow_run_errors, "WorkflowRunError")
     distinct = [WorkflowItemError(message=f"error {n}") for n in range(2000)] * 2
+    ended = _activity("stage:3:activity:1:last:query", "failed", failure="ValueError: the end")
     summary = _summarize(
-        [
-            _activity(_SCAN, "completed_with_errors"),
-            _activity("stage:3:activity:1:last:query", "failed", failure="ValueError: the end"),
-        ],
+        [_activity(_SCAN, "completed_with_errors"), ended],
         {_SCAN: distinct},
         status="failed",
         failure="Activity task failed; caused by: ValueError: the end",
+        failed_by=ended,
     )
     assert summary.groups[-1].message == "ValueError: the end"
     assert summary.total == 4001

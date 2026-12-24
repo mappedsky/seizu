@@ -1126,3 +1126,124 @@ async def test_get_workflow_run_detail_leaves_out_failures_a_step_handled_itself
         ("scan_container_image", "failed"),
     ]
     assert detail.error_count == 0
+
+
+def _failed_activity(event_id, activity_id, message, cause):
+    return [
+        _event(
+            event_id,
+            activity_task_scheduled_event_attributes=history_pb.ActivityTaskScheduledEventAttributes(
+                activity_id=activity_id, activity_type=common_pb.ActivityType(name="execute_configured_query")
+            ),
+        ),
+        _event(
+            event_id + 1,
+            activity_task_failed_event_attributes=history_pb.ActivityTaskFailedEventAttributes(
+                scheduled_event_id=event_id,
+                failure=failure_pb.Failure(message=message, cause=failure_pb.Failure(message=cause)),
+            ),
+        ),
+    ]
+
+
+async def _failed_run_detail(mocker, stages_failure):
+    """A run whose stages, in the child that holds the lock, end with this failure."""
+    mutex_id = f"seizu-configured-workflow-mutex:{_SQ_ID}"
+    execution = common_pb.WorkflowExecution(workflow_id=mutex_id, run_id="mutex-run")
+    parent = _mock_handle(
+        [
+            _event(
+                1,
+                start_child_workflow_execution_initiated_event_attributes=(
+                    history_pb.StartChildWorkflowExecutionInitiatedEventAttributes(
+                        workflow_id=mutex_id,
+                        workflow_type=common_pb.WorkflowType(name="seizu_configured_workflow_execution"),
+                    )
+                ),
+            ),
+            _event(
+                2,
+                child_workflow_execution_started_event_attributes=history_pb.ChildWorkflowExecutionStartedEventAttributes(
+                    initiated_event_id=1, workflow_execution=execution
+                ),
+            ),
+            _event(
+                3,
+                child_workflow_execution_failed_event_attributes=history_pb.ChildWorkflowExecutionFailedEventAttributes(
+                    initiated_event_id=1, failure=stages_failure
+                ),
+            ),
+            _event(
+                4,
+                workflow_execution_failed_event_attributes=history_pb.WorkflowExecutionFailedEventAttributes(
+                    failure=failure_pb.Failure(
+                        message="Child Workflow execution failed",
+                        cause=stages_failure,
+                        child_workflow_execution_failure_info=failure_pb.ChildWorkflowExecutionFailureInfo(
+                            workflow_execution=execution
+                        ),
+                    )
+                ),
+            ),
+        ],
+        status=temporalio.client.WorkflowExecutionStatus.FAILED,
+    )
+    stages = _mock_handle(
+        [
+            *_failed_activity(1, "stage:1:activity:1:a:query", "first", "shared cause"),
+            *_failed_activity(3, "stage:1:activity:2:b:query", "second", "shared cause"),
+            _event(
+                5,
+                workflow_execution_failed_event_attributes=history_pb.WorkflowExecutionFailedEventAttributes(
+                    failure=stages_failure
+                ),
+            ),
+        ]
+    )
+    client = MagicMock()
+    client.get_workflow_handle.side_effect = lambda requested_id, **_: stages if requested_id == mutex_id else parent
+    mocker.patch.object(temporal_runs, "_get_client", new=AsyncMock(return_value=client))
+    detail = await temporal_runs.get_workflow_run_detail(_SQ_ID, f"seizu-workflow:{_SQ_ID}:manual:request", "run-1")
+    assert detail is not None
+    return detail
+
+
+async def test_get_workflow_run_detail_folds_the_run_failure_into_the_activity_it_names(mocker):
+    failure = failure_pb.Failure(
+        message="Activity task failed",
+        cause=failure_pb.Failure(message="first", cause=failure_pb.Failure(message="shared cause")),
+        activity_failure_info=failure_pb.ActivityFailureInfo(activity_id="stage:1:activity:1:a:query"),
+    )
+    detail = await _failed_run_detail(mocker, failure)
+    assert [group.message for group in detail.errors] == [
+        "first; caused by: shared cause",
+        "second; caused by: shared cause",
+    ]
+
+
+async def test_get_workflow_run_detail_keeps_a_run_failure_that_only_shares_a_cause(mocker):
+    failure = failure_pb.Failure(message="the end", cause=failure_pb.Failure(message="shared cause"))
+    detail = await _failed_run_detail(mocker, failure)
+    assert detail.error_count == 3
+    assert detail.errors[0].activity == "run"
+    assert "the end" in detail.errors[0].message
+
+
+async def test_get_workflow_run_detail_counts_errors_cut_from_a_list_output(mocker):
+    rows = [{"name": "ok", "status": "completed"}, *({"name": n, "status": "failed", "error": "no"} for n in "ab")]
+    events = _partial_failure_events()
+    scheduled = events[0].activity_task_scheduled_event_attributes
+    scheduled.input.CopyFrom(_payloads({"workflow_name": "not_installed", "output_id": "scan", "value": rows}))
+    metadata = {"status": "completed_with_errors", "workflow": "not_installed", "truncated": True}
+    events[1].activity_task_completed_event_attributes.result.CopyFrom(
+        _payloads({"output_id": "scan", "value": rows[:1], "metadata": metadata})
+    )
+    handle = _mock_handle(events, result={"status": "completed_with_errors"})
+    _mock_client(mocker, handle=handle)
+
+    detail = await temporal_runs.get_workflow_run_detail(
+        _SQ_ID, f"seizu-workflow:{_SQ_ID}:manual:request", "run-1", include_payload_previews=True
+    )
+    assert detail is not None
+    assert detail.error_count == 2
+    assert [entry.item for entry in detail.errors[0].items] == ["a", "b"]

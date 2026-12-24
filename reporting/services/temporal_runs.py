@@ -55,6 +55,7 @@ _ENUM_PREFIXES = (
 )
 _SCHEDULE_TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z"
 _CONFIGURED_WORKFLOW_MUTEX_ID_PREFIX = "seizu-configured-workflow-mutex:"
+_NORMALIZE_ACTIVITY = "normalize_code_workflow_output"
 _CONFIGURED_RESULT_STATUSES = frozenset(("completed", "completed_with_errors", "skipped", "canceled"))
 
 
@@ -181,7 +182,7 @@ def _failure_summary(failure: "temporalio.api.failure.v1.Failure | None") -> str
         if not current.HasField("cause"):
             break
         current = current.cause
-    return workflow_run_errors.CAUSE_SEPARATOR.join(parts) or None
+    return "; caused by: ".join(parts) or None
 
 
 _UNDECODABLE = object()
@@ -397,6 +398,7 @@ async def get_workflow_run_detail(
         history.result_errors,
         run_status=status,
         run_failure=history.failure,
+        failed_by=history.failed_by,
         include_results=include_payload_previews,
     )
     return WorkflowRunDetail(
@@ -485,8 +487,9 @@ class _RunHistory:
     """What a run's event history says, with that of the child running its stages."""
 
     activities: dict[str, WorkflowRunActivity] = field(default_factory=dict)
-    # The run's own failure.
+    # The run's own failure, and the activity or child workflow it came from, if any.
     failure: str | None = None
+    failed_by: WorkflowRunActivity | None = None
     # Errors read from the results of activities that completed with errors, by activity id.
     result_errors: dict[str, WorkflowErrors] = field(default_factory=dict)
     # Keys of activities a stage's own child workflow ran. That child decides whether
@@ -509,6 +512,9 @@ async def _collect_activities(
     workflow_failure: str | None = None
     result_errors: dict[str, WorkflowErrors] = {}
     inside_steps: set[str] = set()
+    failed_by: WorkflowRunActivity | None = None
+    # What each normalize activity was given. Its own result can be cut short.
+    normalize_inputs: dict[str, Any] = {}
     # Child workflow executions (e.g. cartography_module runs) fold into the
     # same record shape. Repeated start attempts against a taken child
     # workflow ID (the per-module mutex wait) aggregate into one record, and a
@@ -542,6 +548,8 @@ async def _collect_activities(
                     else None
                 ),
             )
+            if attrs.activity_type.name == _NORMALIZE_ACTIVITY:
+                normalize_inputs[attrs.activity_id] = attrs.input.payloads
         elif event.HasField("activity_task_started_event_attributes"):
             started = event.activity_task_started_event_attributes
             activity = _for_scheduled_event(started.scheduled_event_id)
@@ -563,6 +571,10 @@ async def _collect_activities(
                     activity.failure = domain_failure
                 elif workflow_run_errors.is_partial_failure(result_value):
                     activity.status = STATUS_COMPLETED_WITH_ERRORS
+                    if result_value["metadata"].get("truncated"):
+                        request = _decode_result(normalize_inputs.get(activity.activity_id, ()))
+                        if isinstance(request, dict) and "value" in request:
+                            result_value = {**result_value, "value": request["value"]}
                     result_errors[activity.activity_id] = workflow_run_errors.result_errors(result_value)
                 if include_payload_previews:
                     activity.result_preview = _render_preview(result_value)
@@ -679,6 +691,11 @@ async def _collect_activities(
         elif event.HasField("workflow_execution_failed_event_attributes"):
             failed_attrs = event.workflow_execution_failed_event_attributes
             workflow_failure = _failure_summary(failed_attrs.failure if failed_attrs.HasField("failure") else None)
+            if failed_attrs.failure.HasField("activity_failure_info"):
+                failed_by = activities.get(failed_attrs.failure.activity_failure_info.activity_id)
+            elif failed_attrs.failure.HasField("child_workflow_execution_failure_info"):
+                child = failed_attrs.failure.child_workflow_execution_failure_info
+                failed_by = child_records.get(child.workflow_execution.workflow_id)
         elif event.HasField("workflow_execution_terminated_event_attributes"):
             workflow_failure = event.workflow_execution_terminated_event_attributes.reason or "terminated"
 
@@ -698,10 +715,14 @@ async def _collect_activities(
             activities[merged_key] = activity
             if is_step or key in nested.inside_steps:
                 inside_steps.add(merged_key)
-        workflow_failure = workflow_failure or nested.failure
+        if not is_step:
+            workflow_failure = workflow_failure or nested.failure
+            # A run that failed because its stages did failed by one of them.
+            if failed_by is not None and failed_by is child_records.get(mutex_execution[0]):
+                failed_by = nested.failed_by
         result_errors.update(nested.result_errors)
 
-    return _RunHistory(activities, workflow_failure, result_errors, inside_steps)
+    return _RunHistory(activities, workflow_failure, failed_by, result_errors, inside_steps)
 
 
 def _retry_state_label(retry_state: "temporalio.api.enums.v1.RetryState.ValueType") -> str | None:

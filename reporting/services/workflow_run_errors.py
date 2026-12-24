@@ -37,10 +37,6 @@ _EXECUTION_TYPE = "seizu_configured_workflow_execution"
 _FAILED_STATUSES = {"failed": "Failed", "timed_out": "Timed out", "terminated": "Terminated"}
 # How deep the generic reader looks for entries in a result.
 _MAX_RESULT_DEPTH = 6
-# Joins the messages of a failure and its causes, outermost first.
-CAUSE_SEPARATOR = "; caused by: "
-# What Temporal puts around the failure of any child workflow or activity.
-_WRAPPER_MESSAGES = frozenset(("", "Child Workflow execution failed", "Activity task failed"))
 _NOT_A_NAME = frozenset(("status", "error", "reason", "output_tail"))
 
 
@@ -220,25 +216,21 @@ def _causes(step: _Step, errors: Iterable[WorkflowItemError], *, outright: bool 
     return list(causes.values())
 
 
-def _explains(activity_failure: str | None, run_failure: str) -> bool:
-    """Whether a run failed because of this activity: its failure is among the run's causes."""
-    causes = set((activity_failure or "").split(CAUSE_SEPARATOR)) - _WRAPPER_MESSAGES
-    return not causes.isdisjoint(run_failure.split(CAUSE_SEPARATOR))
-
-
 def summarize_run_errors(
     activities: Sequence[WorkflowRunActivity],
     results: Mapping[str, WorkflowErrors],
     *,
     run_status: str,
     run_failure: str | None,
+    failed_by: WorkflowRunActivity | None = None,
     include_results: bool,
 ) -> RunErrors:
     """Group a run's errors by step and cause, in the order of its stages.
 
     ``results`` has the errors read from activity results, by activity id. Without
     ``include_results`` they are only counted, as results are for those who can edit
-    the workflow. Attempts that were retried are not errors of the run.
+    the workflow. Attempts that were retried are not errors of the run. ``failed_by`` is
+    the one of ``activities`` whose failure Temporal says ended the run.
     """
     causes: list[_Cause] = []
     total = withheld = 0
@@ -272,15 +264,15 @@ def summarize_run_errors(
                 message = activity.failure or _FAILED_STATUSES[activity.status]
                 causes += _causes(step, [WorkflowItemError(message)], outright=True)
                 total += 1
-                explained = explained or run_failure is None or _explains(activity.failure, run_failure)
-    # A failed run repeats the failure of one activity. Any other end has its own cause.
+                explained = explained or activity is failed_by
+    # A failed run repeats the failure of the activity that ended it, if one did.
     if run_status in _FAILED_STATUSES and not (run_status == "failed" and explained):
         message = run_failure or f"The run {_FAILED_STATUSES[run_status].lower()}"
         causes += _causes(_Step(activity="run"), [WorkflowItemError(message)], outright=True)
         total += 1
 
     # What does not fit is never built: a result can have thousands of causes.
-    listed = heapq.nlargest(MAX_GROUPS, causes, key=lambda cause: (cause.outright, cause.count))
+    listed = heapq.nlargest(MAX_GROUPS, causes, key=_priority)
     listed.sort(key=lambda cause: _place(cause.step))
     room = MAX_ITEMS
     groups: list[WorkflowRunError] = []
@@ -291,6 +283,11 @@ def summarize_run_errors(
         room -= len(group.items)
         groups.append(group)
     return RunErrors(groups=groups, total=total, omitted=total - withheld - (MAX_ITEMS - room), withheld=withheld)
+
+
+def _priority(cause: _Cause) -> tuple[bool, bool, int]:
+    """What to list when not all fits: what ended the run, what failed outright, then the largest."""
+    return (_place(cause.step)[0] == 0, cause.outright, cause.count)
 
 
 def _place(step: _Step) -> tuple[int, int, int]:
