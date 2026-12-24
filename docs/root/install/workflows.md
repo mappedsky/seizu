@@ -161,11 +161,11 @@ workflow detail page.
 | `TEMPORAL_TASK_QUEUE` | `seizu-workflows` | Task queue shared by the action module and the worker. |
 | `TEMPORAL_WORKER_ENABLED` | `true` | Set `false` to disable the worker process. |
 | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` | `100` | Activity slots per worker process. Also the cluster-wide bound on [distributed chat plan steps](chat.md). |
-| `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` | `200` | Cap on result rows forwarded into a workflow. |
+| `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` | `200` | Default **Max result rows** of an activity that runs a code-defined workflow. Excess rows are dropped. Its maximum is `WORKFLOW_QUERY_MAX_ROWS`, so keep this no higher. Set it on both the web service and the Temporal worker. |
 | `TEMPORAL_ENABLED_WORKFLOWS` | `""` (all) | Comma-separated allowlist of code-defined workflows exposed as top-level activity types (e.g. `cve_repo_report` to allow assessment but not remediation). The workflow editor only offers enabled workflows and dispatch refuses disabled ones. Set it on both the web service (editor) and the temporal worker (enforcement). |
 | `TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS` | `600` | Default AI chat activity timeout (per repository for `cve_repo_report`; the default for `agent_chat`'s `timeout_minutes`). |
 | `WORKFLOW_ACTIVITY_MODULES` | SQS, Slack, StatsD | Comma-separated Python import locations for activities hosted by the worker. |
-| `WORKFLOW_QUERY_MAX_ROWS` | `200` | Default maximum rows retained by each query activity. |
+| `WORKFLOW_QUERY_MAX_ROWS` | `200` | The highest row limit an activity can be saved with, except `agent_chat`, whose **Max input rows** has no maximum. Also the default **Max rows** of a query. Excess rows are dropped. Set it on both the web service, which refuses higher values, and the Temporal worker. |
 | `WORKFLOW_RESULT_MAX_BYTES` | `1000000` | Cap on the serialized size of an activity result. |
 | `WORKFLOW_WATCH_POLL_SECONDS` | `20` | Interval between SyncMetadata watch polls. |
 | `WORKFLOW_RECONCILE_SECONDS` | `30` | Interval between schedule reconciliation passes. |

@@ -23,8 +23,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `plugins__delete_skill` and `plugins__render_skill` replace the `skillsets__*` tools. Each change is a
   revision of the plugin, and keeps the rest of its package.
 
+- **Trivy scans support multi-platform images.** An image named by a tag or by the digest of a
+  multi-platform index is looked up first, and the image of one platform is scanned. A row's `platform`
+  chooses it, or `TRIVY_DEFAULT_PLATFORM` on the Trivy worker. Images named by tag are now skipped
+  while a scan of what the tag stands for is recent. Needs Trivy worker 0.77.0.2.
+
+- **Image scans say why an image was not scanned.** `reason` is a code, such as `registry_not_allowed` or
+  `timed_out`, in the activity's output and in the graph, which also has the platform that was asked for. **If you enabled graph sync's Image scans dataset, it
+  is copied after the upgrade without asking again**: see
+  [the upgrade notes](docs/root/install/upgrading.md#what-graph-sync-copies-after-this-upgrade).
+
+### Changed
+
+- **The Graph Sync page says "Not synced" instead of "Never synced",** as a later release can add to what a
+  dataset copies. The upgrade notes now list what each release adds.
+
 ### Fixed
 
+- **Workflow row limits can be raised in the Docker Compose stack.** `docker-compose.yml` passed
+  `WORKFLOW_QUERY_MAX_ROWS` to the Temporal worker only, so the web app still refused more than 200 rows. It now
+  passes that and `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` to both, and `WORKFLOW_RESULT_MAX_BYTES` to the worker.
+- **Failed and refused scans of images named by tag reach graph sync,** when the image's digest is known.
 - **Approval requests for `plugins__*` tools say what they do.** Installing and deleting a plugin both asked
   to "update" it.
 

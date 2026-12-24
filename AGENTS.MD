@@ -354,7 +354,8 @@ another cartography, move the plugin in `uv.lock` and both cartography images in
 `seizu-trivy-worker-plugin`, run by the image from `mappedsky/seizu-trivy-worker`. Which
 registries may be scanned and where reports go are that worker's settings, never workflow
 fields; its version follows Trivy's and the plugin's does not
-([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Recently scanned images are skipped
+([WF-027](docs/root/dev/decisions/wf/wf-027.md)). The worker resolves a tag or a multi-platform index
+to one platform's image first ([WF-032](docs/root/dev/decisions/wf/wf-032.md)). Recently scanned images are skipped
 ([WF-029](docs/root/dev/decisions/wf/wf-029.md)), and most rescans use a saved SBOM
 ([WF-030](docs/root/dev/decisions/wf/wf-030.md)). Docs:
 `docs/root/install/trivy-image-scan.md`.
@@ -409,7 +410,7 @@ before changing what is synced or how.**
 - **Every write to a synced record calls `_enqueue_graph_sync` inside its transaction** (reports, spaces, workflows, toolsets, tools, plugins, remediation pull requests); a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015). Writes to fields nothing syncs (run state, CI state) do not.
 - A label's key and its links to other Seizu labels are one `NodeSpec` in `graph.py`'s `NODE_SPECS`; the upsert, delete, link, repair and schema Cypher are generated from it (`graph.statements()`). A new dataset adds specs, a projection, a store reader and its `sync.py` handlers. Workflow plugins declare datasets of their own tables instead (WF-031): look datasets up with `all_datasets()`, never at import time.
 - Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
-- Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
+- Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges, and in the upgrade notes, as enabled datasets copy it without asking again (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; cartography's ontology labels (`ONTOLOGY_LABELS`) are only ever matched, and remediations link only to `CVE` nodes their own repository reports, or that belong to none (WF-017, WF-021). `graph_test.py` reads the Cypher to hold this.
 - All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019). That identity's role is the `GRANT` block in `docs/root/install/graph-sync.md`, held to the code by `graph_test.py`; a new label or relationship type goes there too (WF-022).
 - Every node is keyed by `deployment_id` plus a named record id (never `id`), hangs from a `SeizuInstance` node by `SEIZU_RESOURCE`, and every statement matches on `$deployment_id`; `graph_test.py` holds this (WF-020).

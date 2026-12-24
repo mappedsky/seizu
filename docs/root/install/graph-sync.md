@@ -25,7 +25,7 @@ panels (`reports:write`), toolset tools (`tools:write`) and workflows (`workflow
 
 So graph sync only ever copies data that is fine for every one of those readers:
 
-- **Only public reports, and only their current version.** Private reports (drafts) are never synced.
+- **Only public reports, and only their current version.** Private reports (drafts) are not synced.
   If a report is made private or deleted, it is removed from the graph.
 - **Only listed fields.** Each dataset copies a fixed set of fields. Identities (who created or edited
   a record), version comments and display settings are never copied, and neither is anything that
@@ -35,6 +35,10 @@ Each dataset is **off until an admin enables it**. The Graph Sync page lists wha
 and leaves out, and which roles can read the graph. Enabling a dataset requires confirming that every
 one of those roles may read its data. Seizu records who confirmed it and when.
 
+**An upgrade can add to what an enabled dataset copies,** without asking again. The
+[upgrade notes](upgrading.html) say what each release adds. Read them before you upgrade, and
+disable a dataset first if you don't want the addition in the graph.
+
 | Dataset | Graph labels | Copies |
 |---------|--------------|--------|
 | Reports | `SeizuReport` | Public reports' id, name, current version number and when it was saved, linked to their space and sub-space |
@@ -43,7 +47,7 @@ one of those roles may read its data. Seizu records who confirmed it and when.
 | Toolsets | `SeizuToolset`, `SeizuTool` | Toolset and tool names, descriptions, whether each is enabled and its version, with each tool linked to its toolset |
 | Skills | `SeizuPlugin`, `SeizuSkill` | Agent plugin and skill names, titles, descriptions and whether each is enabled, with each skill linked to its plugin |
 | Remediations | `SeizuRemediation` | Each remediation pull request's repository, number, URL, state, package and versions, and CVE ids, linked to the repository, the CVE findings, the workflow that opened it and any pull request that superseded it |
-| Image scans | `SeizuTrivyImageScan` | How the last Trivy scan of each image ended (`completed`, `failed` or `refused`) and when, with its digest and name, and the time and number of vulnerabilities by severity of the last completed scan, linked to the image |
+| Image scans | `SeizuTrivyImageScan` | How the last Trivy scan of each image ended (`completed`, `failed` or `refused`), why it was not completed as a code, and when, with its digest and name, and the time and number of vulnerabilities by severity of the last completed scan, linked to the image |
 
 ## Querying synced nodes
 
@@ -64,7 +68,7 @@ has a plain `id` property, so a key is never confused with Neo4j's internal elem
 | `SeizuPlugin` | `deployment_id`, `plugin_id` | `name`, `package_version`, `description`, `enabled`, `revision` | |
 | `SeizuSkill` | `deployment_id`, `plugin_skill_id` (`<plugin_id>/<skill_id>`) | `plugin_id`, `skill_id`, `name`, `title`, `description`, `enabled` | `SEIZU_PART_OF` to `SeizuPlugin` |
 | `SeizuRemediation` | `deployment_id`, `remediation_id` | `repository`, `repository_url`, `pr_number`, `pr_url`, `state`, `ecosystem`, `package`, `from_version`, `to_version`, `cve_ids`, `opened_at`, `workflow_id`, `superseded_by` | `SEIZU_OPENED_BY` to `SeizuWorkflow`, `SEIZU_SUPERSEDED_BY` to `SeizuRemediation`, `SEIZU_CHANGES` to `CodeRepository`, `SEIZU_ADDRESSES` to `CVE` |
-| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `status`, `last_attempted_at`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
+| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `requested_platform`, `status`, `reason`, `last_attempted_at`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
 
 A relationship to another Seizu node exists only while both datasets are enabled: a remediation is
 linked to its workflow only if the Workflows dataset is synced too.
@@ -115,16 +119,20 @@ closed ones, add the source's own condition, such as `finding.state = 'open'` fo
 An image scan links to every `Image` in cartography's ontology whose `_ont_digest` is its digest, so an
 image found in several registries has one scan. `status` and `last_attempted_at` are of the last attempt
 to scan it: `completed`, `failed`, or `refused` by the Trivy worker's settings. The other times and the
-numbers of vulnerabilities are of the last completed scan, and an image that has none lacks them. The
-reason for a failure is in the workflow's result only. A failed or refused image is included only if the
-workflow named it by digest.
+numbers of vulnerabilities are of the last completed scan, and an image that has none lacks them. `reason`
+is why the last attempt failed or was refused, as a [code](trivy-image-scan.html#why-an-image-was-not-scanned).
+The error message is in the workflow's result only.
+
+`digest` is the image's of one platform, and `image` is the name the workflow asked for, such as a
+container's, with `requested_platform` the platform asked for with it, if any. A failed or refused image is included only if its digest is known. One named by tag is
+missing if its registry is not allowed or did not answer, so look for those in the workflow's result.
 
 For example, images whose last scan did not complete:
 
 ```cypher
-MATCH (scan:SeizuTrivyImageScan)-[:SEIZU_SCANNED]->(image:Image)
+MATCH (scan:SeizuTrivyImageScan)
 WHERE scan.status <> 'completed'
-RETURN DISTINCT scan.image AS image, scan.status AS status, scan.last_attempted_at AS attempted,
+RETURN scan.image AS image, scan.digest AS digest, scan.status AS status, scan.reason AS reason, scan.last_attempted_at AS attempted,
   scan.scanned_at AS last_completed
 ```
 

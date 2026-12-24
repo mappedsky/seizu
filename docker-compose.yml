@@ -467,6 +467,8 @@ services:
       - TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS
       - TEMPORAL_ENABLED_WORKFLOWS
       - WORKFLOW_QUERY_MAX_ROWS
+      - WORKFLOW_RESULT_MAX_BYTES
+      - TEMPORAL_WORKFLOW_MAX_RESULT_ROWS
       - WORKFLOW_WATCH_POLL_SECONDS
       - WORKFLOW_RECONCILE_SECONDS
       - WORKFLOW_ACTIVITY_MODULES=reporting.scheduled_query_modules.sqs,reporting.scheduled_query_modules.slack,reporting.scheduled_query_modules.log,reporting.scheduled_query_modules.statsd
@@ -1039,6 +1041,9 @@ services:
       # from Temporal.
       - TEMPORAL_ADDRESS=temporal:7233
       - TEMPORAL_NAMESPACE
+      # The most rows a workflow activity can be saved with, and the defaults.
+      - WORKFLOW_QUERY_MAX_ROWS
+      - TEMPORAL_WORKFLOW_MAX_RESULT_ROWS
       # Cartography syncs: the modules the workflow editor offers (empty → all),
       # and the default timeout it shows.
       - CARTOGRAPHY_ENABLED_MODULES
@@ -1219,7 +1224,7 @@ services:
   # Scans container images for the trivy_image_scan activity. The image is built in
   # mappedsky/seizu-trivy-worker.
   seizu-trivy-worker:
-    image: ${TRIVY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-trivy-worker:0.77.0.1}
+    image: ${TRIVY_WORKER_IMAGE:-ghcr.io/mappedsky/seizu-trivy-worker:0.77.0.2}
     restart: on-failure
     init: true
     read_only: true
@@ -1246,6 +1251,7 @@ services:
       - TEMPORAL_NAMESPACE
       - TRIVY_TASK_QUEUE
       - TRIVY_ALLOWED_REGISTRIES=${TRIVY_ALLOWED_REGISTRIES:-docker.io,ghcr.io,public.ecr.aws}
+      - TRIVY_DEFAULT_PLATFORM
       - TRIVY_RESULTS_LOCATION=${TRIVY_RESULTS_LOCATION:-/var/lib/trivy/reports}
       - TRIVY_RESULTS_S3_BUCKET_OWNER
       - TRIVY_SBOM_LOCATION

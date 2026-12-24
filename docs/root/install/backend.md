@@ -359,7 +359,7 @@ The sandbox delegation feature lets the chat agent run Python code, execute shel
 ### Workflows
 
 * ``WORKFLOW_ACTIVITY_MODULES``: Comma-separated Python import locations for activities hosted by the Temporal worker; defaults to SQS, Slack, and StatsD. Code-defined workflows are top-level activity types registered in ``WORKFLOW_REGISTRY``, not activity modules.
-* ``WORKFLOW_QUERY_MAX_ROWS``: Default maximum rows retained by each query activity; default: ``200``.
+* ``WORKFLOW_QUERY_MAX_ROWS``: The highest row limit a workflow activity can be saved with, except ``agent_chat``, whose limit has no maximum. Also the default for query activities. Set it on both the web app and the Temporal worker; default: ``200``.
 * ``WORKFLOW_RESULT_MAX_BYTES``: Maximum serialized bytes retained for an activity output or forwarded input. List values are truncated at a complete-row boundary; oversized scalar/object outputs fail the activity; default: ``1000000``.
 * ``WORKFLOW_WATCH_POLL_SECONDS``: Temporal watch-schedule polling interval; default: ``20``.
 * ``WORKFLOW_RECONCILE_SECONDS``: How often stored desired state is reconciled to Temporal Schedules; default: ``30``.
