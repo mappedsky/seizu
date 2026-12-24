@@ -556,21 +556,28 @@ async def test_a_query_that_had_more_rows_completes_with_errors(mocker, monkeypa
     assert "images" in caplog.text
 
 
-async def test_a_chosen_row_limit_is_reported_without_an_error(mocker, monkeypatch, caplog):
-    _limits(monkeypatch, maximum=1000)
-    metadata = await _run_query(mocker, [{"id": 1}], more=True, max_rows=1)
+@pytest.mark.parametrize("maximum", [200, 500, 1000])
+@pytest.mark.parametrize("max_rows", [10, 200, 500])
+async def test_no_row_limit_is_taken_as_intended_by_its_value(mocker, monkeypatch, maximum, max_rows):
+    # A saved 500 can be a default from when the setting was 500.
+    _limits(monkeypatch, maximum=maximum)
+    metadata = await _run_query(mocker, [{"id": 1}] * max_rows, more=True, max_rows=max_rows)
+    assert metadata["status"] == "completed_with_errors"
+
+
+async def test_rows_dropped_on_purpose_are_reported_without_an_error(mocker, monkeypatch, caplog):
+    _limits(monkeypatch)
+    metadata = await _run_query(mocker, [{"id": 1}], more=True, max_rows=1, drop_extra_rows=True)
     assert metadata["status"] == "completed"
     assert metadata["rows_dropped"][0]["intended"] is True
     assert not [record for record in caplog.records if record.levelname == "WARNING"]
 
-    # Saved by the editor when it was the default, before the settings were raised.
-    metadata = await _run_query(mocker, [{"id": 1}] * 200, more=True, max_rows=200)
-    assert metadata["status"] == "completed_with_errors"
 
-
-async def test_the_byte_limit_is_an_error_beside_a_chosen_row_limit(mocker, monkeypatch):
+async def test_the_byte_limit_is_an_error_beside_an_intended_row_limit(mocker, monkeypatch):
     _limits(monkeypatch)
-    metadata = await _run_query(mocker, [{"id": "x" * 40}] * 3, more=True, max_rows=3, max_bytes=60)
+    metadata = await _run_query(
+        mocker, [{"id": "x" * 40}] * 3, more=True, max_rows=3, max_bytes=60, drop_extra_rows=True
+    )
     assert metadata["status"] == "completed_with_errors"
     assert [(entry["limit"], entry["dropped"], entry["intended"]) for entry in metadata["rows_dropped"]] == [
         ("row_limit", None, True),
@@ -595,29 +602,32 @@ async def test_build_code_workflow_input_reports_dropped_rows(mocker, monkeypatc
     # What a run started before this was reported expects.
     assert await build_code_workflow_input(request) == [{"id": 1}, {"id": 2}]
 
-    request.report_dropped_rows = True
+    request.wrap_result = True
     built = await build_code_workflow_input(request)
     assert built.value == [{"id": 1}, {"id": 2}]
     assert built.metadata["status"] == "completed_with_errors"
     [dropped] = built.metadata["rows_dropped"]
     assert dropped["message"] == "1 row of the workflow's input was dropped: over its limit of 2 rows"
 
-    request.parameters["max_rows"] = 1
+    request.parameters |= {"max_rows": 1, "drop_extra_rows": True}
     built = await build_code_workflow_input(request)
     assert built.metadata["status"] == "completed"
     assert built.metadata["rows_dropped"][0]["dropped"] == 2
 
     request.parameters["max_rows"] = 3
-    assert await build_code_workflow_input(request) == request.input_value
+    built = await build_code_workflow_input(request)
+    assert built.value == request.input_value
+    assert built.metadata == {"status": "completed"}
 
 
 async def test_execute_configured_activity_reports_dropped_input(mocker, monkeypatch):
     from reporting.temporal_workflows.shared import ConfiguredActivityInput
 
     _limits(monkeypatch, max_bytes=30)
+    handler = mocker.AsyncMock(return_value={})
     mocker.patch(
         "reporting.temporal_workflows.activities.scheduled_query_modules.get_module",
-        return_value=SimpleNamespace(handle_results=mocker.AsyncMock(return_value={})),
+        return_value=SimpleNamespace(handle_results=handler),
     )
 
     async def run(parameters):
@@ -627,7 +637,8 @@ async def test_execute_configured_activity_reports_dropped_input(mocker, monkeyp
     metadata = await run({})
     assert metadata["status"] == "completed_with_errors"
     assert [(entry["limit"], entry["dropped"]) for entry in metadata["rows_dropped"]] == [("byte_limit", 3)]
-    metadata = await run({"max_rows": 1})
+    metadata = await run({"max_rows": 1, "drop_extra_rows": True})
+    assert handler.await_args.args[1].action_config == {}
     assert metadata["status"] == "completed"
     assert metadata["rows_dropped"][0]["dropped"] == 4
     assert metadata["rows_dropped"][0]["message"].endswith("over its limit of 1 row")

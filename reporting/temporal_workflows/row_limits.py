@@ -5,23 +5,19 @@ from typing import Any
 
 from temporalio import activity
 
-from reporting import settings
 from reporting.temporal_workflows.shared import STATUS_COMPLETED_WITH_ERRORS
 
-# The default of both row limits as shipped. The editor saves a field's default with the
-# activity, so this can be what was never chosen even where the settings are higher.
-SHIPPED_MAX_ROWS = 200
+# Parameter of an activity: rows over its row limit are not wanted, as in a "top 10".
+# Nothing else says so. The limit itself can be a default that the editor saved.
+DROP_EXTRA_ROWS = "drop_extra_rows"
 
 # Key of an activity's metadata, read by ``workflow_run_errors``.
 ROWS_DROPPED = "rows_dropped"
 
 
-def is_chosen_limit(max_rows: int, *defaults: int) -> bool:
-    """Whether a row limit says how many rows are wanted, as in a "top 10".
-
-    A default does not, and neither does the highest limit that can be saved.
-    """
-    return max_rows < settings.WORKFLOW_QUERY_MAX_ROWS and max_rows not in (SHIPPED_MAX_ROWS, *defaults)
+def without_row_options(parameters: dict[str, Any]) -> dict[str, Any]:
+    """Parameters for an activity's own code, which does not declare this option."""
+    return {key: value for key, value in parameters.items() if key != DROP_EXTRA_ROWS}
 
 
 @dataclass(frozen=True)
@@ -31,7 +27,7 @@ class DroppedRows:
     maximum: int
     # None if there were more, but not how many.
     dropped: int | None
-    # Dropped by a limit chosen for the activity: reported, but not an error.
+    # Over the row limit of an activity that says so: reported, but not an error.
     intended: bool
 
     def metadata(self, what: str) -> dict[str, Any]:
@@ -55,7 +51,7 @@ def dropped_rows(
     *,
     max_rows: int | None,
     max_bytes: int,
-    chosen: bool,
+    intended: bool,
     more_rows: bool = False,
 ) -> list[DroppedRows]:
     """What ``bounded_json_rows`` dropped, by limit.
@@ -67,7 +63,7 @@ def dropped_rows(
     if max_rows is not None and "row_limit" in bounds["truncated_reasons"]:
         kept = max_rows
     if max_rows is not None and (more_rows or kept < original):
-        found.append(DroppedRows("row_limit", max_rows, None if more_rows else original - kept, chosen))
+        found.append(DroppedRows("row_limit", max_rows, None if more_rows else original - kept, intended))
     if "byte_limit" in bounds["truncated_reasons"]:
         found.append(DroppedRows("byte_limit", max_bytes, kept - int(bounds["row_count"]), False))
     return found

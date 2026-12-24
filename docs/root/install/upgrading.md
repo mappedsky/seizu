@@ -45,7 +45,8 @@ Before you upgrade, check whether you:
   [multi-platform images](trivy-image-scan.html#multi-platform-images). It then asks registries which image
   each tag stands for at every run. The older worker keeps working as before;
 - have workflows whose queries return more rows than their limits: their runs now end as completed with errors
-  instead of completed. [Raise the limits, or put `LIMIT` in the query](workflows.html#rows-over-the-limits).
+  instead of completed. This includes limits you set on purpose, as saved limits do not show whether they were
+  chosen. [Raise the limits, put `LIMIT` in the query, or select **Drop extra rows without an error**](workflows.html#rows-over-the-limits).
 
 ### What graph sync copies after this upgrade
 

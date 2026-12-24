@@ -56,11 +56,12 @@ from reporting.temporal_workflows import (
     get_enabled_workflow_spec,
     get_workflow_spec,
 )
-from reporting.temporal_workflows.row_limits import dropped_rows, is_chosen_limit, report_dropped
+from reporting.temporal_workflows.row_limits import DROP_EXTRA_ROWS, dropped_rows, report_dropped, without_row_options
 from reporting.temporal_workflows.shared import (
     WORKFLOW_CONFIG_ERROR,
     AgentChatInput,
     AgentChatResult,
+    BuiltWorkflowInput,
     ChatTurnInvocation,
     ChatTurnRunResult,
     ChatWorkerStepInvocation,
@@ -297,7 +298,7 @@ async def execute_configured_query(input: ConfiguredQueryInput) -> ConfiguredAct
         bounds,
         max_rows=input.max_rows,
         max_bytes=input.max_bytes,
-        chosen=is_chosen_limit(input.max_rows),
+        intended=input.drop_extra_rows,
         more_rows=row_truncated,
     )
     return ConfiguredActivityOutput(
@@ -339,7 +340,7 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
                 input_bounds,
                 max_rows=max_rows,
                 max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
-                chosen=max_rows is not None and is_chosen_limit(max_rows),
+                intended=bool(input.parameters.get(DROP_EXTRA_ROWS)),
             ),
             what="the activity's input",
             name=input.output_id,
@@ -352,7 +353,7 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
             f"Input for activity '{input.activity_type}' does not match its schema: {exc}",
             non_retryable=True,
         ) from exc
-    action_config = {key: value for key, value in input.parameters.items() if key != "max_rows"}
+    action_config = {key: value for key, value in without_row_options(input.parameters).items() if key != "max_rows"}
     action = ScheduledQueryAction(
         action_type=input.activity_type,
         action_config=action_config,
@@ -396,11 +397,7 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
 
 @activity.defn
 async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
-    """The child workflow's input.
-
-    If rows were dropped and the request asks to hear of it, a ``ConfiguredActivityOutput``
-    with that input as its value.
-    """
+    """The child workflow's input, in a ``BuiltWorkflowInput`` if the request asks for one."""
     spec = get_enabled_workflow_spec(input.workflow_name)
     if spec is None:
         raise ApplicationError(
@@ -437,7 +434,7 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
                 bounds,
                 max_rows=max_rows,
                 max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
-                chosen=is_chosen_limit(max_rows, settings.TEMPORAL_WORKFLOW_MAX_RESULT_ROWS),
+                intended=bool(input.parameters.get(DROP_EXTRA_ROWS)),
             ),
             what="the workflow's input",
             name=input.output_id or input.workflow_name,
@@ -449,7 +446,7 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
                 creator_user_id=input.creator_user_id,
                 rows=rows,
                 chat_timeout_seconds=settings.TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS,
-                action_config=input.parameters,
+                action_config=without_row_options(input.parameters),
             )
         )
     except WorkflowConfigError as exc:
@@ -460,10 +457,8 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
         except model_profiles.ModelProfileUnavailable as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         built.resolved_model_profile = profile.model_dump(mode="json")
-    if reported and input.report_dropped_rows:
-        return ConfiguredActivityOutput(
-            output_id=input.output_id, value=built, metadata={"status": "completed", **reported}
-        )
+    if input.wrap_result:
+        return BuiltWorkflowInput(value=built, metadata={"status": "completed", **reported})
     return built
 
 

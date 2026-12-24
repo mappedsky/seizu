@@ -627,3 +627,28 @@ async def test_rows_dropped_from_a_child_workflows_input_mark_the_run(mocker, mo
     assert child["output"] == "child"
     assert child["rows_dropped"][0]["dropped"] == 1
     assert _recorded_results[-1]["status"] == "success_with_errors"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"metadata": {"rows_dropped": []}, "kept": 1},
+        {"metadata": {"rows_dropped": [], "status": "completed_with_errors"}, "value": 2, "kept": 1},
+    ],
+)
+async def test_a_child_input_that_looks_like_a_report_reaches_the_child_whole(mocker, payload):
+    from reporting.temporal_workflows import WorkflowSpec
+    from reporting.temporal_workflows import activities as real
+
+    spec = WorkflowSpec(name="example", description="", input_factory=lambda context: payload, requires_rows=False)
+    mocker.patch.object(real, "get_enabled_workflow_spec", return_value=spec)
+    received: list = []
+
+    @activity.defn(name="normalize_code_workflow_output")
+    async def normalize(value: CodeWorkflowOutputRequest) -> ConfiguredActivityOutput:
+        received.append(value.value)
+        return await _normalize_code(value)
+
+    result = await _execute(_load_code, real.build_code_workflow_input, normalize, _record)
+    assert received == [{"status": "child-completed", **payload}]
+    assert result["status"] == "completed"

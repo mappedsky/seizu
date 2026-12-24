@@ -81,15 +81,14 @@ says which activity dropped rows, over which limit, and how many. A query stops
 reading at its limit, so for its **Max rows** the error only says that there were
 more. The Temporal worker also logs a warning.
 
-A row limit that you chose, such as 10 for a "top 10" report, is not an error. The
-activity's result still says that rows were dropped, in `rows_dropped`. These limits
-do not count as chosen:
+If you only want the first rows, as in a "top 10" report, put `LIMIT` in the query or
+select **Drop extra rows without an error** (`drop_extra_rows`) next to the activity's row limit. The
+activity's result still says how many rows were dropped, in `rows_dropped`. Rows over
+`WORKFLOW_RESULT_MAX_BYTES` are always an error.
 
-- the activity's default, and 200, the default as shipped, which the editor saves with the activity;
-- `WORKFLOW_QUERY_MAX_ROWS` or more, as no higher limit can be saved;
-- `WORKFLOW_RESULT_MAX_BYTES`.
+The row limit alone never makes it intended, because the editor saves the default limit with each
+activity. That limit also stays as it was saved when you raise the settings, so raise it in the activity too.
 
-To take only the first rows without an error whatever the number, put `LIMIT` in the query.
 To take them all, raise the limits, or split the rows between workflows.
 
 **Run now** starts a Temporal execution immediately, including for a disabled
