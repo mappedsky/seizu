@@ -1,7 +1,11 @@
+import json
+
+from temporalio.converter import DataConverter
+
 from reporting import workflow_plugins
 from reporting.schema.report_config import WorkflowRunActivity
 from reporting.services import workflow_run_errors
-from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowItemError, WorkflowSpec
+from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowErrors, WorkflowItemError, WorkflowSpec
 from reporting.temporal_workflows.shared import (
     AgentChatResult,
     CveDependencyRemediationResult,
@@ -20,13 +24,20 @@ def _activity(activity_id, status="completed", activity_type="some_activity", fa
 
 
 def _summarize(activities, results=None, *, status="completed_with_errors", failure=None, include_results=True):
+    wrapped = {
+        key: WorkflowErrors(found) if isinstance(found, list) else found for key, found in (results or {}).items()
+    }
     return workflow_run_errors.summarize_run_errors(
-        activities, results or {}, run_status=status, run_failure=failure, include_results=include_results
+        activities, wrapped, run_status=status, run_failure=failure, include_results=include_results
     )
 
 
 def _result(value, workflow="not_installed"):
     return {"output_id": "x", "value": value, "metadata": {"status": "completed_with_errors", "workflow": workflow}}
+
+
+def _errors(result):
+    return list(workflow_run_errors.result_errors(result).errors)
 
 
 def _spec(mocker, **kwargs):
@@ -45,12 +56,12 @@ def test_partial_failure_is_read_from_activity_metadata_only():
 def test_entries_with_errors_are_found_without_a_declared_reader():
     scan = {
         "images": [
-            {"digest": "", "image": "quay.io/a", "status": "refused", "reason": "registry_not_allowed", "error": "no"},
+            {"item": "quay.io/a", "status": "refused", "reason": "registry_not_allowed", "error": "no"},
             {"image": "docker.io/b", "status": "failed", "error": ""},
             {"image": "docker.io/c", "status": "completed", "error": ""},
         ]
     }
-    assert workflow_run_errors.result_errors(_result(scan)) == [
+    assert _errors(_result(scan)) == [
         WorkflowItemError(message="no", item="quay.io/a", reason="registry_not_allowed"),
         WorkflowItemError(message="Failed", item="docker.io/b"),
     ]
@@ -65,28 +76,26 @@ def test_entries_with_errors_are_found_without_a_declared_reader():
             }
         ],
     }
-    assert workflow_run_errors.result_errors(_result(sync)) == [WorkflowItemError(message="denied", item="aws")]
-    assert workflow_run_errors.result_errors(_result({"thread_id": "t", "error": "boom"})) == [
-        WorkflowItemError(message="boom")
-    ]
+    assert _errors(_result(sync)) == [WorkflowItemError(message="denied", item="aws")]
+    assert _errors(_result({"thread_id": "t", "error": "boom"})) == [WorkflowItemError(message="boom")]
 
 
 def test_a_result_that_names_no_error_still_has_one():
-    [error] = workflow_run_errors.result_errors(_result({"count": 3}))
+    [error] = _errors(_result({"count": 3}))
     assert "does not say which" in error.message
 
 
 def test_a_declared_reader_is_used_and_may_fail(mocker):
     value = {"entries": [{"name": "a", "error": "generic"}]}
     declared = workflow_plugins.WorkflowItemError(message="declared", item="a")
-    _spec(mocker, item_errors=lambda output: [declared])
-    assert workflow_run_errors.result_errors(_result(value)) == [declared]
+    _spec(mocker, item_errors=lambda output: workflow_plugins.WorkflowErrors([declared]))
+    assert _errors(_result(value)) == [declared]
 
     def broken(output):
         raise KeyError("missing")
 
     _spec(mocker, item_errors=broken)
-    assert workflow_run_errors.result_errors(_result(value)) == [WorkflowItemError(message="generic", item="a")]
+    assert _errors(_result(value)) == [WorkflowItemError(message="generic", item="a")]
 
 
 def test_errors_are_grouped_by_reason_then_message():
@@ -150,7 +159,7 @@ def test_a_runs_own_failure_is_listed_when_no_activity_explains_it():
     # Ending a run is a cause of its own, whatever failed before it.
     failed = _activity("stage:1:activity:1:a:query", "failed", failure="x")
     summary = _summarize([failed], status="terminated", failure="stopped by ops")
-    assert [group.message for group in summary.groups] == ["x", "stopped by ops"]
+    assert [group.message for group in summary.groups] == ["stopped by ops", "x"]
 
 
 def test_a_child_that_reports_its_own_failure_is_not_listed_twice():
@@ -184,6 +193,7 @@ def test_a_long_list_is_cut_and_says_by_how_much():
 
     assert summary.total == 320
     assert len(summary.groups) == workflow_run_errors.MAX_GROUPS
+    assert all(group.items for group in summary.groups)
     assert (summary.groups[0].count, len(summary.groups[0].items)) == (120, workflow_run_errors.MAX_ITEMS_PER_GROUP)
     listed = sum(len(group.items) for group in summary.groups)
     assert summary.omitted == 320 - listed
@@ -193,7 +203,7 @@ def test_a_long_list_is_cut_and_says_by_how_much():
 def test_the_built_in_workflows_name_their_errors():
     def errors(name, value):
         spec = BUILTIN_WORKFLOWS[name]
-        found = list(spec.item_errors(value))
+        found = spec.item_errors(value).errors
         # The status and the list must never disagree.
         assert spec.summary_status(value) == ("completed_with_errors" if found else "completed")
         return [(error.item, error.reason, error.message) for error in found]
@@ -231,3 +241,101 @@ def test_the_built_in_workflows_name_their_errors():
         ("o/r: b", "open_pr", f"Not run, because of {pr}"),
         ("o/r: c", "ci_failed", f"{pr}: failing checks: test"),
     ]
+
+
+def _stored(value):
+    """A value as Temporal gives it back, with its keys sorted."""
+    converter = DataConverter.default.payload_converter
+    return converter.from_payloads(converter.to_payloads([value]))[0]
+
+
+def test_a_trivy_scan_names_the_image_and_counts_those_its_result_left_out():
+    scan = {
+        "images": [
+            {
+                "image": "docker.io/b:1",
+                "platform": "linux/amd64",
+                "status": "failed",
+                "digest": "sha256:1",
+                "error": "no",
+                "reason": "timed_out",
+            },
+            {"image": "docker.io/c", "status": "completed", "digest": "sha256:2", "error": ""},
+        ],
+        "images_failed": 2,
+        "images_refused": 1,
+    }
+    errors = workflow_run_errors.result_errors(_stored(_result(scan, "trivy_image_scan")))
+    assert errors == WorkflowErrors(
+        [WorkflowItemError(message="no", item="docker.io/b:1 (linux/amd64)", reason="timed_out")], total=3
+    )
+
+    summary = _summarize([_activity(_SCAN, "completed_with_errors")], {_SCAN: errors})
+    assert (summary.total, summary.omitted, len(summary.groups)) == (3, 2, 1)
+    hidden = _summarize([_activity(_SCAN, "completed_with_errors")], {_SCAN: errors}, include_results=False)
+    assert (hidden.total, hidden.omitted, hidden.withheld) == (3, 0, 3)
+
+
+def test_an_entry_with_several_texts_is_not_named_by_a_guess():
+    entry = {"url": "https://x", "digest": "sha256:1", "error": "boom"}
+    assert _errors(_stored(_result({"entries": [entry]}))) == [WorkflowItemError(message="boom")]
+
+
+def test_a_failing_reader_logs_nothing_of_the_result(mocker, caplog):
+    def broken(output):
+        raise ValueError(json.dumps(output))
+
+    value = {"entries": [{"item": "internal.example", "error": "secret text"}]}
+    _spec(mocker, item_errors=broken)
+    workflow_run_errors.result_errors(_result(value, "example"))
+    _spec(mocker, output_type=dict[str, int], item_errors=lambda output: WorkflowErrors())
+    workflow_run_errors.result_errors(_result(value, "example"))
+
+    assert "ValueError" in caplog.text and "ValidationError" in caplog.text
+    assert "secret text" not in caplog.text and "internal.example" not in caplog.text
+
+
+def test_the_failure_that_ended_a_run_is_listed_beside_errors_that_did_not():
+    run_failure = "Child Workflow execution failed; caused by: ValueError: the end"
+    activities = [
+        _activity("m:stage:1:activity:1:own:example", "failed", failure="failed"),
+        _activity("stage:2:activity:1:scan:normalize_output", "completed_with_errors"),
+    ]
+    summary = _summarize(
+        activities, {_SCAN: [WorkflowItemError(message="earlier")]}, status="failed", failure=run_failure
+    )
+    assert [(group.activity, group.message) for group in summary.groups] == [
+        ("run", run_failure),
+        ("example", "failed"),
+        ("normalize_output", "earlier"),
+    ]
+    # An unrelated failure that shares only Temporal's wrapper explains nothing.
+    other = _activity("a", "failed", failure="Child Workflow execution failed; caused by: ValueError: other")
+    assert _summarize([other], status="failed", failure=run_failure).total == 2
+
+
+def test_outright_failures_are_never_cut_for_errors_in_results(mocker):
+    built = mocker.spy(workflow_run_errors, "WorkflowRunError")
+    distinct = [WorkflowItemError(message=f"error {n}") for n in range(2000)] * 2
+    summary = _summarize(
+        [
+            _activity(_SCAN, "completed_with_errors"),
+            _activity("stage:3:activity:1:last:query", "failed", failure="ValueError: the end"),
+        ],
+        {_SCAN: distinct},
+        status="failed",
+        failure="Activity task failed; caused by: ValueError: the end",
+    )
+    assert summary.groups[-1].message == "ValueError: the end"
+    assert summary.total == 4001
+    # Causes that do not fit are counted, not built.
+    assert built.call_count == workflow_run_errors.MAX_GROUPS
+
+
+def test_new_spec_fields_do_not_move_the_ones_plugins_pass_by_position():
+    def migrate(parameters):
+        return parameters
+
+    spec = WorkflowSpec("n", "d", lambda context: {}, True, dict, None, None, (), None, migrate)
+    assert spec.migrate_parameters is migrate
+    assert spec.item_errors is None

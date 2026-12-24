@@ -81,7 +81,7 @@ activity it came from. The run detail endpoint returns the same list:
   `output`, `reason`, `message`, `count`, and the `items` it applies to, such as images
   or repositories.
 - `error_count` counts every error. `errors_omitted` says how many were left out because
-  the list was too long.
+  the list, or the one in an activity's result, was too long.
 - `errors_withheld` counts errors reported in activity results. Like the results, what
   they say is returned only to callers with `workflows:write`
   (`scheduled_queries:write` for the legacy endpoint). Failures of whole activities are

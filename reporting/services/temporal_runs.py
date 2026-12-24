@@ -32,7 +32,7 @@ from reporting.schema.report_config import (
     WorkflowRunSummary,
 )
 from reporting.services import workflow_run_errors
-from reporting.temporal_workflows import WorkflowItemError, workflow_registry
+from reporting.temporal_workflows import WorkflowErrors, workflow_registry
 from reporting.temporal_workflows.shared import STATUS_COMPLETED_WITH_ERRORS
 
 if TYPE_CHECKING:
@@ -181,7 +181,7 @@ def _failure_summary(failure: "temporalio.api.failure.v1.Failure | None") -> str
         if not current.HasField("cause"):
             break
         current = current.cause
-    return "; caused by: ".join(parts) or None
+    return workflow_run_errors.CAUSE_SEPARATOR.join(parts) or None
 
 
 _UNDECODABLE = object()
@@ -488,7 +488,7 @@ class _RunHistory:
     # The run's own failure.
     failure: str | None = None
     # Errors read from the results of activities that completed with errors, by activity id.
-    result_errors: dict[str, list[WorkflowItemError]] = field(default_factory=dict)
+    result_errors: dict[str, WorkflowErrors] = field(default_factory=dict)
     # Keys of activities a stage's own child workflow ran. That child decides whether
     # their failures matter, and reports those that do in its result.
     inside_steps: set[str] = field(default_factory=set)
@@ -507,7 +507,7 @@ async def _collect_activities(
     activities: dict[str, WorkflowRunActivity] = {}
     scheduled_event_activity: dict[int, str] = {}
     workflow_failure: str | None = None
-    result_errors: dict[str, list[WorkflowItemError]] = {}
+    result_errors: dict[str, WorkflowErrors] = {}
     inside_steps: set[str] = set()
     # Child workflow executions (e.g. cartography_module runs) fold into the
     # same record shape. Repeated start attempts against a taken child
