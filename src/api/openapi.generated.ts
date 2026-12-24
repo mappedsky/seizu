@@ -5427,6 +5427,57 @@ export interface components {
             failure?: string | null;
             /** Activities */
             activities?: components["schemas"]["WorkflowRunActivity"][];
+            /** Errors */
+            errors?: components["schemas"]["WorkflowRunError"][];
+            /**
+             * Error Count
+             * @default 0
+             */
+            error_count: number;
+            /**
+             * Errors Omitted
+             * @default 0
+             */
+            errors_omitted: number;
+            /**
+             * Errors Withheld
+             * @default 0
+             */
+            errors_withheld: number;
+        };
+        /**
+         * WorkflowRunError
+         * @description Errors of one activity in a workflow run that have the same cause.
+         */
+        WorkflowRunError: {
+            /** Stage */
+            stage?: number | null;
+            /** Activity Position */
+            activity_position?: number | null;
+            /** Activity Id */
+            activity_id?: string | null;
+            /** Activity */
+            activity: string;
+            /** Output */
+            output?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Count */
+            count: number;
+            /** Items */
+            items?: components["schemas"]["WorkflowRunErrorItem"][];
+        };
+        /**
+         * WorkflowRunErrorItem
+         * @description One error of a group.
+         */
+        WorkflowRunErrorItem: {
+            /** Item */
+            item?: string | null;
+            /** Message */
+            message?: string | null;
         };
         /** WorkflowRunListResponse */
         WorkflowRunListResponse: {

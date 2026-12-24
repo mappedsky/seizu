@@ -1,3 +1,4 @@
+import type { WorkflowRunError } from 'src/hooks/useWorkflowsApi';
 import { useState, useContext, useCallback } from 'react';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
@@ -110,6 +111,11 @@ export interface WorkflowRunDetail {
   close_time: string | null;
   failure: string | null;
   activities: WorkflowRunActivity[];
+  errors: WorkflowRunError[];
+  /** Every error, including the omitted and withheld ones. */
+  error_count: number;
+  errors_omitted: number;
+  errors_withheld: number;
 }
 
 function getApiHeaders(accessToken: string | null): Record<string, string> {
