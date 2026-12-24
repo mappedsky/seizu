@@ -266,3 +266,38 @@ async def test_every_write_asks_for_a_confirmation_that_says_what_it_does():
     assert targets["plugins__update"] == ("update", "plugin", "p")
     assert targets["plugins__delete_skill"] == ("delete", "skill", "p__s")
     assert targets["plugins__update_skill"] == ("update", "skill", "p__s")
+
+
+async def test_create_never_replaces_a_plugin_installed_meanwhile(store):
+    """Whichever check the other writer slips past, its package stays."""
+    await _install()
+    installed = await store.get_plugin("incident_response")
+    for unseen in (1, 2):  # by create_plugin's check, then by publish_package's too
+        with patch.object(store, "get_plugin", side_effect=[None] * unseen + [installed] * 2):
+            result = await _call("create", name="incident-response")
+        assert "already exists" in result["error"]
+    assert (await store.get_plugin("incident_response")).current_revision == 1
+    assert await store.get_plugin_skill("incident_response", "triage") is not None
+
+
+async def test_previewing_a_skill_needs_plugin_read(store):
+    """A preview shows disabled skills, which rendering alone must not reach."""
+    render = find_builtin("plugins__render_skill")
+    assert render is not None
+    assert set(render.required_permissions) == {"plugins:read", "skills:render"}
+
+
+@pytest.mark.parametrize("extensions", [None, [], {"com.mappedsky.seizu": None}, {"other": 1}])
+async def test_a_package_with_an_empty_extension_can_be_edited(store, extensions):
+    manifest = {"$schema": PLUGIN_SCHEMA, "name": "plain", "version": "1.0.0", "extensions": extensions}
+    skill = b"---\nname: %s\ndescription: Do it\n---\nBody."
+    files = {
+        "plugin.json": json.dumps(manifest).encode(),
+        "skills/one/SKILL.md": skill % b"one",
+        "skills/two/SKILL.md": skill % b"two",
+    }
+    await plugin_authoring.publish_package([PluginFile(path=p, content=c) for p, c in files.items()], "u1")
+
+    assert (await _call("update_skill", plugin_id="plain", skill_id="one", title="First"))["title"] == "First"
+    assert (await _call("delete_skill", plugin_id="plain", skill_id="two"))["deleted"] is True
+    assert [item.skill_id for item in await store.list_plugin_skills("plain")] == ["one"]

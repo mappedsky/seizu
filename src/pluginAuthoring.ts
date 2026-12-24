@@ -112,7 +112,11 @@ export function parseManifest(text: string): PluginManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('plugin.json must contain a JSON object.');
   }
-  if (!value.extensions || typeof value.extensions !== 'object') {
+  if (
+    !value.extensions ||
+    typeof value.extensions !== 'object' ||
+    Array.isArray(value.extensions)
+  ) {
     value.extensions = {};
   }
   return value;

@@ -1004,7 +1004,12 @@ class ReportStore(ABC):
         comment: str | None = None,
         expected_revision: int | None = None,
     ) -> PluginListItem:
-        """Atomically publish a complete immutable plugin package revision."""
+        """Atomically publish a complete immutable plugin package revision.
+
+        Raises ``PluginRevisionConflict`` when ``expected_revision`` is given and
+        is not current, with ``0`` meaning the plugin must not exist, and when
+        another writer creates the plugin first.
+        """
 
     @abstractmethod
     async def set_plugin_enabled(self, plugin_id: str, enabled: bool, updated_by: str) -> PluginListItem | None:

@@ -39,7 +39,8 @@ async def publish_package(
     """Publish ``files`` as a plugin's next revision, or its first.
 
     Publishing the current contents again is a no-op. Raises ``InvalidPackage``,
-    or ``PluginRevisionConflict`` when ``expected_revision`` is not current.
+    or ``PluginRevisionConflict`` when ``expected_revision`` is not current;
+    ``0`` means the plugin must not be installed.
     """
     parsed = plugin_packages.parse_package(files)
     if not parsed.valid:
@@ -48,7 +49,7 @@ async def publish_package(
     # Checked before the no-op short circuit so a stale base is always refused,
     # never quietly reported as success. The store re-checks it under the row
     # lock; this only spares the write when the answer is already known.
-    if expected_revision is not None and (existing is None or existing.current_revision != expected_revision):
+    if expected_revision is not None and expected_revision != (existing.current_revision if existing else 0):
         raise PluginRevisionConflict(parsed.plugin_id)
     if existing and existing.package_digest == parsed.package_digest:
         return existing
@@ -98,7 +99,10 @@ async def create_plugin(name: str, description: str, version: str, user_id: str)
         "version": version,
         "description": description,
     }
-    return await publish_package([_manifest_file(manifest)], user_id, "Created plugin")
+    try:
+        return await publish_package([_manifest_file(manifest)], user_id, "Created plugin", expected_revision=0)
+    except PluginRevisionConflict as exc:
+        raise PluginExists(f"Plugin {plugin_id!r} already exists") from exc
 
 
 async def update_plugin(
@@ -219,9 +223,17 @@ async def _load(plugin_id: str) -> tuple[PluginListItem, dict[str, PluginFile], 
 
 
 def _skill_configs(manifest: dict[str, Any]) -> dict[str, Any]:
-    extension = manifest.setdefault("extensions", {}).setdefault(plugin_packages.EXTENSION_NAMESPACE, {})
-    configs: dict[str, Any] = extension.setdefault("skills", {})
-    return configs
+    """The manifest's per-skill settings, to edit in place.
+
+    The parser accepts a package whose ``extensions``, or Seizu's entry in it, is
+    null or otherwise unusable, and reads it as absent. So does this.
+    """
+    node = manifest
+    for key in ("extensions", plugin_packages.EXTENSION_NAMESPACE, "skills"):
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    return node
 
 
 def _manifest_file(manifest: dict[str, Any]) -> PluginFile:

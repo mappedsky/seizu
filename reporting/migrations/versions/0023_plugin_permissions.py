@@ -5,14 +5,15 @@ replaces, which is what those two already amounted to (STO-022). Data only, and
 safe to run again.
 
 The skillset and skill tables are left in place and are no longer read. Any
-skillset whose latest edit never reached its plugin is named in the log, because
-that table is the only place the edit exists. So is any installed skill that
+skillset that does not match its plugin is named in the log, because an edit
+that never reached the plugin exists only in that table. So is any installed skill that
 still names a removed ``skillsets__*`` tool: one that declares it is hidden, and
 one that only mentions it in its instructions gives a step that fails.
 """
 
 import json
 import logging
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -50,26 +51,65 @@ def _convert_table(bind: sa.Connection, table: str, key: str) -> None:
             )
 
 
+def _json(stored: Any) -> Any:
+    return json.loads(stored) if isinstance(stored, str) else (stored or [])
+
+
+def _tools(names: list[str]) -> list[str]:
+    # A package spells Seizu's own tools mcp__seizu__<tool>; a skillset did not.
+    return sorted({name if name.startswith(("mcp__", "ext__")) else f"mcp__seizu__{name}" for name in names})
+
+
+def _parameters(stored: Any) -> list[dict[str, Any]]:
+    return [{key: value for key, value in item.items() if value not in (None, "")} for item in _json(stored)]
+
+
 def _report_unpublished_skillsets(bind: sa.Connection) -> None:
-    # Publishing from a skillset always stamped the plugin after the edit, so a
-    # later edit on the skillset side is one the plugin never received.
-    stale = bind.execute(
-        sa.text(
-            """
-            SELECT s.skillset_id FROM skillsets s
-            LEFT JOIN plugins p ON p.plugin_id = s.skillset_id
-            WHERE p.plugin_id IS NULL
-               OR s.updated_at > p.updated_at
-               OR EXISTS (SELECT 1 FROM skills k WHERE k.skillset_id = s.skillset_id AND k.updated_at > p.updated_at)
-            ORDER BY s.skillset_id
-            """
+    # Compared by content: turning a plugin on or off moves its updated_at too,
+    # so a later timestamp does not show that it holds the skillset's edits.
+    plugins = {
+        row.plugin_id: (row.description, bool(row.enabled))
+        for row in bind.execute(sa.text("SELECT plugin_id, description, enabled FROM plugins"))
+    }
+    published: dict[str, dict[str, Any]] = {}
+    for row in bind.execute(sa.text("SELECT * FROM plugin_skills")):
+        published.setdefault(row.plugin_id, {})[row.skill_id] = (
+            row.title,
+            row.description,
+            row.template,
+            _parameters(row.parameters),
+            _json(row.triggers),
+            _tools(_json(row.allowed_tools)),
+            bool(row.enabled),
         )
-    ).scalars()
-    for skillset_id in stale:
+    edited: dict[str, dict[str, Any]] = {}
+    for row in bind.execute(sa.text("SELECT * FROM skills")):
+        edited.setdefault(row.skillset_id, {})[row.skill_id] = (
+            row.name,
+            row.description or row.name,
+            row.template.lstrip("\r\n"),
+            _parameters(row.parameters),
+            _json(row.triggers),
+            _tools(_json(row.tools_required)),
+            bool(row.enabled),
+        )
+    for row in bind.execute(sa.text("SELECT * FROM skillsets ORDER BY skillset_id")):
+        skillset_id = row.skillset_id
+        if skillset_id not in plugins:
+            difference = "there is no such plugin"
+        else:
+            ours, theirs = edited.get(skillset_id, {}), published.get(skillset_id, {})
+            parts = [f"skill {key}" for key in sorted({*ours, *theirs}) if ours.get(key) != theirs.get(key)]
+            if (row.description or row.name, bool(row.enabled)) != plugins[skillset_id]:
+                parts.insert(0, "its description or whether it is on")
+            if not parts:
+                continue
+            difference = f"they differ in {', '.join(parts)}"
         logger.warning(
-            "Skillset %s has changes that are not in a plugin of the same ID. Skillsets are no longer read; "
-            "its text is still in the skillsets and skills tables. See the upgrade notes.",
+            "Skillset %s does not match the plugin of the same ID: %s. Skillsets are no longer read; if the "
+            "skillset has the newer text, copy it from the skillsets and skills tables. See the upgrade notes.",
             skillset_id,
+            difference,
         )
 
 

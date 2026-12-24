@@ -4024,7 +4024,7 @@ class SQLModelReportStore(ReportStore):
                 .scalars()
                 .first()
             )
-            if expected_revision is not None and (record is None or record.current_revision != expected_revision):
+            if expected_revision is not None and expected_revision != (record.current_revision if record else 0):
                 raise PluginRevisionConflict(plugin_id)
             if record:
                 revision = record.current_revision + 1
@@ -4060,72 +4060,73 @@ class SQLModelReportStore(ReportStore):
                     created_by=created_by,
                     updated_by=created_by,
                 )
-            session.add(record)
-            session.add(
-                PluginVersionRecord(
-                    plugin_id=plugin_id,
-                    revision=revision,
-                    manifest=manifest,
-                    diagnostics=diagnostics,
-                    package_digest=package_digest,
-                    created_at=now,
-                    created_by=created_by,
-                    comment=comment,
-                )
-            )
-            for file in files:
-                sha256 = hashlib.sha256(file.content).hexdigest()
-                if await session.get(PluginBlobRecord, sha256) is None:
-                    session.add(PluginBlobRecord(sha256=sha256, content=file.content, size=len(file.content)))
-                session.add(
-                    PluginFileRecord(
-                        plugin_id=plugin_id,
-                        revision=revision,
-                        path=file.path,
-                        blob_sha256=sha256,
-                        media_type=file.media_type,
-                        executable=file.executable,
-                    )
-                )
-            old_skills = (
-                (await session.execute(select(PluginSkillRecord).where(PluginSkillRecord.plugin_id == plugin_id)))
-                .scalars()
-                .all()
-            )
-            # Whether a skill is on is the operator's, not the package's, so a
-            # republish carries it forward rather than resetting it. A skill
-            # this revision introduces starts on (AGT-041).
-            previously_enabled = {record.skill_id: record.enabled for record in old_skills}
-            for old_skill in old_skills:
-                await session.delete(old_skill)
-            for skill in skills:
-                session.add(
-                    PluginSkillRecord(
-                        plugin_id=plugin_id,
-                        skill_id=skill.skill_id,
-                        portable_name=skill.portable_name,
-                        title=skill.title,
-                        description=skill.description,
-                        template=skill.template,
-                        parameters=[item.model_dump() for item in skill.parameters],
-                        triggers=skill.triggers,
-                        allowed_tools=skill.allowed_tools,
-                        source_path=skill.source_path,
-                        aliases=skill.aliases,
-                        mcp_servers=skill.mcp_servers,
-                        enabled=previously_enabled.get(skill.skill_id, True),
-                        revision=revision,
-                        package_digest=package_digest,
-                        has_scripts=skill.has_scripts,
-                    )
-                )
             try:
+                session.add(record)
+                session.add(
+                    PluginVersionRecord(
+                        plugin_id=plugin_id,
+                        revision=revision,
+                        manifest=manifest,
+                        diagnostics=diagnostics,
+                        package_digest=package_digest,
+                        created_at=now,
+                        created_by=created_by,
+                        comment=comment,
+                    )
+                )
+                for file in files:
+                    sha256 = hashlib.sha256(file.content).hexdigest()
+                    if await session.get(PluginBlobRecord, sha256) is None:
+                        session.add(PluginBlobRecord(sha256=sha256, content=file.content, size=len(file.content)))
+                    session.add(
+                        PluginFileRecord(
+                            plugin_id=plugin_id,
+                            revision=revision,
+                            path=file.path,
+                            blob_sha256=sha256,
+                            media_type=file.media_type,
+                            executable=file.executable,
+                        )
+                    )
+                old_skills = (
+                    (await session.execute(select(PluginSkillRecord).where(PluginSkillRecord.plugin_id == plugin_id)))
+                    .scalars()
+                    .all()
+                )
+                # Whether a skill is on is the operator's, not the package's, so a
+                # republish carries it forward rather than resetting it. A skill
+                # this revision introduces starts on (AGT-041).
+                previously_enabled = {record.skill_id: record.enabled for record in old_skills}
+                for old_skill in old_skills:
+                    await session.delete(old_skill)
+                for skill in skills:
+                    session.add(
+                        PluginSkillRecord(
+                            plugin_id=plugin_id,
+                            skill_id=skill.skill_id,
+                            portable_name=skill.portable_name,
+                            title=skill.title,
+                            description=skill.description,
+                            template=skill.template,
+                            parameters=[item.model_dump() for item in skill.parameters],
+                            triggers=skill.triggers,
+                            allowed_tools=skill.allowed_tools,
+                            source_path=skill.source_path,
+                            aliases=skill.aliases,
+                            mcp_servers=skill.mcp_servers,
+                            enabled=previously_enabled.get(skill.skill_id, True),
+                            revision=revision,
+                            package_digest=package_digest,
+                            has_scripts=skill.has_scripts,
+                        )
+                    )
                 _enqueue_graph_sync(session, "plugin", plugin_id)
                 await session.commit()
             except IntegrityError as exc:
                 # Two first publishes of the same plugin race past the row lock,
                 # which cannot lock a row that does not exist yet. The unique
-                # constraint decides; the loser is a conflict, not a 500.
+                # constraint decides; the loser is a conflict, not a 500. Any
+                # query above may flush the insert, so all of them are inside.
                 await session.rollback()
                 raise PluginRevisionConflict(plugin_id) from exc
         return PluginListItem(

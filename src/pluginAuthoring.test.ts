@@ -67,6 +67,16 @@ Inspect {% $repository %}.`;
     });
   });
 
+  it.each(['null', '[]'])('saves settings when extensions is %s', (value) => {
+    const manifest = parseManifest(`{"name":"x","extensions":${value}}`);
+    seizuExtension(manifest).skills.one = { title: 'One' };
+
+    expect(
+      JSON.parse(serializeManifest(manifest)).extensions[SEIZU_EXTENSION].skills
+        .one,
+    ).toEqual({ title: 'One' });
+  });
+
   it('validates placeholders against the declared inputs', () => {
     const parameters: ToolParamDef[] = [
       {

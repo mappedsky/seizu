@@ -1150,7 +1150,7 @@ async def _get_prompt_core(
                         )
                     ],
                 ),
-                None,
+                ChatBlockReason.NOT_AVAILABLE,
                 (),
             )
         available_tools = await list_tools_for_user(
@@ -1232,7 +1232,7 @@ async def _get_prompt_core(
                     )
                 ],
             ),
-            None,
+            ChatBlockReason.NOT_AVAILABLE,
             (),
         )
 

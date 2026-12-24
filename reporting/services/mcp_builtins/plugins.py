@@ -406,7 +406,8 @@ GROUP_DEF = BuiltinGroup(
             group=GROUP,
             description="Render a skill of an Agent Plugin with the given arguments, to check how it reads.",
             input_schema=_schema({**_SKILL_ID, "arguments": {"type": "object"}}, "arguments"),
-            required_permissions=[Permission.SKILLS_RENDER.value],
+            # Shows a skill that is turned off, so rendering alone is not enough.
+            required_permissions=[Permission.PLUGINS_READ.value, Permission.SKILLS_RENDER.value],
             handler=_render_skill,
         ),
         BuiltinTool(

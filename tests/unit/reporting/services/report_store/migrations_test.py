@@ -526,26 +526,45 @@ async def test_stored_roles_move_to_plugin_permissions(tmp_path):
         await engine.dispose()
 
 
-async def test_skillset_edits_that_never_reached_a_plugin_are_kept_and_named(tmp_path, caplog):
+async def test_skillsets_that_do_not_match_their_plugin_are_kept_and_named(tmp_path, caplog):
+    """Every plugin here is newer than its skillset, which must not hide a difference."""
     plugin = (
         "INSERT INTO plugins (plugin_id, name, description, enabled, current_revision, package_digest, "
         "manifest, diagnostics, created_at, updated_at, created_by) "
-        "VALUES ('{0}', '{0}', '', 1, 1, 'd', 'null', '[]', 't', '2026-01-02', 'u')"
+        "VALUES ('{0}', '{0}', '{0}', {1}, 1, 'd', 'null', '[]', 't', '2026-09-09', 'u')"
     )
-    engine = await _database_at_0022(
-        tmp_path,
-        "CREATE TABLE skillsets (skillset_id VARCHAR PRIMARY KEY, updated_at VARCHAR)",
-        "CREATE TABLE skills (skill_id VARCHAR PRIMARY KEY, skillset_id VARCHAR, updated_at VARCHAR, template VARCHAR)",
-        "INSERT INTO skillsets VALUES ('settled', '2026-01-01'), ('diverged', '2026-01-01'), ('orphan', '2026-01-01')",
-        "INSERT INTO skills VALUES ('a', 'settled', '2026-01-01', 'x'), ('b', 'diverged', '2026-01-03', 'newest')",
-        plugin.format("settled"),
-        plugin.format("diverged"),
+    published = (
         "INSERT INTO plugin_skills (plugin_id, skill_id, portable_name, title, description, template, parameters, "
         "triggers, allowed_tools, enabled, source_path, aliases, mcp_servers, revision, package_digest, has_scripts) "
-        "VALUES ('settled', 'a', 'a', 'A', '', 't', '[]', '[]', '[\"mcp__seizu__skillsets__list\"]', 1, 's', '[]', "
-        "'{}', 1, 'd', 0), "
-        "('settled', 'b', 'b', 'B', '', 'Call skillsets__list.', '[]', '[]', '[]', 1, 's', '[]', '{}', 1, 'd', 0), "
-        "('settled', 'c', 'c', 'C', '', 'Fine.', '[]', '[]', '[]', 1, 's', '[]', '{}', 1, 'd', 0)",
+        "VALUES ('{0}', '{1}', '{1}', '{1}', '{1}', '{2}', '[{{\"name\": \"p\", \"default\": null}}]', '[]', "
+        "'[\"{3}\"]', 1, 's', '[]', '{{}}', 1, 'd', 0)"
+    )
+    legacy = (
+        "INSERT INTO skills VALUES ('{1}', '{0}', '{1}', '', '{2}', '[{{\"name\": \"p\"}}]', '[]', "
+        "'[\"{3}\"]', {4}, '2026-01-01')"
+    )
+    ours, packaged = "graph__query", "mcp__seizu__graph__query"
+    engine = await _database_at_0022(
+        tmp_path,
+        "CREATE TABLE skillsets (skillset_id VARCHAR PRIMARY KEY, name VARCHAR, description VARCHAR, "
+        "enabled BOOLEAN, updated_at VARCHAR)",
+        "CREATE TABLE skills (skill_id VARCHAR PRIMARY KEY, skillset_id VARCHAR, name VARCHAR, description VARCHAR, "
+        "template VARCHAR, parameters JSON, triggers JSON, tools_required JSON, enabled BOOLEAN, updated_at VARCHAR)",
+        *(
+            f"INSERT INTO skillsets VALUES ('{name}', '{name}', '', 1, '2026-01-01')"
+            for name in ("same", "text", "tools", "skill_off", "plugin_off", "extra", "orphan")
+        ),
+        *(plugin.format(name, 1) for name in ("same", "text", "tools", "skill_off", "extra")),
+        plugin.format("plugin_off", 0),
+        legacy.format("same", "a", "Old skillsets__list.", ours, 1),
+        published.format("same", "a", "Old skillsets__list.", packaged),
+        legacy.format("text", "b", "newest", ours, 1),
+        published.format("text", "b", "old", packaged),
+        legacy.format("tools", "c", "x", ours, 1),
+        published.format("tools", "c", "x", "mcp__seizu__skillsets__list"),
+        legacy.format("skill_off", "d", "x", ours, 0),
+        published.format("skill_off", "d", "x", packaged),
+        legacy.format("extra", "e", "x", ours, 1),
     )
     try:
         # Alembic's own logging setup must not decide whether this is seen.
@@ -553,10 +572,18 @@ async def test_skillset_edits_that_never_reached_a_plugin_are_kept_and_named(tmp
             await run_schema_migrations(engine)
 
         messages = [record.getMessage() for record in caplog.records]
-        assert [m.split()[1] for m in messages if m.startswith("Skillset ")] == ["diverged", "orphan"]
-        hidden, failing = [m for m in messages if m.startswith("Skill ")]
-        assert "settled__a" in hidden and "It is hidden" in hidden
-        assert "settled__b" in failing and "that step will fail" in failing
+        named = {m.split()[1]: m.split(": ", 1)[1].split(". ")[0] for m in messages if m.startswith("Skillset ")}
+        assert named == {
+            "extra": "they differ in skill e",
+            "orphan": "there is no such plugin",
+            "plugin_off": "they differ in its description or whether it is on",
+            "skill_off": "they differ in skill d",
+            "text": "they differ in skill b",
+            "tools": "they differ in skill c",
+        }
+        failing, hidden = [m for m in messages if m.startswith("Skill ")]
+        assert "same__a" in failing and "that step will fail" in failing
+        assert "tools__c" in hidden and "It is hidden" in hidden
         async with engine.connect() as conn:
             assert (
                 await conn.execute(sa.text("SELECT template FROM skills WHERE skill_id = 'b'"))

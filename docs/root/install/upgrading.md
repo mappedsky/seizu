@@ -51,8 +51,8 @@ Before you upgrade, compare each skillset's page with its plugin. Copy the text 
 plugin editor and publish it.
 
 If you have already upgraded, nothing is lost: the migration leaves the old tables in place and logs a warning
-naming each skillset with a change its plugin may lack. A warning can also mean that only a setting changed.
-Read the text back with:
+naming each skillset that differs from its plugin, and the skills that differ. Either side may be the newer one:
+a plugin edited or installed after the skillset is reported too, and needs nothing. Read the skillset's text with:
 
 ```sql
 SELECT skill_id, name, updated_at, template FROM skills WHERE skillset_id = '<id>';
@@ -95,11 +95,17 @@ The arguments change too: `skillset_id` is `plugin_id`, a skill's `name` is `tit
 - **Seed files.** A file with skills under `skillsets` is refused. Package them, and list the package under
   `plugins`. An empty `skillsets` is ignored.
 - **`MCP_ENABLED_BUILTINS`.** Replace `skillsets` with `plugins`. The old name is ignored, so without the change
-  the tools are missing.
+  the tools are missing. The `plugins` group does more than `skillsets` did: `plugins__install` publishes a whole
+  ZIP package, which can carry scripts and external MCP server declarations, to anyone with `plugins:write`, and
+  `plugins__delete` removes a package with all its revisions for anyone with `plugins:delete`. Review who holds
+  those permissions before you add it. The group is on by default if you don't set this variable.
 - **API and CLI.** `/api/v1/skillsets` and `seizu skillsets` are gone. Use `/api/v1/plugins` and `seizu plugins`.
 - **Roles.** `skillsets:*`, `skills:read`, `skills:write` and `skills:delete` are gone. A role that held both
   `skillsets:write` and `skills:write` now holds `plugins:write`, and the same for read and delete. A role
-  that held only one of a pair loses it, so review those. `skills:render` is unchanged.
+  that held only one of a pair loses it, so review those. `skills:render` is unchanged, except that `plugins__render_skill` also
+  needs `plugins:read`, because it shows skills that are turned off.
+- **Workflows and scheduled chats that run a skill** now fail if the skill is missing, instead of running without
+  it.
 
 ## 6.1.0
 
