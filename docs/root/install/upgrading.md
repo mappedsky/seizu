@@ -53,6 +53,7 @@ dataset before you upgrade. That removes its nodes.
 | Dataset | Added |
 |---|---|
 | Image scans | `reason`: why the last attempt to scan an image failed or was refused, as one of [these codes](trivy-image-scan.html#why-an-image-was-not-scanned). The error message is not copied |
+| Image scans | `requested_platform`: the platform the last attempt asked for, such as `linux/arm64` |
 | Image scans | Failed and refused images that the workflow named by tag, if their digest is known. Until now, only those named by digest were copied |
 
 The other datasets copy what they did in 6.1.0.

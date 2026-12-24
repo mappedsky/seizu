@@ -29,7 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   while a scan of what the tag stands for is recent. Needs Trivy worker 0.77.0.2.
 
 - **Image scans say why an image was not scanned.** `reason` is a code, such as `registry_not_allowed` or
-  `timed_out`, in the activity's output and in the graph. **If you enabled graph sync's Image scans dataset, it
+  `timed_out`, in the activity's output and in the graph, which also has the platform that was asked for. **If you enabled graph sync's Image scans dataset, it
   is copied after the upgrade without asking again**: see
   [the upgrade notes](docs/root/install/upgrading.md#what-graph-sync-copies-after-this-upgrade).
 

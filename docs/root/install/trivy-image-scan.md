@@ -97,17 +97,22 @@ CALL () {
       ELSE split(c.image, '@')[0] + '@' + c.status_image_sha END,
     platform: coalesce(c.os_normalized, 'linux') + '/' + c.architecture_normalized
   } AS target
-  UNWIND [target.image, digest] AS key
+  UNWIND [target.image + ' ' + coalesce(target.platform, ''), digest] AS key
   RETURN key, target, null AS attempted
   UNION ALL
   MATCH (scan:SeizuTrivyImageScan)
-  UNWIND [scan.image, scan.digest] AS key
+  UNWIND [
+    scan.image + ' ' + coalesce(scan.requested_platform, ''),
+    CASE WHEN scan.scanned_at IS NOT NULL THEN scan.digest END
+  ] AS key
   RETURN key, null AS target, scan.last_attempted_at AS attempted
 }
+WITH key, target, attempted
+WHERE key IS NOT NULL
 WITH key, collect(DISTINCT target) AS targets, max(attempted) AS attempted
 UNWIND targets AS target
 WITH target, max(attempted) AS attempted
-ORDER BY coalesce(attempted, ''), target.image
+ORDER BY coalesce(attempted, ''), target.image, target.platform
 LIMIT 200
 RETURN target AS details
 ```
@@ -116,7 +121,8 @@ RETURN target AS details
 - **Run it often enough.** 200 images an hour is at most 4,800 a day, and less if the scans take longer than that.
 - **Sort by `last_attempted_at`, not `scanned_at`.** An image that always fails has no `scanned_at`, so it would come first every time.
 - **Leave out registries you don't allow,** with a condition on `c.image`. An image named by tag that is refused for its registry, or whose registry doesn't answer, has no record, so it comes first at every run.
-- **An image with several names is recorded under the latest one.** The others can look never attempted, and take a row at every run, though the image is skipped if it was scanned recently.
+- **Match by name and platform, or by the digest of a completed scan.** One tag has an image for each platform, and each needs its own turn. Only a completed scan's digest is sure to be one platform's.
+- **An image with several names is recorded under the latest one.** The others can look never attempted, and take a row at every run, though the image is skipped if it was scanned recently. So can all but one of several platforms that an image lacks, which share a record.
 - On Neo4j before 5.23, write `CALL {` instead of `CALL () {`.
 
 ### Multi-platform images

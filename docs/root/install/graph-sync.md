@@ -68,7 +68,7 @@ has a plain `id` property, so a key is never confused with Neo4j's internal elem
 | `SeizuPlugin` | `deployment_id`, `plugin_id` | `name`, `package_version`, `description`, `enabled`, `revision` | |
 | `SeizuSkill` | `deployment_id`, `plugin_skill_id` (`<plugin_id>/<skill_id>`) | `plugin_id`, `skill_id`, `name`, `title`, `description`, `enabled` | `SEIZU_PART_OF` to `SeizuPlugin` |
 | `SeizuRemediation` | `deployment_id`, `remediation_id` | `repository`, `repository_url`, `pr_number`, `pr_url`, `state`, `ecosystem`, `package`, `from_version`, `to_version`, `cve_ids`, `opened_at`, `workflow_id`, `superseded_by` | `SEIZU_OPENED_BY` to `SeizuWorkflow`, `SEIZU_SUPERSEDED_BY` to `SeizuRemediation`, `SEIZU_CHANGES` to `CodeRepository`, `SEIZU_ADDRESSES` to `CVE` |
-| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `status`, `reason`, `last_attempted_at`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
+| `SeizuTrivyImageScan` | `deployment_id`, `digest` | `image`, `requested_platform`, `status`, `reason`, `last_attempted_at`, `scanned_at`, `full_scanned_at`, `critical`, `high`, `medium`, `low`, `unknown` | `SEIZU_SCANNED` to `Image` |
 
 A relationship to another Seizu node exists only while both datasets are enabled: a remediation is
 linked to its workflow only if the Workflows dataset is synced too.
@@ -124,7 +124,7 @@ is why the last attempt failed or was refused, as a [code](trivy-image-scan.html
 The error message is in the workflow's result only.
 
 `digest` is the image's of one platform, and `image` is the name the workflow asked for, such as a
-container's. A failed or refused image is included only if its digest is known. One named by tag is
+container's, with `requested_platform` the platform asked for with it, if any. A failed or refused image is included only if its digest is known. One named by tag is
 missing if its registry is not allowed or did not answer, so look for those in the workflow's result.
 
 For example, images whose last scan did not complete:
