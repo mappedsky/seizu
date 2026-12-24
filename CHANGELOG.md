@@ -40,6 +40,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Workflow row limits can be raised in the Docker Compose stack.** `docker-compose.yml` passed
+  `WORKFLOW_QUERY_MAX_ROWS` to the Temporal worker only, so the web app still refused more than 200 rows. It now
+  passes that and `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` to both, and `WORKFLOW_RESULT_MAX_BYTES` to the worker.
 - **Failed and refused scans of images named by tag reach graph sync,** when the image's digest is known.
 - **Approval requests for `plugins__*` tools say what they do.** Installing and deleting a plugin both asked
   to "update" it.
