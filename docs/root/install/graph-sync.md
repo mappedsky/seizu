@@ -130,9 +130,9 @@ missing if its registry is not allowed or did not answer, so look for those in t
 For example, images whose last scan did not complete:
 
 ```cypher
-MATCH (scan:SeizuTrivyImageScan)-[:SEIZU_SCANNED]->(image:Image)
+MATCH (scan:SeizuTrivyImageScan)
 WHERE scan.status <> 'completed'
-RETURN DISTINCT scan.image AS image, scan.status AS status, scan.reason AS reason, scan.last_attempted_at AS attempted,
+RETURN scan.image AS image, scan.digest AS digest, scan.status AS status, scan.reason AS reason, scan.last_attempted_at AS attempted,
   scan.scanned_at AS last_completed
 ```
 
