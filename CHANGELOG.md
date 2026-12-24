@@ -4,58 +4,74 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [7.0.0] - 2026-12-24
+
+Agent Plugins are now the only place skills are kept: skillsets are gone, and
+skills are written in chat and over MCP as part of their plugin. Workflow runs
+show all of their errors in one place, and no longer drop rows without saying
+so. Trivy scans support multi-platform images and say why an image was not
+scanned.
+
+**This is a major release.** Before you upgrade, check that edits made to
+skillsets reached their plugins, and update skills, seed files, scripts and roles
+that use skillsets. Read [the upgrade steps](docs/root/install/upgrading.md#700)
+first. One data-only migration (`0023`) applies at startup.
 
 ### Removed
 
-- **Breaking: skillsets are removed, and Agent Plugins hold every skill.** The skillset pages,
+- **Breaking: skillsets are removed, and Agent Plugins hold every skill** (#460). The skillset pages,
   `/api/v1/skillsets`, `seizu skillsets`, the `skillsets__*` tools, the `skillsets:*` and
   `skills:read`/`write`/`delete` permissions, and `skillsets` in seed files are gone. Stored roles are
   moved to the plugin permissions. **Check before you upgrade:** an edit made to a skillset may never have
   reached its plugin, and a skill that needs a `skillsets__*` tool is hidden until it names the new one. The seeded
   `skill_authoring` plugin is replaced by `plugin_authoring`.
-  See [the upgrade notes](docs/root/install/upgrading.md#unreleased).
+  See [the upgrade notes](docs/root/install/upgrading.md#700).
 
 ### Added
 
-- **A workflow run lists all of its errors in one place.** A run that failed or completed with errors opens
+- **A workflow run lists all of its errors in one place** (#465). A run that failed or completed with errors opens
   with every error from every stage, grouped by cause, such as the images a scan refused. Selecting one opens
   its activity, and an activity that completed with errors now says so. The run detail API returns the list
   as `errors`. Errors from activity results are shown only to those who can edit the workflow. Workflow
   plugins can name their errors with `WorkflowSpec.item_errors`.
-
-- **Skills can be written from chat and MCP as part of their plugin.** `plugins__create`,
+- **Skills can be written from chat and MCP as part of their plugin** (#460). `plugins__create`,
   `plugins__update`, `plugins__get_skill`, `plugins__create_skill`, `plugins__update_skill`,
   `plugins__delete_skill` and `plugins__render_skill` replace the `skillsets__*` tools. Each change is a
   revision of the plugin, and keeps the rest of its package.
-
-- **Trivy scans support multi-platform images.** An image named by a tag or by the digest of a
+- **Built-in and external toolsets can be looked up from chat and MCP** (#459). `toolsets__list`,
+  `toolsets__list_tools` and `toolsets__get_tool` returned only user-defined toolsets. They now include
+  Seizu's own tools and those of external MCP servers, which MCP clients can see but still not call. Each
+  tool has a `tool_name`, the name it is called by. See
+  [external MCP servers](docs/root/install/external-mcp.md).
+- **Trivy scans support multi-platform images** (#462). An image named by a tag or by the digest of a
   multi-platform index is looked up first, and the image of one platform is scanned. A row's `platform`
   chooses it, or `TRIVY_DEFAULT_PLATFORM` on the Trivy worker. Images named by tag are now skipped
   while a scan of what the tag stands for is recent. Needs Trivy worker 0.77.0.2.
-
-- **Image scans say why an image was not scanned.** `reason` is a code, such as `registry_not_allowed` or
+- **Image scans say why an image was not scanned** (#462). `reason` is a code, such as `registry_not_allowed` or
   `timed_out`, in the activity's output and in the graph, which also has the platform that was asked for. **If you enabled graph sync's Image scans dataset, it
   is copied after the upgrade without asking again**: see
   [the upgrade notes](docs/root/install/upgrading.md#what-graph-sync-copies-after-this-upgrade).
 
 ### Changed
 
-- **The Graph Sync page says "Not synced" instead of "Never synced",** as a later release can add to what a
+- **The Graph Sync page says "Not synced" instead of "Never synced"** (#462), as a later release can add to what a
   dataset copies. The upgrade notes now list what each release adds.
+- **A workflow activity that runs a skill fails if the skill is missing** (#460), instead of running
+  without it.
 
 ### Fixed
 
-- **A workflow run that drops rows over its limits says so** (#463). It ended as completed, so
+- **A workflow run that drops rows over its limits says so** (#466). It ended as completed, so
   `trivy_image_scan` could leave images unscanned without a sign. It now ends as completed with errors, which
   say which activity dropped rows, over which limit, and how many if that is known. For a limit
   set on purpose, such as a "top 10" report, select the new **Drop extra rows without an error**. See
   [Rows over the limits](docs/root/install/workflows.md#rows-over-the-limits).
-- **Workflow row limits can be raised in the Docker Compose stack.** `docker-compose.yml` passed
+- **Workflow row limits can be raised in the Docker Compose stack** (#462). `docker-compose.yml` passed
   `WORKFLOW_QUERY_MAX_ROWS` to the Temporal worker only, so the web app still refused more than 200 rows. It now
   passes that and `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` to both, and `WORKFLOW_RESULT_MAX_BYTES` to the worker.
-- **Failed and refused scans of images named by tag reach graph sync,** when the image's digest is known.
-- **Approval requests for `plugins__*` tools say what they do.** Installing and deleting a plugin both asked
+- **Failed and refused scans of images named by tag reach graph sync** (#462), when the image's digest is known.
+- **The toolsets API answers 502 when an external MCP server can't be reached** (#459), instead of 500.
+- **Approval requests for `plugins__*` tools say what they do** (#460). Installing and deleting a plugin both asked
   to "update" it.
 
 ## [6.1.0] - 2026-12-23
@@ -2510,6 +2526,8 @@ frontend, storage, auth, and integrations.
 Initial release of the original reporting tool that Seizu was built from —
 Dockerized build, GitHub Container Registry publishing, and quickstart docs.
 
+[7.0.0]: https://github.com/mappedsky/seizu/compare/v6.1.0...v7.0.0
+[6.1.0]: https://github.com/mappedsky/seizu/compare/v6.0.0...v6.1.0
 [6.0.0]: https://github.com/mappedsky/seizu/compare/v5.7.1...v6.0.0
 [5.7.1]: https://github.com/mappedsky/seizu/compare/v5.7.0...v5.7.1
 [5.7.0]: https://github.com/mappedsky/seizu/compare/v5.6.0...v5.7.0
