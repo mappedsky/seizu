@@ -79,14 +79,14 @@ Each image digest has one report there, which the last scan to finish replaces. 
 
 - **Name images by digest,** as above, if the graph has it. A tag can have moved since the container started, and the scan is of the image it stands for now.
 - **Add `platform` for [multi-platform images](#multi-platform-images).**
-- **Mind the row limits.** The query's **Max rows** and the scan's **Max result rows** are both 200 by default, and the rest are dropped. For more images, set `WORKFLOW_QUERY_MAX_ROWS`, the highest value either accepts, on both the web app and the Temporal worker. Then raise both fields. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows. If you can't fit them all, [scan the ones that have waited longest first](#more-images-than-one-run-can-take).
+- **Mind the row limits.** The query's **Max rows** and the scan's **Max result rows** are both 200 by default. The rest are dropped, and the run [ends as completed with errors](workflows.html#rows-over-the-limits). For more images, set `WORKFLOW_QUERY_MAX_ROWS`, the highest value either accepts, on both the web app and the Temporal worker. Then raise both fields. The rows must also fit in `WORKFLOW_RESULT_MAX_BYTES`, which holds about 6,000 images by default; split more than that between workflows. If you can't fit them all, [scan the ones that have waited longest first](#more-images-than-one-run-can-take).
 - A failed image is recorded and the others continue. Once all have had a turn, the failed ones are tried again. If any still fail, the run ends as completed with errors.
 
 The activity's output counts the images and their vulnerabilities, and lists each image with its status, digest, report and number of vulnerabilities by severity, failed images first. `images_from_sbom` counts the images scanned from their SBOM. A skipped image is listed, and counted, with the vulnerabilities of its last scan and its time in `scanned_at`. A list too long for one output is cut, and `images_omitted` says by how many; those images are still scanned, counted and reported.
 
 ### More images than one run can take
 
-Rows over the limits are dropped, and a query without `ORDER BY` can return the same first ones at every run, so some images may never be scanned. Recently scanned images are skipped only after that, so they take up rows too. Sort the images by their last attempt, and the ones left out come first next time. This needs [graph sync](graph-sync.html)'s **Image scans** dataset; without it, every image looks never attempted:
+Rows over the limits are dropped, which the run [reports as an error](workflows.html#rows-over-the-limits), and a query without `ORDER BY` can return the same first ones at every run, so some images may never be scanned. Recently scanned images are skipped only after that, so they take up rows too. Sort the images by their last attempt, and the ones left out come first next time. This needs [graph sync](graph-sync.html)'s **Image scans** dataset; without it, every image looks never attempted:
 
 ```cypher
 CALL () {

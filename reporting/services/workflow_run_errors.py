@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 
 from reporting.schema.report_config import WorkflowRunActivity, WorkflowRunError, WorkflowRunErrorItem
 from reporting.temporal_workflows import WorkflowErrors, WorkflowItemError, get_workflow_spec
+from reporting.temporal_workflows.row_limits import ROWS_DROPPED
 from reporting.temporal_workflows.shared import STATUS_COMPLETED_WITH_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,12 @@ def is_partial_failure(result: Any) -> bool:
 
 def result_errors(result: Mapping[str, Any]) -> WorkflowErrors:
     """The errors in the result of an activity that completed with errors. Never none."""
+    metadata = result["metadata"]
+    if ROWS_DROPPED in metadata:
+        # Its value is not read: rows of the graph can have an ``error`` of their own.
+        return WorkflowErrors(_dropped_rows_errors(metadata[ROWS_DROPPED]))
     value = result.get("value")
-    workflow_name = result["metadata"].get("workflow")
+    workflow_name = metadata.get("workflow")
     found = _declared_errors(workflow_name, value)
     if found is None and workflow_name == "trivy_image_scan":
         found = _trivy_errors(value)
@@ -71,6 +76,12 @@ def result_errors(result: Mapping[str, Any]) -> WorkflowErrors:
     if found.errors or found.total:
         return found
     return WorkflowErrors([WorkflowItemError("Completed with errors. The activity's result does not say which.")])
+
+
+def _dropped_rows_errors(entries: Iterable[Mapping[str, Any]]) -> list[WorkflowItemError]:
+    return [
+        WorkflowItemError(message=entry["message"], reason=entry["limit"]) for entry in entries if not entry["intended"]
+    ]
 
 
 def _declared_errors(workflow_name: Any, value: Any) -> WorkflowErrors | None:
@@ -242,7 +253,8 @@ def summarize_run_errors(
             key = (int(match[1]), int(match[2]))
             if match[4] not in _HELPER_KINDS or key not in kinds:
                 kinds[key] = match[4]
-            if activity.activity_id in results:
+            # Rows dropped from a step's input do not explain a failure of the step.
+            if activity.activity_id in results and match[4] != "build_input":
                 partial.add(key)
     for activity in activities:
         match = _STAGED_ID_RE.search(activity.activity_id)

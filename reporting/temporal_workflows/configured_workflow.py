@@ -19,7 +19,9 @@ with workflow.unsafe.imports_passed_through():
         record_configured_workflow_result,
         trigger_configured_workflows,
     )
+    from reporting.temporal_workflows.row_limits import DROP_EXTRA_ROWS, ROWS_DROPPED
     from reporting.temporal_workflows.shared import (
+        BUILT_INPUT_FORMAT,
         STATUS_COMPLETED_WITH_ERRORS,
         WORKFLOW_CONFIG_ERROR,
         CodeWorkflowInputRequest,
@@ -65,6 +67,21 @@ _WORKFLOW_MUTEX_PATCH = "configured-workflow-mutex-v1"
 _WORKFLOW_SINGLE_WAITER_PATCH = "configured-workflow-single-waiter-v1"
 _WORKFLOW_TRIGGERS_PATCH = "configured-workflow-post-completion-triggers-v1"
 _WORKFLOW_PARTIAL_FAILURE_STATUS_PATCH = "configured-workflow-partial-failure-status-v1"
+_WORKFLOW_DROPPED_ROWS_PATCH = "configured-workflow-dropped-rows-v1"
+
+
+def _split_built_input(built: Any) -> tuple[Any, dict[str, Any]]:
+    """A child workflow's input, and what to add to its step's metadata about dropped rows."""
+    if not isinstance(built, dict) or built.get("result_format") != BUILT_INPUT_FORMAT:
+        # From a worker of an earlier release, during an upgrade.
+        return built, {}
+    metadata = built["metadata"]
+    if ROWS_DROPPED not in metadata:
+        return built["value"], {}
+    reported = {ROWS_DROPPED: metadata[ROWS_DROPPED]}
+    if metadata["status"] == STATUS_COMPLETED_WITH_ERRORS:
+        reported["status"] = STATUS_COMPLETED_WITH_ERRORS
+    return built["value"], reported
 
 
 @workflow.defn(name="seizu_configured_workflow")
@@ -233,6 +250,7 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
                     parameters=parameters,
                     max_rows=int(configured.parameters.get("max_rows") or 200),
                     max_bytes=int(configured.parameters.get("max_bytes") or 1_000_000),
+                    drop_extra_rows=bool(configured.parameters.get(DROP_EXTRA_ROWS)),
                     has_input=configured.input_id is not None,
                     input_value=input_value,
                 ),
@@ -263,6 +281,7 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
                     raise ValueError("workflow activity is missing its workflow parameter")
             else:
                 workflow_name = str(code_workflow_name)
+            wrap_result = workflow.patched(_WORKFLOW_DROPPED_ROWS_PATCH)
             child_input = await workflow.execute_activity(
                 build_code_workflow_input,
                 CodeWorkflowInputRequest(
@@ -271,17 +290,22 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
                     workflow_name=workflow_name,
                     parameters=configured.parameters,
                     input_value=input_value,
+                    output_id=configured.output_id,
+                    wrap_result=wrap_result,
                 ),
                 activity_id=f"{prefix}:build_input",
                 start_to_close_timeout=timedelta(seconds=60),
                 retry_policy=RetryPolicy(maximum_attempts=3),
             )
+            reported: dict[str, Any] = {}
+            if wrap_result:
+                child_input, reported = _split_built_input(child_input)
             result = await workflow.execute_child_workflow(
                 workflow_name,
                 child_input,
                 id=f"{workflow.info().workflow_id}:{prefix}:{workflow_name}",
             )
-            return await workflow.execute_activity(
+            output = await workflow.execute_activity(
                 normalize_code_workflow_output,
                 CodeWorkflowOutputRequest(
                     workflow_name=workflow_name,
@@ -292,6 +316,8 @@ async def _run_configured_workflow(invocation: ConfiguredWorkflowInvocation) -> 
                 start_to_close_timeout=timedelta(seconds=60),
                 retry_policy=RetryPolicy(maximum_attempts=1),
             )
+            output.metadata.update(reported)
+            return output
 
         return await workflow.execute_activity(
             execute_configured_activity,

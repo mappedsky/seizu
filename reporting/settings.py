@@ -536,7 +536,8 @@ TEMPORAL_WORKER_ENABLED = bool_env("TEMPORAL_WORKER_ENABLED", True)
 # queues what does not fit rather than dropping it.
 TEMPORAL_MAX_CONCURRENT_ACTIVITIES = int_env("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 100)
 # Maximum number of scheduled query result rows forwarded into a workflow
-# (Temporal payloads are capped at ~2MB; excess rows are dropped with a warning).
+# (Temporal payloads are capped at ~2MB). Dropping rows over it ends the run as completed
+# with errors.
 TEMPORAL_WORKFLOW_MAX_RESULT_ROWS = int_env("TEMPORAL_WORKFLOW_MAX_RESULT_ROWS", 200)
 # Which registered code-defined Temporal workflows are available as top-level
 # workflow activity types. Empty or unset → all registered workflows.

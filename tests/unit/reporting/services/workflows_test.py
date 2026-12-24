@@ -497,3 +497,19 @@ def test_version_uses_staged_shape():
     assert result.workflow_id == "workflow-1"
     assert result.version == 2
     assert result.stages[0].activities[0].output == "query"
+
+
+def test_every_activity_with_a_row_limit_can_say_that_dropping_rows_is_intended():
+    from reporting.services.workflows import activity_definitions
+
+    definitions = activity_definitions()
+    for name, definition in definitions.items():
+        names = [field["name"] for field in definition["config_fields"]]
+        assert names.count("drop_extra_rows") == names.count("max_rows"), name
+        if "max_rows" in names:
+            option = definition["config_fields"][names.index("max_rows") + 1]
+            assert option["name"] == "drop_extra_rows"
+            # Saved only when someone sets it.
+            assert option["default"] is None
+            assert "drop_extra_rows" in definition["config_schema"]["properties"]
+    assert "max_rows" in str(definitions["query"]["config_fields"])

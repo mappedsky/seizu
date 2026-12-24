@@ -358,3 +358,36 @@ def test_new_spec_fields_do_not_move_the_ones_plugins_pass_by_position():
     spec = WorkflowSpec("n", "d", lambda context: {}, True, dict, None, None, (), None, migrate)
     assert spec.migrate_parameters is migrate
     assert spec.item_errors is None
+
+
+def _dropped(limit, *, intended=False):
+    return {"limit": limit, "maximum": 2, "dropped": 1, "intended": intended, "message": f"over {limit}"}
+
+
+def test_dropped_rows_are_errors_unless_intended_and_the_rows_are_not_read():
+    result = {
+        "output_id": "x",
+        "value": [{"details": {"status": "failed", "error": "a node's own"}}],
+        "metadata": {
+            "status": "completed_with_errors",
+            "rows_dropped": [_dropped("row_limit", intended=True), _dropped("byte_limit")],
+        },
+    }
+    assert _errors(result) == [WorkflowItemError(message="over byte_limit", reason="byte_limit")]
+
+
+def test_rows_dropped_from_a_steps_input_do_not_hide_its_failure():
+    build = "stage:2:activity:1:scan:build_input"
+    child = "run:stage:2:activity:1:scan:trivy_image_scan"
+    errors = _summarize(
+        [
+            _activity(build, "completed_with_errors"),
+            _activity(child, "failed", failure="boom"),
+        ],
+        {build: [WorkflowItemError(message="over", reason="row_limit")]},
+        status="failed",
+        failure="boom",
+    )
+    # By activity: the run's own failure has the same message.
+    assert {(group.activity_id, group.message) for group in errors.groups} >= {(build, "over"), (child, "boom")}
+    assert {group.activity for group in errors.groups if group.stage} == {"trivy_image_scan"}

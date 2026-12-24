@@ -97,6 +97,8 @@ failed). `WorkflowSpec.summarize_output` inspects that activity's own result
 and surfaces `completed_with_errors` for it instead of a blanket `completed`;
 `ConfiguredWorkflow` in turn records the overall run (`last_run_status`) as
 `success_with_errors` rather than `success` when any activity reports this.
+An activity that [dropped rows over a limit](workflows.html#rows-over-the-limits)
+reports it too.
 Both values are gated by a `workflow.patched(...)` marker so histories
 recorded before this existed keep replaying deterministically as `success`.
 

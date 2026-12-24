@@ -318,7 +318,8 @@ is its own top-level activity type (WF-002), may declare `config_fields`, a
 
 A run's errors (`services/workflow_run_errors.py`) are read from its activity results when it is
 opened; a workflow that can complete with errors names them with `WorkflowSpec.item_errors`
-([WF-033](docs/root/dev/decisions/wf/wf-033.md)).
+([WF-033](docs/root/dev/decisions/wf/wf-033.md)). Rows dropped over a limit are such an error, unless the
+activity sets `drop_extra_rows` (`temporal_workflows/row_limits.py`, [WF-034](docs/root/dev/decisions/wf/wf-034.md)).
 
 **Workflow plugins** (`reporting/workflow_plugins.py` is the whole API;
 `temporal_workflows/plugin_loader.py` loads them): installed distributions add

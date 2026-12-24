@@ -39,6 +39,7 @@ class ConfiguredQueryInput:
     parameters: dict[str, Any] = field(default_factory=dict)
     max_rows: int = 200
     max_bytes: int = 1_000_000
+    drop_extra_rows: bool = False
     has_input: bool = False
     input_value: Any = None
 
@@ -113,6 +114,23 @@ class CodeWorkflowInputRequest:
     workflow_name: str
     parameters: dict[str, Any]
     input_value: Any = None
+    output_id: str = ""
+    # Ask for a ``BuiltWorkflowInput``. Off for runs whose history predates it: they take
+    # the result as the input itself.
+    wrap_result: bool = False
+
+
+BUILT_INPUT_FORMAT = "seizu.built-workflow-input/1"
+
+
+@dataclass
+class BuiltWorkflowInput:
+    """A child workflow's input, whatever its shape, beside what building it reports."""
+
+    value: Any = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    # Tells this from the bare input that a worker of an earlier release returns.
+    result_format: str = BUILT_INPUT_FORMAT
 
 
 @dataclass
