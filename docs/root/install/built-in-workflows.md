@@ -73,6 +73,22 @@ definition's prefix. The web service therefore needs
 history in memory, so runs disappear on restart; for full event payloads and
 worker state, use the Temporal Web UI.
 
+**Errors of a run:** a run that failed or completed with errors opens with a list of
+its errors, from every stage, with the same cause grouped. Selecting one opens the
+activity it came from. The run detail endpoint returns the same list:
+
+- `errors` has one entry for each activity and cause, with `stage`, `activity`,
+  `output`, `reason`, `message`, `count`, and the `items` it applies to, such as images
+  or repositories.
+- `error_count` counts every error. `errors_omitted` says how many were left out because
+  the list was too long.
+- `errors_withheld` counts errors reported in activity results. Like the results, what
+  they say is returned only to callers with `workflows:write`
+  (`scheduled_queries:write` for the legacy endpoint). Failures of whole activities are
+  returned to everyone who can read the run.
+
+Attempts that were retried are not listed. They are in the activity's details.
+
 **"Completed with errors":** a code-defined workflow activity can finish
 without raising while still reporting a partial failure it deliberately chose
 not to retry (one failed dependency remediation, one PR whose CI never went

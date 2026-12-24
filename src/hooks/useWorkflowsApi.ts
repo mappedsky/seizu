@@ -97,6 +97,26 @@ export interface WorkflowRunActivity {
   result_preview: string | null;
 }
 
+export interface WorkflowRunErrorItem {
+  item: string | null;
+  /** Null when every error of the group has the group's message. */
+  message: string | null;
+}
+
+/** Errors of one activity that have the same cause. */
+export interface WorkflowRunError {
+  /** Null, with the position and output, for an error outside the stages. */
+  stage: number | null;
+  activity_position: number | null;
+  activity_id: string | null;
+  activity: string;
+  output: string | null;
+  reason: string | null;
+  message: string | null;
+  count: number;
+  items: WorkflowRunErrorItem[];
+}
+
 export interface WorkflowRunDetail {
   workflow_id: string;
   run_id: string;
@@ -106,6 +126,11 @@ export interface WorkflowRunDetail {
   close_time: string | null;
   failure: string | null;
   activities: WorkflowRunActivity[];
+  errors: WorkflowRunError[];
+  /** Every error, including the omitted and withheld ones. */
+  error_count: number;
+  errors_omitted: number;
+  errors_withheld: number;
 }
 
 function headers(token: string | null): Record<string, string> {

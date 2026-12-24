@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from reporting.schema.report_config import ActionConfigFieldDef
-from reporting.temporal_workflows import WorkflowConfigError, WorkflowInputContext, WorkflowSpec
+from reporting.temporal_workflows import WorkflowConfigError, WorkflowInputContext, WorkflowItemError, WorkflowSpec
 from reporting.temporal_workflows.shared import STATUS_COMPLETED, STATUS_COMPLETED_WITH_ERRORS
 
 if TYPE_CHECKING:
@@ -41,6 +41,7 @@ __all__ = [
     "GraphSyncLink",
     "WorkflowConfigError",
     "WorkflowInputContext",
+    "WorkflowItemError",
     "WorkflowPlugin",
     "WorkflowSpec",
     "database_transaction",

@@ -113,6 +113,16 @@ Rules:
   workflow, or `WorkflowConfigError` in `input_factory` for saved parameters that
   can no longer run. The message is stored on the Seizu workflow, where anyone who
   can read that workflow sees it. Any other error is recorded without its text.
+- **To say what went wrong in a run that completed with errors**, return the errors from
+  `WorkflowSpec.item_errors`. It gets the validated output that `summarize_output` gets,
+  and returns a `WorkflowItemError(message, item, reason)` for each error. `item` is what
+  the error is about, such as an image. `reason` is a short code, the same for every item
+  with that cause: those are shown as one group. Without `item_errors`, Seizu looks through
+  the output for entries that have an `error`, or whose `status` is `failed`, and names each
+  by its first text field, so put that field first. The web service calls it when a run is
+  opened, also for runs of older versions. If it raises, Seizu looks for entries instead.
+  Versions of Seizu without `item_errors` refuse the argument, so release a plugin that uses
+  it for the Seizu version that added it.
 - **Read your own settings** from environment variables with a prefix of your
   own.
 

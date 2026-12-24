@@ -1,0 +1,233 @@
+from reporting import workflow_plugins
+from reporting.schema.report_config import WorkflowRunActivity
+from reporting.services import workflow_run_errors
+from reporting.temporal_workflows import BUILTIN_WORKFLOWS, WorkflowItemError, WorkflowSpec
+from reporting.temporal_workflows.shared import (
+    AgentChatResult,
+    CveDependencyRemediationResult,
+    CveRepoReportResult,
+    DependencyRemediationResult,
+    RepoChatResult,
+)
+
+_SCAN = "stage:2:activity:1:scan:normalize_output"
+
+
+def _activity(activity_id, status="completed", activity_type="some_activity", failure=None, **kwargs):
+    return WorkflowRunActivity(
+        activity_id=activity_id, activity_type=activity_type, status=status, failure=failure, **kwargs
+    )
+
+
+def _summarize(activities, results=None, *, status="completed_with_errors", failure=None, include_results=True):
+    return workflow_run_errors.summarize_run_errors(
+        activities, results or {}, run_status=status, run_failure=failure, include_results=include_results
+    )
+
+
+def _result(value, workflow="not_installed"):
+    return {"output_id": "x", "value": value, "metadata": {"status": "completed_with_errors", "workflow": workflow}}
+
+
+def _spec(mocker, **kwargs):
+    spec = WorkflowSpec(name="example", description="", input_factory=lambda context: {}, **kwargs)
+    mocker.patch.object(workflow_run_errors, "get_workflow_spec", return_value=spec)
+
+
+def test_partial_failure_is_read_from_activity_metadata_only():
+    assert workflow_run_errors.is_partial_failure(_result({}))
+    assert not workflow_run_errors.is_partial_failure({"status": "completed_with_errors"})
+    assert not workflow_run_errors.is_partial_failure({"metadata": {"status": "completed"}})
+    assert not workflow_run_errors.is_partial_failure({"metadata": None})
+    assert not workflow_run_errors.is_partial_failure([])
+
+
+def test_entries_with_errors_are_found_without_a_declared_reader():
+    scan = {
+        "images": [
+            {"digest": "", "image": "quay.io/a", "status": "refused", "reason": "registry_not_allowed", "error": "no"},
+            {"image": "docker.io/b", "status": "failed", "error": ""},
+            {"image": "docker.io/c", "status": "completed", "error": ""},
+        ]
+    }
+    assert workflow_run_errors.result_errors(_result(scan)) == [
+        WorkflowItemError(message="no", item="quay.io/a", reason="registry_not_allowed"),
+        WorkflowItemError(message="Failed", item="docker.io/b"),
+    ]
+    sync = {
+        "status": "completed_with_errors",
+        "stages": [
+            {
+                "results": [
+                    {"module": "aws", "status": "failed", "output_tail": "denied"},
+                    {"module": "gcp", "status": "skipped", "output_tail": "skipped: earlier stage failed"},
+                ]
+            }
+        ],
+    }
+    assert workflow_run_errors.result_errors(_result(sync)) == [WorkflowItemError(message="denied", item="aws")]
+    assert workflow_run_errors.result_errors(_result({"thread_id": "t", "error": "boom"})) == [
+        WorkflowItemError(message="boom")
+    ]
+
+
+def test_a_result_that_names_no_error_still_has_one():
+    [error] = workflow_run_errors.result_errors(_result({"count": 3}))
+    assert "does not say which" in error.message
+
+
+def test_a_declared_reader_is_used_and_may_fail(mocker):
+    value = {"entries": [{"name": "a", "error": "generic"}]}
+    declared = workflow_plugins.WorkflowItemError(message="declared", item="a")
+    _spec(mocker, item_errors=lambda output: [declared])
+    assert workflow_run_errors.result_errors(_result(value)) == [declared]
+
+    def broken(output):
+        raise KeyError("missing")
+
+    _spec(mocker, item_errors=broken)
+    assert workflow_run_errors.result_errors(_result(value)) == [WorkflowItemError(message="generic", item="a")]
+
+
+def test_errors_are_grouped_by_reason_then_message():
+    errors = [
+        WorkflowItemError(message="bad name", item="z"),
+        WorkflowItemError(message="a is not allowed", item="a", reason="registry_not_allowed"),
+        WorkflowItemError(message="b is not allowed", item="b", reason="registry_not_allowed"),
+        WorkflowItemError(message="slow", item="c", reason="timed_out"),
+        WorkflowItemError(message="slow", item="d", reason="timed_out"),
+        WorkflowItemError(message="slow", item="e", reason="timed_out"),
+    ]
+    summary = _summarize(
+        [
+            _activity("stage:2:activity:1:scan:build_input"),
+            _activity("mutex:1:stage:2:activity:1:scan:trivy_image_scan"),
+            _activity(_SCAN, "completed_with_errors"),
+        ],
+        {_SCAN: errors},
+    )
+
+    assert (summary.total, summary.omitted, summary.withheld) == (6, 0, 0)
+    timed_out, refused, other = summary.groups
+    assert (timed_out.stage, timed_out.activity_position, timed_out.output) == (2, 1, "scan")
+    # Named for the workflow, not for the helper whose result was read.
+    assert timed_out.activity == "trivy_image_scan"
+    assert (timed_out.reason, timed_out.message, timed_out.count) == ("timed_out", "slow", 3)
+    assert [(entry.item, entry.message) for entry in timed_out.items] == [("c", None), ("d", None), ("e", None)]
+    # The messages differ, so each error keeps its own.
+    assert (refused.reason, refused.message) == ("registry_not_allowed", None)
+    assert [entry.message for entry in refused.items] == ["a is not allowed", "b is not allowed"]
+    assert (other.reason, other.message) == (None, "bad name")
+
+
+def test_every_failed_activity_is_listed_in_stage_order():
+    summary = _summarize(
+        [
+            _activity(
+                "mutex", "failed", "seizu_configured_workflow_execution", "ActivityError: x; caused by: ValueError: one"
+            ),
+            _activity("7", "failed", "record_configured_workflow_result", "database is down"),
+            _activity("stage:2:activity:2:b:query", "timed_out"),
+            _activity("stage:2:activity:1:a:query", "failed", failure="ValueError: one"),
+            _activity("stage:1:activity:1:rows:query", last_attempt_failure="retried", attempts=2),
+        ],
+        status="failed",
+        failure="ChildWorkflowError: x; caused by: ValueError: one",
+    )
+    assert [(group.stage, group.activity_position, group.message) for group in summary.groups] == [
+        (2, 1, "ValueError: one"),
+        (2, 2, "Timed out"),
+        (None, None, "database is down"),
+    ]
+    assert summary.groups[2].activity == "record_configured_workflow_result"
+
+
+def test_a_runs_own_failure_is_listed_when_no_activity_explains_it():
+    [group] = _summarize([], status="failed", failure="boom").groups
+    assert (group.activity, group.activity_id, group.message) == ("run", None, "boom")
+    [group] = _summarize([], status="timed_out").groups
+    assert group.message == "The run timed out"
+    # Ending a run is a cause of its own, whatever failed before it.
+    failed = _activity("stage:1:activity:1:a:query", "failed", failure="x")
+    summary = _summarize([failed], status="terminated", failure="stopped by ops")
+    assert [group.message for group in summary.groups] == ["x", "stopped by ops"]
+
+
+def test_a_child_that_reports_its_own_failure_is_not_listed_twice():
+    summary = _summarize(
+        [
+            _activity("m:stage:2:activity:1:scan:example", "failed", failure="failed"),
+            _activity(_SCAN, "completed_with_errors"),
+        ],
+        {_SCAN: [WorkflowItemError(message="denied", item="aws")]},
+    )
+    assert [group.message for group in summary.groups] == ["denied"]
+
+
+def test_a_reader_learns_how_many_result_errors_there_are_but_not_what_they_say():
+    summary = _summarize(
+        [
+            _activity("stage:1:activity:1:a:query", "failed", failure="ValueError: one"),
+            _activity(_SCAN, "completed_with_errors"),
+        ],
+        {_SCAN: [WorkflowItemError(message="internal.example", item="registry.internal.example/app")] * 3},
+        include_results=False,
+    )
+    assert (summary.total, summary.omitted, summary.withheld) == (4, 0, 3)
+    assert [group.message for group in summary.groups] == ["ValueError: one"]
+
+
+def test_a_long_list_is_cut_and_says_by_how_much():
+    many = [WorkflowItemError(message="same", item=str(n)) for n in range(120)]
+    distinct = [WorkflowItemError(message=f"error {n} {'x' * 5000}", item="i") for n in range(200)]
+    summary = _summarize([_activity(_SCAN, "completed_with_errors")], {_SCAN: many + distinct})
+
+    assert summary.total == 320
+    assert len(summary.groups) == workflow_run_errors.MAX_GROUPS
+    assert (summary.groups[0].count, len(summary.groups[0].items)) == (120, workflow_run_errors.MAX_ITEMS_PER_GROUP)
+    listed = sum(len(group.items) for group in summary.groups)
+    assert summary.omitted == 320 - listed
+    assert all(len(group.message or "") < 1100 for group in summary.groups)
+
+
+def test_the_built_in_workflows_name_their_errors():
+    def errors(name, value):
+        spec = BUILTIN_WORKFLOWS[name]
+        found = list(spec.item_errors(value))
+        # The status and the list must never disagree.
+        assert spec.summary_status(value) == ("completed_with_errors" if found else "completed")
+        return [(error.item, error.reason, error.message) for error in found]
+
+    assert errors("agent_chat", AgentChatResult()) == []
+    assert errors("agent_chat", AgentChatResult(status="blocked")) == [
+        (None, "blocked", "The chat session ended as blocked")
+    ]
+    assert errors(
+        "cve_repo_report",
+        CveRepoReportResult(
+            per_repo=[
+                RepoChatResult(repo="o/ok", thread_id=None, summary=""),
+                RepoChatResult(repo="o/bad", thread_id=None, summary="", error="boom", status="failed"),
+            ]
+        ),
+    ) == [("o/bad", None, "boom")]
+    pr = "https://github.com/o/r/pull/1"
+    assert errors(
+        "cve_dependency_remediation",
+        CveDependencyRemediationResult(
+            per_dependency=[
+                DependencyRemediationResult(repo="o/r", package="ok", ci_status="passed"),
+                DependencyRemediationResult(repo="o/r", package="a", status="failed", error="no fork"),
+                DependencyRemediationResult(
+                    repo="o/r", package="b", status="skipped", skip_reason="open_pr", pr_url=pr
+                ),
+                DependencyRemediationResult(
+                    repo="o/r", package="c", ci_status="ci_failed", ci_detail="failing checks: test", pr_url=pr
+                ),
+            ]
+        ),
+    ) == [
+        ("o/r: a", None, "no fork"),
+        ("o/r: b", "open_pr", f"Not run, because of {pr}"),
+        ("o/r: c", "ci_failed", f"{pr}: failing checks: test"),
+    ]

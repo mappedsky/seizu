@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A workflow run lists all of its errors in one place.** A run that failed or completed with errors opens
+  with every error from every stage, grouped by cause, such as the images a scan refused. Selecting one opens
+  its activity, and an activity that completed with errors now says so. The run detail API returns the list
+  as `errors`. Errors from activity results are shown only to those who can edit the workflow. Workflow
+  plugins can name their errors with `WorkflowSpec.item_errors`.
+
 - **Skills can be written from chat and MCP as part of their plugin.** `plugins__create`,
   `plugins__update`, `plugins__get_skill`, `plugins__create_skill`, `plugins__update_skill`,
   `plugins__delete_skill` and `plugins__render_skill` replace the `skillsets__*` tools. Each change is a

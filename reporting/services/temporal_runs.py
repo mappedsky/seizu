@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +31,9 @@ from reporting.schema.report_config import (
     WorkflowRunDetail,
     WorkflowRunSummary,
 )
-from reporting.temporal_workflows import workflow_registry
+from reporting.services import workflow_run_errors
+from reporting.temporal_workflows import WorkflowItemError, workflow_registry
+from reporting.temporal_workflows.shared import STATUS_COMPLETED_WITH_ERRORS
 
 if TYPE_CHECKING:
     import temporalio.api.common.v1
@@ -171,7 +174,10 @@ def _failure_summary(failure: "temporalio.api.failure.v1.Failure | None") -> str
             if current.HasField("application_failure_info") and current.application_failure_info.type
             else None
         )
-        parts.append(f"{error_type}: {message}" if error_type else message)
+        part = f"{error_type}: {message}" if error_type else message
+        # An exception raised from itself, or wrapped as is, says nothing new.
+        if part not in parts:
+            parts.append(part)
         if not current.HasField("cause"):
             break
         current = current.cause
@@ -356,9 +362,9 @@ async def get_workflow_run_detail(
     scheduled query by a registered workflow, so the endpoint can't be used
     to read arbitrary workflows in the namespace.
 
-    Payload previews are omitted by default because they carry query-result
-    rows and activity outputs. Callers must opt in only after applying the
-    stronger permission check appropriate to their API surface.
+    Payload previews, and the errors activities report in their results, are
+    omitted by default because they carry query-result rows and activity outputs.
+    Callers must opt in only after applying the stronger permission check appropriate to their API surface.
     """
     import temporalio.service
 
@@ -368,9 +374,7 @@ async def get_workflow_run_detail(
     handle = client.get_workflow_handle(workflow_id, run_id=run_id)
     try:
         description = await handle.describe()
-        activities, workflow_failure = await _collect_activities(
-            handle, include_payload_previews=include_payload_previews
-        )
+        history = await _collect_activities(handle, include_payload_previews=include_payload_previews)
     except temporalio.service.RPCError as exc:
         # INVALID_ARGUMENT covers malformed client-supplied ids (e.g. a run_id
         # that isn't a UUID) — same not-found semantics for this endpoint.
@@ -381,12 +385,20 @@ async def get_workflow_run_detail(
             return None
         _raise_if_unavailable(exc)
         raise
+    activities = history.activities
     _merge_pending_activities(activities, description.raw_description.pending_activities)
     status = _status_name(description.status)
     if status == "running" and any(activity.status == "waiting" for activity in activities.values()):
         status = "waiting"
     elif status == "completed" and workflow_id.startswith("seizu-workflow:"):
         status = await _configured_workflow_result_status(handle) or status
+    errors = workflow_run_errors.summarize_run_errors(
+        [activity for key, activity in activities.items() if key not in history.inside_steps],
+        history.result_errors,
+        run_status=status,
+        run_failure=history.failure,
+        include_results=include_payload_previews,
+    )
     return WorkflowRunDetail(
         workflow_id=workflow_id,
         run_id=description.run_id,
@@ -394,8 +406,12 @@ async def get_workflow_run_detail(
         status=status,
         start_time=_isoformat(description.start_time),
         close_time=_isoformat(description.close_time),
-        failure=workflow_failure,
+        failure=history.failure,
         activities=list(activities.values()),
+        errors=errors.groups,
+        error_count=errors.total,
+        errors_omitted=errors.omitted,
+        errors_withheld=errors.withheld,
     )
 
 
@@ -464,11 +480,25 @@ async def _is_waiting_for_workflow_mutex(handle: "temporalio.client.WorkflowHand
     return waiting
 
 
+@dataclass
+class _RunHistory:
+    """What a run's event history says, with that of the child running its stages."""
+
+    activities: dict[str, WorkflowRunActivity] = field(default_factory=dict)
+    # The run's own failure.
+    failure: str | None = None
+    # Errors read from the results of activities that completed with errors, by activity id.
+    result_errors: dict[str, list[WorkflowItemError]] = field(default_factory=dict)
+    # Keys of activities a stage's own child workflow ran. That child decides whether
+    # their failures matter, and reports those that do in its result.
+    inside_steps: set[str] = field(default_factory=set)
+
+
 async def _collect_activities(
     handle: "temporalio.client.WorkflowHandle[Any, Any]",
     *,
     include_payload_previews: bool,
-) -> tuple[dict[str, WorkflowRunActivity], str | None]:
+) -> _RunHistory:
     """Fold history events into per-activity records keyed by activity id.
 
     Close events reference their ActivityTaskScheduled event id, so a scheduled
@@ -477,6 +507,8 @@ async def _collect_activities(
     activities: dict[str, WorkflowRunActivity] = {}
     scheduled_event_activity: dict[int, str] = {}
     workflow_failure: str | None = None
+    result_errors: dict[str, list[WorkflowItemError]] = {}
+    inside_steps: set[str] = set()
     # Child workflow executions (e.g. cartography_module runs) fold into the
     # same record shape. Repeated start attempts against a taken child
     # workflow ID (the per-module mutex wait) aggregate into one record, and a
@@ -529,6 +561,9 @@ async def _collect_activities(
                 activity.closed_at = _event_time(event)
                 if domain_failure:
                     activity.failure = domain_failure
+                elif workflow_run_errors.is_partial_failure(result_value):
+                    activity.status = STATUS_COMPLETED_WITH_ERRORS
+                    result_errors[activity.activity_id] = workflow_run_errors.result_errors(result_value)
                 if include_payload_previews:
                     activity.result_preview = _render_preview(result_value)
         elif event.HasField("activity_task_failed_event_attributes"):
@@ -653,15 +688,20 @@ async def _collect_activities(
     if mutex_execution is not None:
         client = await _get_client()
         mutex_handle = client.get_workflow_handle(mutex_execution[0], run_id=mutex_execution[1])
-        nested, nested_failure = await _collect_activities(
+        nested = await _collect_activities(
             mutex_handle,
             include_payload_previews=include_payload_previews,
         )
-        for key, activity in nested.items():
-            activities[key if key not in activities else f"{mutex_execution[0]}:{key}"] = activity
-        workflow_failure = workflow_failure or nested_failure
+        is_step = ":stage:" in mutex_execution[0]
+        for key, activity in nested.activities.items():
+            merged_key = key if key not in activities else f"{mutex_execution[0]}:{key}"
+            activities[merged_key] = activity
+            if is_step or key in nested.inside_steps:
+                inside_steps.add(merged_key)
+        workflow_failure = workflow_failure or nested.failure
+        result_errors.update(nested.result_errors)
 
-    return activities, workflow_failure
+    return _RunHistory(activities, workflow_failure, result_errors, inside_steps)
 
 
 def _retry_state_label(retry_state: "temporalio.api.enums.v1.RetryState.ValueType") -> str | None:

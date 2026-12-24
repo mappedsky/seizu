@@ -1018,3 +1018,111 @@ async def test_payload_preview_truncates_and_survives_garbage():
     assert temporal_runs._payload_preview([garbage]) == "<undecodable payload>"
 
     assert temporal_runs._payload_preview([]) is None
+
+
+def _partial_failure_events():
+    return [
+        _event(
+            1,
+            activity_task_scheduled_event_attributes=history_pb.ActivityTaskScheduledEventAttributes(
+                activity_id="stage:2:activity:1:scan:normalize_output",
+                activity_type=common_pb.ActivityType(name="normalize_code_workflow_output"),
+            ),
+        ),
+        _event(
+            2,
+            activity_task_completed_event_attributes=history_pb.ActivityTaskCompletedEventAttributes(
+                scheduled_event_id=1,
+                result=_payloads(
+                    {
+                        "output_id": "scan",
+                        "value": {"images": [{"image": "internal.example/app", "status": "refused", "error": "no"}]},
+                        "metadata": {"status": "completed_with_errors", "workflow": "trivy_image_scan"},
+                    }
+                ),
+            ),
+        ),
+    ]
+
+
+async def test_get_workflow_run_detail_lists_errors_of_a_run_completed_with_errors(mocker):
+    workflow_id = f"seizu-workflow:{_SQ_ID}:manual:request"
+    handle = _mock_handle(_partial_failure_events(), result={"status": "completed_with_errors"})
+    _mock_client(mocker, handle=handle)
+
+    detail = await temporal_runs.get_workflow_run_detail(_SQ_ID, workflow_id, "run-1", include_payload_previews=True)
+
+    assert detail is not None
+    assert detail.status == "completed_with_errors"
+    # The step that caused it says so, rather than "completed".
+    assert detail.activities[0].status == "completed_with_errors"
+    assert detail.error_count == 1
+    [group] = detail.errors
+    assert (group.stage, group.output, group.message) == (2, "scan", "no")
+    assert group.items[0].item == "internal.example/app"
+
+
+async def test_get_workflow_run_detail_withholds_result_errors_from_readers(mocker):
+    workflow_id = f"seizu-workflow:{_SQ_ID}:manual:request"
+    handle = _mock_handle(_partial_failure_events(), result={"status": "completed_with_errors"})
+    _mock_client(mocker, handle=handle)
+
+    detail = await temporal_runs.get_workflow_run_detail(_SQ_ID, workflow_id, "run-1")
+
+    assert detail is not None
+    assert (detail.errors, detail.error_count, detail.errors_withheld) == ([], 1, 1)
+    assert "internal.example" not in detail.model_dump_json()
+
+
+async def test_get_workflow_run_detail_leaves_out_failures_a_step_handled_itself(mocker):
+    child_id = f"seizu-configured-workflow-mutex:{_SQ_ID}:stage:2:activity:1:scan:trivy_image_scan"
+    parent = _mock_handle(
+        [
+            _event(
+                1,
+                start_child_workflow_execution_initiated_event_attributes=(
+                    history_pb.StartChildWorkflowExecutionInitiatedEventAttributes(
+                        workflow_id=child_id, workflow_type=common_pb.WorkflowType(name="trivy_image_scan")
+                    )
+                ),
+            ),
+            _event(
+                2,
+                child_workflow_execution_started_event_attributes=(
+                    history_pb.ChildWorkflowExecutionStartedEventAttributes(
+                        initiated_event_id=1,
+                        workflow_execution=common_pb.WorkflowExecution(workflow_id=child_id, run_id="child-run"),
+                    )
+                ),
+            ),
+        ],
+        result={"status": "completed"},
+    )
+    child = _mock_handle(
+        [
+            _event(
+                1,
+                activity_task_scheduled_event_attributes=history_pb.ActivityTaskScheduledEventAttributes(
+                    activity_id="2", activity_type=common_pb.ActivityType(name="scan_container_image")
+                ),
+            ),
+            _event(
+                2,
+                activity_task_failed_event_attributes=history_pb.ActivityTaskFailedEventAttributes(
+                    scheduled_event_id=1, failure=failure_pb.Failure(message="retried in a later batch")
+                ),
+            ),
+        ]
+    )
+    client = MagicMock()
+    client.get_workflow_handle.side_effect = lambda requested_id, **_: child if requested_id == child_id else parent
+    mocker.patch.object(temporal_runs, "_get_client", new=AsyncMock(return_value=client))
+
+    detail = await temporal_runs.get_workflow_run_detail(_SQ_ID, f"seizu-workflow:{_SQ_ID}:manual:request", "run-1")
+
+    assert detail is not None
+    assert [(activity.activity_type, activity.status) for activity in detail.activities] == [
+        ("trivy_image_scan", "running"),
+        ("scan_container_image", "failed"),
+    ]
+    assert detail.error_count == 0
