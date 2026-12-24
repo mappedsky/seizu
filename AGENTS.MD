@@ -229,6 +229,7 @@ on the **`mcp` 2.x** SDK (don't pin back under `<2`).
 - **Shared runtime:** list/call/prompt logic is in `services/mcp_runtime.py`, shared by the MCP transport and the chat agent. Tests reach handlers through `tests/unit/reporting/services/mcp_dispatch.py`.
 - **Tool names:** `{group}__{action}` (built-ins) or `{toolset}__{tool}` (user-defined).
 - **Built-ins** live in `services/mcp_builtins/`, one module per group, sharing the REST service layer and mirroring its permissions. To add a group: export `GROUP_DEF: BuiltinGroup`, append it to `_GROUPS` in `__init__.py` and to the `MCP_ENABLED_BUILTINS` default.
+- **The toolset catalog** (`services/toolset_catalog.py`) merges built-in, external MCP and user-defined toolsets for REST and the `toolsets__*` tools alike; external tools are listed over MCP but never callable there ([AGT-064](docs/root/dev/decisions/agt/agt-064.md)).
 - **Toolsets/tools** are user-managed, versioned, Cypher-backed tools; their Cypher is validated (writes blocked) on save. Docs: `docs/root/install/mcp-toolsets.md`.
 
 ### Agent plugins (`services/plugin_packages.py`, `routes/plugins.py`)

@@ -49,6 +49,7 @@ export interface ToolItem {
   updated_by: string | null;
   effective_enabled?: boolean | null;
   disabled_reason?: string | null;
+  tool_name?: string | null;
 }
 
 export interface ToolVersion {

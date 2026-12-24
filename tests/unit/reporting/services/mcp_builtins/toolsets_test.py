@@ -3,10 +3,16 @@
 import json
 from unittest.mock import AsyncMock, patch
 
+import pytest
+from mcp.types import Tool
+
+from reporting import settings
 from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import ALL_PERMISSIONS
+from reporting.schema.external_mcp import ExternalMCPProxy
 from reporting.schema.mcp_config import ToolItem, ToolsetListItem, ToolsetVersion, ToolVersion
 from reporting.schema.report_config import User
+from reporting.services import external_mcp
 from reporting.services.mcp_server import _build_mcp_server, _mcp_current_user, _mcp_permissions, _mcp_session_key
 from reporting.services.query_validator import ValidationResult
 from tests.unit.reporting.services import mcp_dispatch
@@ -119,8 +125,9 @@ async def test_toolsets_list_returns_items():
         result = await _call(server, "toolsets__list", {})
         data = json.loads(result[0].text)
 
-    assert len(data["toolsets"]) == 1
-    assert data["toolsets"][0]["toolset_id"] == "ts1"
+    ids = [item["toolset_id"] for item in data["toolsets"]]
+    assert ids[-1] == "ts1"
+    assert "__builtin_reports__" in ids
 
 
 async def test_toolsets_get_returns_item():
@@ -356,20 +363,16 @@ async def test_toolsets_list_tools_returns_error_when_toolset_missing():
 
 
 async def test_toolsets_get_tool_returns_tool():
-    with patch(
-        "reporting.services.mcp_builtins.toolsets.report_store.get_tool",
-        new_callable=AsyncMock,
-        return_value=_tool(),
+    with (
+        patch("reporting.services.report_store.get_tool", new_callable=AsyncMock, return_value=_tool()),
+        patch("reporting.services.report_store.get_toolset", new_callable=AsyncMock, return_value=_toolset()),
     ):
         server = _build_mcp_server()
-        result = await _call(
-            server,
-            "toolsets__get_tool",
-            {"toolset_id": "ts1", "tool_id": "t1"},
-        )
+        result = await _call(server, "toolsets__get_tool", {"toolset_id": "ts1", "tool_id": "t1"})
         data = json.loads(result[0].text)
 
     assert data["tool_id"] == "t1"
+    assert data["tool_name"] == "ts1__t1"
 
 
 async def test_toolsets_get_tool_rejects_mismatched_toolset():
@@ -827,3 +830,96 @@ async def test_toolsets_get_tool_version_rejects_missing():
         data = json.loads(result[0].text)
 
     assert data == {"error": "Tool version not found"}
+
+
+# ---------------------------------------------------------------------------
+# Built-in and external toolsets
+# ---------------------------------------------------------------------------
+
+_EXTERNAL = "__external_drive__"
+_EXTERNAL_TOOL = "__external_ext__drive__search_files__"
+
+
+@pytest.fixture
+def proxy(mocker) -> ExternalMCPProxy:
+    item = ExternalMCPProxy(name="drive", url="https://proxy.example/mcp")
+    mocker.patch.object(settings, "MCP_EXTERNAL_PROXIES", [item])
+    mocker.patch("reporting.services.report_store.list_toolsets", new=AsyncMock(return_value=[]))
+    return item
+
+
+async def _call_json(name, arguments):
+    result = await _call(_build_mcp_server(), name, arguments)
+    return json.loads(result[0].text)
+
+
+async def test_external_toolsets_can_be_listed_and_fetched(proxy):
+    listed = await _call_json("toolsets__list", {})
+    assert _EXTERNAL in [item["toolset_id"] for item in listed["toolsets"]]
+    assert (await _call_json("toolsets__get", {"toolset_id": _EXTERNAL}))["name"] == "drive"
+
+
+async def test_external_tools_are_discovered_as_the_caller(proxy, mocker):
+    tool = Tool(name="ext__drive__search_files", title="Search files", input_schema={"type": "object"})
+    discover = mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[tool]))
+
+    listed = await _call_json("toolsets__list_tools", {"toolset_id": _EXTERNAL})
+    assert [item["tool_name"] for item in listed["tools"]] == ["ext__drive__search_files"]
+    discover.assert_awaited_with(proxy, _current_user())
+
+    args = {"toolset_id": _EXTERNAL, "tool_id": _EXTERNAL_TOOL}
+    assert (await _call_json("toolsets__get_tool", args))["tool_name"] == "ext__drive__search_files"
+    assert await _call_json("toolsets__list_tool_versions", args) == {"versions": []}
+    assert await _call_json("toolsets__get_tool", {**args, "tool_id": "nope"}) == {"error": "Tool not found"}
+
+
+@pytest.mark.parametrize("name", ["toolsets__list_tools", "toolsets__get_tool", "toolsets__list_tool_versions"])
+async def test_unconnected_external_toolset_reports_authorization_required(proxy, mocker, name):
+    refused = external_mcp.ExternalMCPAuthenticationRequired(external_mcp.OAuthChallenge(proxy_name="drive"))
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(side_effect=refused))
+
+    args = {"toolset_id": _EXTERNAL}
+    if name != "toolsets__list_tools":
+        args["tool_id"] = _EXTERNAL_TOOL
+    data = await _call_json(name, args)
+    assert data["authentication_required"] is True
+    assert data["proxy"] == "drive"
+
+
+async def test_external_discovery_failure_is_reported(proxy, mocker):
+    failure = external_mcp.ExternalMCPError("proxy unreachable")
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(side_effect=failure))
+    assert await _call_json("toolsets__list_tools", {"toolset_id": _EXTERNAL}) == {"error": "proxy unreachable"}
+
+
+async def test_builtin_tools_report_their_callable_name():
+    data = await _call_json("toolsets__list_tools", {"toolset_id": "__builtin_reports__"})
+    assert "reports__list" in [item["tool_name"] for item in data["tools"]]
+
+
+@pytest.mark.parametrize("toolset_id", [_EXTERNAL, "__builtin_reports__"])
+async def test_synthetic_toolsets_are_read_only(proxy, mocker, toolset_id):
+    writes = [
+        mocker.patch(f"reporting.services.report_store.{fn}", new=AsyncMock())
+        for fn in ("update_toolset", "delete_toolset", "create_tool", "update_tool", "delete_tool")
+    ]
+    tool = {"tool_id": "t1", "name": "t", "cypher": "RETURN 1"}
+    for name, extra in (
+        ("toolsets__update", {"name": "x"}),
+        ("toolsets__delete", {}),
+        ("toolsets__create_tool", tool),
+        ("toolsets__update_tool", tool),
+        ("toolsets__delete_tool", {"tool_id": "t1"}),
+    ):
+        data = await _call_json(name, {"toolset_id": toolset_id, **extra})
+        assert "read-only" in data["error"], name
+    assert await _call_json("toolsets__list_versions", {"toolset_id": toolset_id}) == {"versions": []}
+    for write in writes:
+        write.assert_not_awaited()
+
+
+async def test_mcp_endpoint_does_not_expose_external_tools_for_calling(proxy, mocker):
+    call = mocker.patch.object(external_mcp, "call_tool", new=AsyncMock())
+    data = await _call_json("ext__drive__search_files", {})
+    assert "error" in data
+    call.assert_not_awaited()

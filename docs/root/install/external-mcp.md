@@ -11,6 +11,14 @@ does not re-export them from `/api/v1/mcp`. Tool names are rewritten as
 `ext__<proxy-name>__<remote-tool-name>`, preventing collisions with built-ins,
 stored toolsets, or another proxy.
 
+They can be looked up from both, though. `toolsets__list` includes each enabled
+proxy, and `toolsets__list_tools` and `toolsets__get_tool` discover its tools as
+the calling user. Each tool's `tool_name` is the `ext__` name to use in a
+skill's `allowed-tools`. MCP clients therefore see proxy names with
+`toolsets:read`, and with `tools:read` the names, descriptions and parameters of
+the tools that user can reach. They still cannot call them. A user who has not
+connected a proxy gets an authorization-required result instead of its tools.
+
 ## In-chat input requests
 
 Set `MCP_EXTERNAL_ELICITATION_ENABLED=true` on the web and Temporal worker

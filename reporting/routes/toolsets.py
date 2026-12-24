@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,19 +28,21 @@ from reporting.schema.mcp_config import (
     UpdateToolsetRequest,
     validate_tool_arguments,
 )
-from reporting.services import external_mcp, report_store, reporting_neo4j
-from reporting.services.mcp_builtins.synthetic import (
-    builtin_tool,
-    builtin_tools_for_group,
-    builtin_toolset,
-    builtin_toolsets,
-    group_name_from_toolset_id,
-    is_builtin_toolset_id,
-)
+from reporting.services import external_mcp, report_store, reporting_neo4j, toolset_catalog
+from reporting.services.mcp_builtins.synthetic import is_builtin_toolset_id
 from reporting.services.query_validator import validate_tool_cypher
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@contextmanager
+def _discovery_errors() -> Iterator[None]:
+    """Answer 502 when an external MCP server can't be asked for its tools."""
+    try:
+        yield
+    except external_mcp.ExternalMCPError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 def _reject_builtin_mutation(toolset_id: str) -> None:
@@ -48,31 +52,14 @@ def _reject_builtin_mutation(toolset_id: str) -> None:
     - Existing builtin ID  → 403 (read-only)
     - Reserved name prefix → 400 (name not allowed)
     """
-    if is_builtin_toolset_id(toolset_id):
-        raise HTTPException(status_code=403, detail="Built-in toolsets are read-only")
-    if external_mcp.parse_external_toolset_id(toolset_id) is not None:
-        raise HTTPException(status_code=403, detail="External MCP toolsets are read-only")
+    reason = toolset_catalog.read_only_reason(toolset_id)
+    if reason is not None:
+        raise HTTPException(status_code=403, detail=reason)
     if toolset_id.startswith("__builtin_"):
         raise HTTPException(
             status_code=400,
             detail="Toolset names starting with '__builtin_' are reserved",
         )
-
-
-def _with_effective_tool_state(tool: ToolItem, toolset: ToolsetListItem) -> ToolItem:
-    """Return a tool response with parent-disabled state folded in."""
-    effective_enabled = tool.enabled and toolset.enabled
-    disabled_reason = None
-    if not toolset.enabled:
-        disabled_reason = "toolset_disabled"
-    elif not tool.enabled:
-        disabled_reason = "tool_disabled"
-    return tool.model_copy(
-        update={
-            "effective_enabled": effective_enabled,
-            "disabled_reason": disabled_reason,
-        }
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -85,10 +72,7 @@ async def list_toolsets(
     current: CurrentUser = Depends(require_permission(Permission.TOOLSETS_READ)),
 ) -> ToolsetListResponse:
     """List built-in, configured external, and user-defined toolsets."""
-    builtins = builtin_toolsets()
-    external = external_mcp.external_toolsets()
-    user_toolsets = await report_store.list_toolsets()
-    return ToolsetListResponse(toolsets=builtins + external + user_toolsets)
+    return ToolsetListResponse(toolsets=await toolset_catalog.list_toolsets())
 
 
 @router.post("/api/v1/toolsets", response_model=ToolsetListItem, status_code=201)
@@ -115,16 +99,7 @@ async def get_toolset(
     current: CurrentUser = Depends(require_permission(Permission.TOOLSETS_READ)),
 ) -> ToolsetListItem:
     """Return a toolset by ID."""
-    external = external_mcp.parse_external_toolset_id(toolset_id)
-    if external is not None:
-        return next(item for item in external_mcp.external_toolsets() if item.toolset_id == toolset_id)
-    group = group_name_from_toolset_id(toolset_id)
-    if group is not None:
-        synthetic = builtin_toolset(group)
-        if synthetic is None:
-            raise HTTPException(status_code=404, detail="Toolset not found")
-        return synthetic
-    item = await report_store.get_toolset(toolset_id)
+    item = await toolset_catalog.get_toolset(toolset_id)
     if not item:
         raise HTTPException(status_code=404, detail="Toolset not found")
     return item
@@ -219,19 +194,11 @@ async def list_tools(
     current: CurrentUser = Depends(require_permission(Permission.TOOLS_READ)),
 ) -> ToolListResponse:
     """List all tools in a toolset."""
-    external = external_mcp.parse_external_toolset_id(toolset_id)
-    if external is not None:
-        return ToolListResponse(tools=await external_mcp.list_tool_items_for_proxy(external, current))
-    group = group_name_from_toolset_id(toolset_id)
-    if group is not None:
-        if builtin_toolset(group) is None:
-            raise HTTPException(status_code=404, detail="Toolset not found")
-        return ToolListResponse(tools=builtin_tools_for_group(group))
-    ts = await report_store.get_toolset(toolset_id)
-    if not ts:
+    with _discovery_errors():
+        tools = await toolset_catalog.list_tools(toolset_id, current)
+    if tools is None:
         raise HTTPException(status_code=404, detail="Toolset not found")
-    tools = await report_store.list_tools(toolset_id)
-    return ToolListResponse(tools=[_with_effective_tool_state(tool, ts) for tool in tools])
+    return ToolListResponse(tools=tools)
 
 
 @router.post(
@@ -272,7 +239,7 @@ async def create_tool(
     toolset = await report_store.get_toolset(toolset_id)
     if not toolset:
         raise HTTPException(status_code=404, detail="Toolset not found")
-    return _with_effective_tool_state(tool, toolset)
+    return toolset_catalog.with_effective_tool_state(tool, toolset)
 
 
 @router.get(
@@ -285,25 +252,11 @@ async def get_tool(
     current: CurrentUser = Depends(require_permission(Permission.TOOLS_READ)),
 ) -> ToolItem:
     """Return a tool by ID."""
-    external = external_mcp.parse_external_toolset_id(toolset_id)
-    if external is not None:
-        tools = await external_mcp.list_tool_items_for_proxy(external, current)
-        item = next((tool for tool in tools if tool.tool_id == tool_id), None)
-        if item is None:
-            raise HTTPException(status_code=404, detail="Tool not found")
-        return item
-    if is_builtin_toolset_id(toolset_id):
-        synthetic = builtin_tool(tool_id)
-        if synthetic is None or synthetic.toolset_id != toolset_id:
-            raise HTTPException(status_code=404, detail="Tool not found")
-        return synthetic
-    tool = await report_store.get_tool(tool_id)
-    if not tool or tool.toolset_id != toolset_id:
+    with _discovery_errors():
+        tool = await toolset_catalog.get_tool(toolset_id, tool_id, current)
+    if tool is None:
         raise HTTPException(status_code=404, detail="Tool not found")
-    toolset = await report_store.get_toolset(toolset_id)
-    if not toolset:
-        raise HTTPException(status_code=404, detail="Toolset not found")
-    return _with_effective_tool_state(tool, toolset)
+    return tool
 
 
 @router.put(
@@ -345,7 +298,7 @@ async def update_tool(
     toolset = await report_store.get_toolset(toolset_id)
     if not toolset:
         raise HTTPException(status_code=404, detail="Toolset not found")
-    return _with_effective_tool_state(tool, toolset)
+    return toolset_catalog.with_effective_tool_state(tool, toolset)
 
 
 @router.delete(
@@ -425,16 +378,11 @@ async def list_tool_versions(
     current: CurrentUser = Depends(require_permission(Permission.TOOLS_READ)),
 ) -> ToolVersionListResponse:
     """List all versions of a tool."""
-    external = external_mcp.parse_external_toolset_id(toolset_id)
-    if external is not None:
-        tools = await external_mcp.list_tool_items_for_proxy(external, current)
-        if not any(tool.tool_id == tool_id for tool in tools):
-            raise HTTPException(status_code=404, detail="Tool not found")
-        return ToolVersionListResponse(versions=[])
-    if is_builtin_toolset_id(toolset_id):
+    if toolset_catalog.read_only_reason(toolset_id) is not None:
         # Confirm the tool actually exists so we still 404 typos.
-        synthetic = builtin_tool(tool_id)
-        if synthetic is None or synthetic.toolset_id != toolset_id:
+        with _discovery_errors():
+            synthetic = await toolset_catalog.get_tool(toolset_id, tool_id, current)
+        if synthetic is None:
             raise HTTPException(status_code=404, detail="Tool not found")
         return ToolVersionListResponse(versions=[])
     tool = await report_store.get_tool(tool_id)

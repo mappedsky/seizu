@@ -122,6 +122,7 @@ def builtin_tool_to_tool_item(tool: BuiltinTool) -> ToolItem:
         toolset_id=builtin_toolset_id(tool.group),
         name=tool.name,
         description=tool.description,
+        tool_name=tool.name,
         cypher=f"-- Built-in handler: {tool.name}",
         parameters=params_from_input_schema(tool.input_schema),
         enabled=True,
