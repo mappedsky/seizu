@@ -378,14 +378,16 @@ def test_dropped_rows_are_errors_unless_intended_and_the_rows_are_not_read():
 
 def test_rows_dropped_from_a_steps_input_do_not_hide_its_failure():
     build = "stage:2:activity:1:scan:build_input"
+    child = "run:stage:2:activity:1:scan:trivy_image_scan"
     errors = _summarize(
         [
             _activity(build, "completed_with_errors"),
-            _activity("run:stage:2:activity:1:scan:trivy_image_scan", "failed", failure="boom"),
+            _activity(child, "failed", failure="boom"),
         ],
         {build: [WorkflowItemError(message="over", reason="row_limit")]},
         status="failed",
         failure="boom",
     )
-    assert {group.message for group in errors.groups} >= {"over", "boom"}
+    # By activity: the run's own failure has the same message.
+    assert {(group.activity_id, group.message) for group in errors.groups} >= {(build, "over"), (child, "boom")}
     assert {group.activity for group in errors.groups if group.stage} == {"trivy_image_scan"}

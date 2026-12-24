@@ -64,7 +64,8 @@ def dropped_rows(
         kept = max_rows
     if max_rows is not None and (more_rows or kept < original):
         found.append(DroppedRows("row_limit", max_rows, None if more_rows else original - kept, intended))
-    if "byte_limit" in bounds["truncated_reasons"]:
+    # An empty list can be over the byte limit too, with nothing to drop.
+    if "byte_limit" in bounds["truncated_reasons"] and kept > int(bounds["row_count"]):
         found.append(DroppedRows("byte_limit", max_bytes, kept - int(bounds["row_count"]), False))
     return found
 

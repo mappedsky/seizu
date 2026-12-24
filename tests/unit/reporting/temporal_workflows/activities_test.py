@@ -585,6 +585,13 @@ async def test_the_byte_limit_is_an_error_beside_an_intended_row_limit(mocker, m
     ]
 
 
+async def test_an_empty_result_over_the_byte_limit_drops_nothing(mocker, monkeypatch):
+    _limits(monkeypatch)
+    metadata = await _run_query(mocker, [], more=False, max_rows=3, max_bytes=1)
+    assert metadata["status"] == "completed"
+    assert "rows_dropped" not in metadata
+
+
 async def test_build_code_workflow_input_reports_dropped_rows(mocker, monkeypatch):
     _limits(monkeypatch, maximum=1000, default=2)
     mocker.patch(
