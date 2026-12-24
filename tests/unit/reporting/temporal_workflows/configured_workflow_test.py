@@ -595,3 +595,35 @@ async def test_watch_poll_only_creates_real_run_when_triggered():
     completed = await _execute_watch(_watch_triggered)
     assert completed["status"] == "completed"
     assert completed["activity_results"][-1]["output"] == "logged"
+
+
+async def test_rows_dropped_from_a_child_workflows_input_mark_the_run(mocker, monkeypatch):
+    from reporting import settings
+    from reporting.temporal_workflows import WorkflowSpec
+    from reporting.temporal_workflows import activities as real
+
+    @activity.defn(name="execute_configured_query")
+    async def three_rows(value: ConfiguredQueryInput) -> ConfiguredActivityOutput:
+        rows = [{"details": {"id": number}} for number in range(3)]
+        return ConfiguredActivityOutput(output_id=value.output_id, value=rows, metadata={"status": "completed"})
+
+    spec = WorkflowSpec(name="example", description="", input_factory=lambda context: {"rows": context.rows})
+    mocker.patch.object(real, "get_enabled_workflow_spec", return_value=spec)
+    monkeypatch.setattr(settings, "TEMPORAL_WORKFLOW_MAX_RESULT_ROWS", 2)
+    received: list = []
+
+    @activity.defn(name="normalize_code_workflow_output")
+    async def normalize(value: CodeWorkflowOutputRequest) -> ConfiguredActivityOutput:
+        received.append(value.value)
+        return await _normalize_code(value)
+
+    _recorded_results.clear()
+    result = await _execute(_load_empty_code, three_rows, real.build_code_workflow_input, normalize, _record_capturing)
+
+    # The child got the bare input, not the report around it.
+    assert received == [{"status": "child-completed", "rows": [{"id": 0}, {"id": 1}]}]
+    assert result["status"] == "completed_with_errors"
+    child = result["activity_results"][-1]
+    assert child["output"] == "child"
+    assert child["rows_dropped"][0]["dropped"] == 1
+    assert _recorded_results[-1]["status"] == "success_with_errors"

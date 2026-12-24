@@ -56,6 +56,7 @@ from reporting.temporal_workflows import (
     get_enabled_workflow_spec,
     get_workflow_spec,
 )
+from reporting.temporal_workflows.row_limits import dropped_rows, is_chosen_limit, report_dropped
 from reporting.temporal_workflows.shared import (
     WORKFLOW_CONFIG_ERROR,
     AgentChatInput,
@@ -292,6 +293,13 @@ async def execute_configured_query(input: ConfiguredQueryInput) -> ConfiguredAct
     if row_truncated and "row_limit" not in bounds["truncated_reasons"]:
         bounds["truncated"] = True
         bounds["truncated_reasons"].insert(0, "row_limit")
+    dropped = dropped_rows(
+        bounds,
+        max_rows=input.max_rows,
+        max_bytes=input.max_bytes,
+        chosen=is_chosen_limit(input.max_rows),
+        more_rows=row_truncated,
+    )
     return ConfiguredActivityOutput(
         output_id=input.output_id,
         value=bounded,
@@ -300,6 +308,7 @@ async def execute_configured_query(input: ConfiguredQueryInput) -> ConfiguredAct
             "row_count": len(bounded),
             "truncated": bounds["truncated"],
             "truncated_reasons": bounds["truncated_reasons"],
+            **report_dropped(dropped, what="the query's result", name=input.output_id),
         },
     )
 
@@ -316,13 +325,24 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
             non_retryable=True,
         ) from None
     input_value = input.input_value
+    reported: dict[str, Any] = {}
     if isinstance(input_value, list):
         configured_max_rows = input.parameters.get("max_rows")
         max_rows = int(configured_max_rows) if configured_max_rows is not None else None
-        input_value, _ = bounded_json_rows(
+        input_value, input_bounds = bounded_json_rows(
             input_value,
             max_rows=max_rows,
             max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
+        )
+        reported = report_dropped(
+            dropped_rows(
+                input_bounds,
+                max_rows=max_rows,
+                max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
+                chosen=max_rows is not None and is_chosen_limit(max_rows),
+            ),
+            what="the activity's input",
+            name=input.output_id,
         )
     input_annotation = getattr(module, "activity_input_type", lambda: list[dict[str, Any]])()
     try:
@@ -350,7 +370,7 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
             f"Output from activity '{input.activity_type}' does not match its schema: {exc}",
             non_retryable=True,
         ) from exc
-    metadata: dict[str, Any] = {"status": "completed"}
+    metadata: dict[str, Any] = {"status": "completed", **reported}
     if isinstance(value, list):
         value, bounds = bounded_json_rows(
             value,
@@ -376,6 +396,11 @@ async def execute_configured_activity(input: ConfiguredActivityInput) -> Configu
 
 @activity.defn
 async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
+    """The child workflow's input.
+
+    If rows were dropped and the request asks to hear of it, a ``ConfiguredActivityOutput``
+    with that input as its value.
+    """
     spec = get_enabled_workflow_spec(input.workflow_name)
     if spec is None:
         raise ApplicationError(
@@ -383,6 +408,7 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
             non_retryable=True,
         )
     rows: list[dict[str, Any]] = []
+    reported: dict[str, Any] = {}
     if spec.requires_rows and not isinstance(input.input_value, list):
         raise ApplicationError(
             f"Workflow '{input.workflow_name}' requires a row-list input",
@@ -401,10 +427,20 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
             ]
         else:
             rows = [row for row in input.input_value if isinstance(row, dict)]
-        rows, _ = bounded_json_rows(
+        rows, bounds = bounded_json_rows(
             rows,
             max_rows=max_rows,
             max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
+        )
+        reported = report_dropped(
+            dropped_rows(
+                bounds,
+                max_rows=max_rows,
+                max_bytes=settings.WORKFLOW_RESULT_MAX_BYTES,
+                chosen=is_chosen_limit(max_rows, settings.TEMPORAL_WORKFLOW_MAX_RESULT_ROWS),
+            ),
+            what="the workflow's input",
+            name=input.output_id or input.workflow_name,
         )
     try:
         built = spec.build_input(
@@ -424,6 +460,10 @@ async def build_code_workflow_input(input: CodeWorkflowInputRequest) -> Any:
         except model_profiles.ModelProfileUnavailable as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         built.resolved_model_profile = profile.model_dump(mode="json")
+    if reported and input.report_dropped_rows:
+        return ConfiguredActivityOutput(
+            output_id=input.output_id, value=built, metadata={"status": "completed", **reported}
+        )
     return built
 
 

@@ -113,6 +113,9 @@ class CodeWorkflowInputRequest:
     workflow_name: str
     parameters: dict[str, Any]
     input_value: Any = None
+    output_id: str = ""
+    # Off for runs whose history predates it: they take the result as the input itself.
+    report_dropped_rows: bool = False
 
 
 @dataclass

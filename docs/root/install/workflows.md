@@ -65,10 +65,32 @@ Query outputs are streamed only up to the configured `max_rows`, rather than
 materializing an unbounded Neo4j result first. Row-consuming activity forms
 also expose an optional `max_rows`; when set, Seizu takes that prefix before
 validating and passing the input to the module. `WORKFLOW_RESULT_MAX_BYTES`
-adds a serialized-size bound at every activity boundary. Modules that perform
+adds a serialized-size bound at every activity boundary. See
+[Rows over the limits](#rows-over-the-limits) for what a run says when either
+drops rows. Modules that perform
 external side effects run once by default because Temporal activities are
 at-least-once; a module may opt into up to ten attempts with an
 `activity_retry_attempts()` function after making its handler idempotent.
+
+### Rows over the limits
+
+Rows of a query's result, or of an activity's input, that are over a limit are
+dropped, and the run continues with the rest. It then ends as completed with
+errors, and its [list of errors](built-in-workflows.html#run-visibility-in-the-ui)
+says which activity dropped rows, over which limit, and how many. A query stops
+reading at its limit, so for its **Max rows** the error only says that there were
+more. The Temporal worker also logs a warning.
+
+A row limit that you chose, such as 10 for a "top 10" report, is not an error. The
+activity's result still says that rows were dropped, in `rows_dropped`. These limits
+do not count as chosen:
+
+- the activity's default, and 200, the default as shipped, which the editor saves with the activity;
+- `WORKFLOW_QUERY_MAX_ROWS` or more, as no higher limit can be saved;
+- `WORKFLOW_RESULT_MAX_BYTES`.
+
+To take only the first rows without an error whatever the number, put `LIMIT` in the query.
+To take them all, raise the limits, or split the rows between workflows.
 
 **Run now** starts a Temporal execution immediately, including for a disabled
 workflow. Disabling a workflow pauses its Temporal Schedule but deliberately
@@ -161,12 +183,12 @@ workflow detail page.
 | `TEMPORAL_TASK_QUEUE` | `seizu-workflows` | Task queue shared by the action module and the worker. |
 | `TEMPORAL_WORKER_ENABLED` | `true` | Set `false` to disable the worker process. |
 | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` | `100` | Activity slots per worker process. Also the cluster-wide bound on [distributed chat plan steps](chat.md). |
-| `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` | `200` | Default **Max result rows** of an activity that runs a code-defined workflow. Excess rows are dropped. Its maximum is `WORKFLOW_QUERY_MAX_ROWS`, so keep this no higher. Set it on both the web service and the Temporal worker. |
+| `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` | `200` | Default **Max result rows** of an activity that runs a code-defined workflow. [Excess rows are dropped](#rows-over-the-limits). Its maximum is `WORKFLOW_QUERY_MAX_ROWS`, so keep this no higher. Set it on both the web service and the Temporal worker. |
 | `TEMPORAL_ENABLED_WORKFLOWS` | `""` (all) | Comma-separated allowlist of code-defined workflows exposed as top-level activity types (e.g. `cve_repo_report` to allow assessment but not remediation). The workflow editor only offers enabled workflows and dispatch refuses disabled ones. Set it on both the web service (editor) and the temporal worker (enforcement). |
 | `TEMPORAL_CHAT_ACTIVITY_TIMEOUT_SECONDS` | `600` | Default AI chat activity timeout (per repository for `cve_repo_report`; the default for `agent_chat`'s `timeout_minutes`). |
 | `WORKFLOW_ACTIVITY_MODULES` | SQS, Slack, StatsD | Comma-separated Python import locations for activities hosted by the worker. |
-| `WORKFLOW_QUERY_MAX_ROWS` | `200` | The highest row limit an activity can be saved with, except `agent_chat`, whose **Max input rows** has no maximum. Also the default **Max rows** of a query. Excess rows are dropped. Set it on both the web service, which refuses higher values, and the Temporal worker. |
-| `WORKFLOW_RESULT_MAX_BYTES` | `1000000` | Cap on the serialized size of an activity result. |
+| `WORKFLOW_QUERY_MAX_ROWS` | `200` | The highest row limit an activity can be saved with, except `agent_chat`, whose **Max input rows** has no maximum. Also the default **Max rows** of a query. [Excess rows are dropped](#rows-over-the-limits). Set it on both the web service, which refuses higher values, and the Temporal worker. |
+| `WORKFLOW_RESULT_MAX_BYTES` | `1000000` | Cap on the serialized size of an activity's result or input. [Excess rows are dropped](#rows-over-the-limits). |
 | `WORKFLOW_WATCH_POLL_SECONDS` | `20` | Interval between SyncMetadata watch polls. |
 | `WORKFLOW_RECONCILE_SECONDS` | `30` | Interval between schedule reconciliation passes. |
 

@@ -524,6 +524,115 @@ async def test_execute_configured_activity_bounds_rows_before_module(mocker):
     assert action.action_config == {"log_attrs": ["id"]}
 
 
+def _limits(monkeypatch, *, maximum=200, default=200, max_bytes=1_000_000):
+    monkeypatch.setattr("reporting.settings.WORKFLOW_QUERY_MAX_ROWS", maximum)
+    monkeypatch.setattr("reporting.settings.TEMPORAL_WORKFLOW_MAX_RESULT_ROWS", default)
+    monkeypatch.setattr("reporting.settings.WORKFLOW_RESULT_MAX_BYTES", max_bytes)
+
+
+async def _run_query(mocker, rows, *, more, **limits):
+    mocker.patch(
+        "reporting.temporal_workflows.activities.run_query_bounded_with_retry",
+        mocker.AsyncMock(return_value=(rows, more)),
+    )
+    result = await execute_configured_query(ConfiguredQueryInput(output_id="images", cypher="RETURN 1", **limits))
+    return result.metadata
+
+
+async def test_a_query_that_had_more_rows_completes_with_errors(mocker, monkeypatch, caplog):
+    _limits(monkeypatch, maximum=2)
+    rows = [{"id": 1}, {"id": 2}]
+
+    metadata = await _run_query(mocker, rows, more=False, max_rows=2)
+    assert metadata["status"] == "completed"
+    assert "rows_dropped" not in metadata
+
+    metadata = await _run_query(mocker, rows, more=True, max_rows=2)
+    assert metadata["status"] == "completed_with_errors"
+    [dropped] = metadata["rows_dropped"]
+    assert (dropped["limit"], dropped["dropped"]) == ("row_limit", None)
+    assert dropped["message"] == "More rows of the query's result were dropped: over its limit of 2 rows"
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "images" in caplog.text
+
+
+async def test_a_chosen_row_limit_is_reported_without_an_error(mocker, monkeypatch, caplog):
+    _limits(monkeypatch, maximum=1000)
+    metadata = await _run_query(mocker, [{"id": 1}], more=True, max_rows=1)
+    assert metadata["status"] == "completed"
+    assert metadata["rows_dropped"][0]["intended"] is True
+    assert not [record for record in caplog.records if record.levelname == "WARNING"]
+
+    # Saved by the editor when it was the default, before the settings were raised.
+    metadata = await _run_query(mocker, [{"id": 1}] * 200, more=True, max_rows=200)
+    assert metadata["status"] == "completed_with_errors"
+
+
+async def test_the_byte_limit_is_an_error_beside_a_chosen_row_limit(mocker, monkeypatch):
+    _limits(monkeypatch)
+    metadata = await _run_query(mocker, [{"id": "x" * 40}] * 3, more=True, max_rows=3, max_bytes=60)
+    assert metadata["status"] == "completed_with_errors"
+    assert [(entry["limit"], entry["dropped"], entry["intended"]) for entry in metadata["rows_dropped"]] == [
+        ("row_limit", None, True),
+        ("byte_limit", 2, False),
+    ]
+
+
+async def test_build_code_workflow_input_reports_dropped_rows(mocker, monkeypatch):
+    _limits(monkeypatch, maximum=1000, default=2)
+    mocker.patch(
+        "reporting.temporal_workflows.activities.get_enabled_workflow_spec",
+        return_value=WorkflowSpec(name="example", description="", input_factory=lambda context: context.rows),
+    )
+    request = CodeWorkflowInputRequest(
+        workflow_id="workflow-1",
+        creator_user_id="user-1",
+        workflow_name="example",
+        parameters={"query_return_attribute": ""},
+        input_value=[{"id": 1}, {"id": 2}, {"id": 3}],
+        output_id="scan",
+    )
+    # What a run started before this was reported expects.
+    assert await build_code_workflow_input(request) == [{"id": 1}, {"id": 2}]
+
+    request.report_dropped_rows = True
+    built = await build_code_workflow_input(request)
+    assert built.value == [{"id": 1}, {"id": 2}]
+    assert built.metadata["status"] == "completed_with_errors"
+    [dropped] = built.metadata["rows_dropped"]
+    assert dropped["message"] == "1 row of the workflow's input was dropped: over its limit of 2 rows"
+
+    request.parameters["max_rows"] = 1
+    built = await build_code_workflow_input(request)
+    assert built.metadata["status"] == "completed"
+    assert built.metadata["rows_dropped"][0]["dropped"] == 2
+
+    request.parameters["max_rows"] = 3
+    assert await build_code_workflow_input(request) == request.input_value
+
+
+async def test_execute_configured_activity_reports_dropped_input(mocker, monkeypatch):
+    from reporting.temporal_workflows.shared import ConfiguredActivityInput
+
+    _limits(monkeypatch, max_bytes=30)
+    mocker.patch(
+        "reporting.temporal_workflows.activities.scheduled_query_modules.get_module",
+        return_value=SimpleNamespace(handle_results=mocker.AsyncMock(return_value={})),
+    )
+
+    async def run(parameters):
+        value = ConfiguredActivityInput("workflow-1", "log", "logged", parameters, [{"id": 1}] * 5)
+        return (await execute_configured_activity(value)).metadata
+
+    metadata = await run({})
+    assert metadata["status"] == "completed_with_errors"
+    assert [(entry["limit"], entry["dropped"]) for entry in metadata["rows_dropped"]] == [("byte_limit", 3)]
+    metadata = await run({"max_rows": 1})
+    assert metadata["status"] == "completed"
+    assert metadata["rows_dropped"][0]["dropped"] == 4
+    assert metadata["rows_dropped"][0]["message"].endswith("over its limit of 1 row")
+
+
 async def test_record_configured_workflow_result(mocker):
     record = mocker.patch(
         "reporting.temporal_workflows.activities.report_store.record_scheduled_query_result",

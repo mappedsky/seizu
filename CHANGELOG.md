@@ -46,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A workflow run that drops rows over its limits says so** (#463). It ended as completed, so
+  `trivy_image_scan` could leave images unscanned without a sign. It now ends as completed with errors, which
+  say which activity dropped rows, over which limit, and how many if that is known. A row limit chosen for the
+  activity, such as 10 for a "top 10" report, is not an error. See
+  [Rows over the limits](docs/root/install/workflows.md#rows-over-the-limits).
 - **Workflow row limits can be raised in the Docker Compose stack.** `docker-compose.yml` passed
   `WORKFLOW_QUERY_MAX_ROWS` to the Temporal worker only, so the web app still refused more than 200 rows. It now
   passes that and `TEMPORAL_WORKFLOW_MAX_RESULT_ROWS` to both, and `WORKFLOW_RESULT_MAX_BYTES` to the worker.
