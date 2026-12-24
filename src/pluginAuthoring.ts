@@ -83,7 +83,6 @@ export interface PluginSkillExtension {
 
 export interface SeizuPluginExtension {
   skills: Record<string, PluginSkillExtension>;
-  legacySkillsetProjection?: boolean;
 }
 
 export interface PluginManifest {

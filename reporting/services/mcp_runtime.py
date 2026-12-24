@@ -149,8 +149,6 @@ _CHAT_SAFE_PERMISSIONS: frozenset[str] = frozenset(
         Permission.TOOLSETS_READ.value,
         Permission.TOOLS_READ.value,
         Permission.TOOLS_CALL.value,
-        Permission.SKILLSETS_READ.value,
-        Permission.SKILLS_READ.value,
         Permission.SKILLS_RENDER.value,
         Permission.PLUGINS_READ.value,
         Permission.SCHEDULED_QUERIES_READ.value,
@@ -989,13 +987,6 @@ async def list_prompts_for_user(
                 include_chat_only=gate_permission == Permission.CHAT_SKILLS_CALL,
             )
             tool_names = {tool.name for tool in available_tools}
-        # A plugin owns its namespaced prompt even when one of its declared
-        # dependencies is unavailable. Rendering resolves plugins before the
-        # legacy projection, so exposing the legacy prompt here would advertise
-        # a prompt that cannot be rendered with the same name.
-        plugin_prompt_names = {
-            f"{plugin_skill_item.plugin_id}__{plugin_skill_item.skill_id}" for plugin_skill_item in plugin_skills
-        }
         for plugin_skill_item in plugin_skills:
             tools_required, missing = _resolve_plugin_allowed_tools(plugin_skill_item, tool_names)
             if missing:
@@ -1019,34 +1010,6 @@ async def list_prompts_for_user(
                             required=parameter.required and parameter.default is None,
                         )
                         for parameter in plugin_skill_item.parameters
-                    ],
-                )
-            )
-        enabled_skills = await report_store.list_enabled_skills()
-        for legacy_skill in enabled_skills:
-            if f"{legacy_skill.skillset_id}__{legacy_skill.skill_id}" in plugin_prompt_names:
-                continue
-            prompts.append(
-                Prompt(
-                    name=f"{legacy_skill.skillset_id}__{legacy_skill.skill_id}",
-                    title=legacy_skill.name,
-                    description=_skill_prompt_description(legacy_skill),
-                    # Carried on the listing so a caller can honour the author's
-                    # declaration without a second store read. The attribute is
-                    # `meta`, aliased to the wire's `_meta`.
-                    meta={
-                        SKILL_TOOLS_META_KEY: list(legacy_skill.tools_required or ()),
-                        SKILL_ID_META_KEY: f"{legacy_skill.skillset_id}__{legacy_skill.skill_id}",
-                        SKILL_NAME_META_KEY: legacy_skill.name,
-                        SKILL_VERSION_META_KEY: legacy_skill.current_version,
-                    },
-                    arguments=[
-                        PromptArgument(
-                            name=p.name,
-                            description=p.description or None,
-                            required=p.required and p.default is None,
-                        )
-                        for p in legacy_skill.parameters
                     ],
                 )
             )
@@ -1176,40 +1139,7 @@ async def _get_prompt_core(
             if parsed_name and report_store.is_initialized()
             else None
         )
-        target_skill: Any = None
-        tools_required: list[str] = []
-        if plugin_skill is not None:
-            available_tools = await list_tools_for_user(
-                current_user,
-                permissions=perms,
-                chat_safe_only=gate_permission == Permission.CHAT_SKILLS_CALL,
-                include_chat_only=gate_permission == Permission.CHAT_SKILLS_CALL,
-            )
-            tools_required, missing = _resolve_plugin_allowed_tools(
-                plugin_skill, {tool.name for tool in available_tools}
-            )
-            if missing:
-                return (
-                    GetPromptResult(
-                        description="Skill dependencies unavailable",
-                        messages=[
-                            PromptMessage(
-                                role="user",
-                                content=TextContent(
-                                    type="text",
-                                    text=f"Skill '{name}' is unavailable because required tools are missing",
-                                ),
-                            )
-                        ],
-                    ),
-                    ChatBlockReason.NOT_AVAILABLE,
-                    (),
-                )
-            target_skill = plugin_skill
-        if target_skill is None:
-            target_skill = await report_store.get_enabled_skill(parsed_name[0], parsed_name[1]) if parsed_name else None
-            tools_required = list(target_skill.tools_required) if target_skill else []
-        if target_skill is None:
+        if plugin_skill is None:
             return (
                 GetPromptResult(
                     description="Skill not found",
@@ -1223,16 +1153,40 @@ async def _get_prompt_core(
                 None,
                 (),
             )
+        available_tools = await list_tools_for_user(
+            current_user,
+            permissions=perms,
+            chat_safe_only=gate_permission == Permission.CHAT_SKILLS_CALL,
+            include_chat_only=gate_permission == Permission.CHAT_SKILLS_CALL,
+        )
+        tools_required, missing = _resolve_plugin_allowed_tools(plugin_skill, {tool.name for tool in available_tools})
+        if missing:
+            return (
+                GetPromptResult(
+                    description="Skill dependencies unavailable",
+                    messages=[
+                        PromptMessage(
+                            role="user",
+                            content=TextContent(
+                                type="text",
+                                text=f"Skill '{name}' is unavailable because required tools are missing",
+                            ),
+                        )
+                    ],
+                ),
+                ChatBlockReason.NOT_AVAILABLE,
+                (),
+            )
         prompt, errors = render_skill_parts(
-            target_skill.parameters,
-            target_skill.template,
+            plugin_skill.parameters,
+            plugin_skill.template,
             arguments or {},
-            target_skill.triggers,
+            plugin_skill.triggers,
             tools_required,
         )
         rendered = prompt.body if prompt else None
         text = rendered if rendered is not None else json.dumps({"errors": errors}, indent=2)
-        if plugin_skill is not None and rendered is not None:
+        if rendered is not None:
             root_uri = (
                 f"seizu://plugins/{plugin_skill.plugin_id}/versions/{plugin_skill.revision}/files/"
                 f"skills/{plugin_skill.portable_name}/"
@@ -1260,7 +1214,7 @@ async def _get_prompt_core(
         texts = [text, prompt.inputs] if prompt and prompt.inputs else [text]
         return (
             GetPromptResult(
-                description=target_skill.description or target_skill.name,
+                description=plugin_skill.description or plugin_skill.title,
                 messages=[PromptMessage(role="user", content=TextContent(type="text", text=part)) for part in texts],
             ),
             None,

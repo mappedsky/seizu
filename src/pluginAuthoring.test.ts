@@ -104,7 +104,7 @@ describe('allowed-tools declarations', () => {
   // disclosed. Mirrors allowed_tool_entry in plugin_packages.py.
   it.each([
     ['graph__query', 'mcp__seizu__graph__query'],
-    ['skillsets__create_skill', 'mcp__seizu__skillsets__create_skill'],
+    ['plugins__create_skill', 'mcp__seizu__plugins__create_skill'],
     ['cve_analysis__get_cve', 'mcp__seizu__cve_analysis__get_cve'],
     ['ext__github__search_code', 'mcp__github__search_code'],
   ])('declares the catalog name %s as %s', (mcpName, expected) => {

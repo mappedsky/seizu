@@ -1275,87 +1275,6 @@
             "title": "ScheduledQueryWatchScan",
             "type": "object"
         },
-        "SkillDef": {
-            "description": "A prompt template definition within a skillset.",
-            "properties": {
-                "name": {
-                    "title": "Name",
-                    "type": "string"
-                },
-                "description": {
-                    "default": "",
-                    "title": "Description",
-                    "type": "string"
-                },
-                "template": {
-                    "title": "Template",
-                    "type": "string"
-                },
-                "parameters": {
-                    "items": {
-                        "$ref": "#/$defs/ToolParamDef"
-                    },
-                    "title": "Parameters",
-                    "type": "array"
-                },
-                "triggers": {
-                    "items": {
-                        "type": "string"
-                    },
-                    "title": "Triggers",
-                    "type": "array"
-                },
-                "tools_required": {
-                    "items": {
-                        "type": "string"
-                    },
-                    "title": "Tools Required",
-                    "type": "array"
-                },
-                "enabled": {
-                    "default": true,
-                    "title": "Enabled",
-                    "type": "boolean"
-                }
-            },
-            "required": [
-                "name",
-                "template"
-            ],
-            "title": "SkillDef",
-            "type": "object"
-        },
-        "SkillsetDef": {
-            "description": "A skillset definition for MCP prompt exposure.",
-            "properties": {
-                "name": {
-                    "title": "Name",
-                    "type": "string"
-                },
-                "description": {
-                    "default": "",
-                    "title": "Description",
-                    "type": "string"
-                },
-                "enabled": {
-                    "default": true,
-                    "title": "Enabled",
-                    "type": "boolean"
-                },
-                "skills": {
-                    "additionalProperties": {
-                        "$ref": "#/$defs/SkillDef"
-                    },
-                    "title": "Skills",
-                    "type": "object"
-                }
-            },
-            "required": [
-                "name"
-            ],
-            "title": "SkillsetDef",
-            "type": "object"
-        },
         "SpaceDef": {
             "description": "A space definition.\n\nSpaces carry no version history and no access scope, so unlike toolsets\nthere is no ``enabled`` flag and nothing to version. Membership is declared\non the report (``Report.space``), not listed here, so a report only ever\nnames its placement in one place.",
             "properties": {
@@ -1758,17 +1677,6 @@
                 "\n            .. code-block:: yaml\n\n              toolsets:\n                my-toolset:\n                  name: My Toolset\n                  description: A collection of graph tools\n                  enabled: true\n                  tools:\n                    my-tool:\n                      name: My Tool\n                      description: Counts nodes\n                      cypher: MATCH (n) RETURN count(n) AS total\n                      enabled: true\n            "
             ],
             "title": "Toolsets",
-            "type": "object"
-        },
-        "skillsets": {
-            "additionalProperties": {
-                "$ref": "#/$defs/SkillsetDef"
-            },
-            "description": "Skillset definitions for MCP prompt exposure.",
-            "examples": [
-                "\n            .. code-block:: yaml\n\n              skillsets:\n                investigations:\n                  name: Investigations\n                  description: Prompt templates for graph investigations\n                  enabled: true\n                  skills:\n                    summarize_node:\n                      name: Summarize node\n                      template: Summarize {{node_id}} for a security analyst.\n                      parameters:\n                        - name: node_id\n                          type: string\n            "
-            ],
-            "title": "Skillsets",
             "type": "object"
         },
         "plugins": {

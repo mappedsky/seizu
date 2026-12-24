@@ -50,7 +50,7 @@ def test_config_requires_a_prompt():
 
 
 def test_config_rejects_a_malformed_skill_and_bad_timeout():
-    assert "skillset__skill" in str(validate_config({"prompt": "x", "skill": "justaskill"}))
+    assert "plugin__skill" in str(validate_config({"prompt": "x", "skill": "justaskill"}))
     assert "between 1 and 120" in str(validate_config({"prompt": "x", "timeout_minutes": 0}))
     assert validate_config({"prompt": "x", "skill": "cve_response__cve_repo_assessment"}) is None
 

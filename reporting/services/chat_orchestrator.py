@@ -3434,7 +3434,7 @@ async def _run_worker_step(
 def _match_action_spec(tool_specs: list[ChatToolSpec], action_kind: str, required_action: str) -> ChatToolSpec | None:
     """Resolve a planner ``required_action`` to a concrete spec.
 
-    Names are fully qualified (``skillset__skill`` / ``toolset__tool``), but the
+    Names are fully qualified (``plugin__skill`` / ``toolset__tool``), but the
     planner often references the short id (``github_org_security_overview``). Try
     an exact match first, then a unique match on the action part after ``__``.
     """

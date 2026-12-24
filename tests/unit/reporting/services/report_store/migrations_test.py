@@ -467,3 +467,95 @@ async def test_fresh_and_upgraded_report_search_schemas_match(tmp_path):
     finally:
         await fresh.dispose()
         await upgraded.dispose()
+
+
+async def _database_at_0022(tmp_path, *statements: str):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'plugins-upgrade.db'}")
+    await run_schema_migrations(engine)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(sa.text("UPDATE alembic_version SET version_num = '0022_resource_search_vectors'"))
+            for statement in statements:
+                await conn.execute(sa.text(statement))
+    except Exception:
+        await engine.dispose()
+        raise
+    return engine
+
+
+async def test_stored_roles_move_to_plugin_permissions(tmp_path):
+    """A plugin permission needs both of the pair it replaces, so no role gains access."""
+    roles = {
+        "both": ["skillsets:read", "skills:read", "skillsets:write", "skills:write", "reports:read"],
+        "skills_only": ["skills:write", "skills:render"],
+        "already": ["plugins:read", "skillsets:read", "skills:read"],
+        "unrelated": ["reports:read"],
+    }
+    engine = await _database_at_0022(tmp_path)
+    try:
+        async with engine.begin() as conn:
+            for role_id, permissions in roles.items():
+                values = {"id": role_id, "permissions": json.dumps(permissions)}
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO roles (role_id, name, description, permissions, current_version, created_at, "
+                        "updated_at, created_by) VALUES (:id, :id, '', :permissions, 1, 't', 't', 'u')"
+                    ),
+                    values,
+                )
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO role_versions (role_id, version, name, description, permissions, created_at, "
+                        "created_by) VALUES (:id, 1, :id, '', :permissions, 't', 'u')"
+                    ),
+                    values,
+                )
+
+        await run_schema_migrations(engine)
+
+        async with engine.connect() as conn:
+            for table in ("roles", "role_versions"):
+                rows = (await conn.execute(sa.text(f"SELECT role_id, permissions FROM {table}"))).all()  # noqa: S608
+                assert {role_id: json.loads(stored) for role_id, stored in rows} == {
+                    "both": ["reports:read", "plugins:read", "plugins:write"],
+                    "skills_only": ["skills:render"],
+                    "already": ["plugins:read"],
+                    "unrelated": ["reports:read"],
+                }
+    finally:
+        await engine.dispose()
+
+
+async def test_skillset_edits_that_never_reached_a_plugin_are_kept_and_named(tmp_path, caplog):
+    plugin = (
+        "INSERT INTO plugins (plugin_id, name, description, enabled, current_revision, package_digest, "
+        "manifest, diagnostics, created_at, updated_at, created_by) "
+        "VALUES ('{0}', '{0}', '', 1, 1, 'd', 'null', '[]', 't', '2026-01-02', 'u')"
+    )
+    engine = await _database_at_0022(
+        tmp_path,
+        "CREATE TABLE skillsets (skillset_id VARCHAR PRIMARY KEY, updated_at VARCHAR)",
+        "CREATE TABLE skills (skill_id VARCHAR PRIMARY KEY, skillset_id VARCHAR, updated_at VARCHAR, template VARCHAR)",
+        "INSERT INTO skillsets VALUES ('settled', '2026-01-01'), ('diverged', '2026-01-01'), ('orphan', '2026-01-01')",
+        "INSERT INTO skills VALUES ('a', 'settled', '2026-01-01', 'x'), ('b', 'diverged', '2026-01-03', 'newest')",
+        plugin.format("settled"),
+        plugin.format("diverged"),
+        "INSERT INTO plugin_skills (plugin_id, skill_id, portable_name, title, description, template, parameters, "
+        "triggers, allowed_tools, enabled, source_path, aliases, mcp_servers, revision, package_digest, has_scripts) "
+        "VALUES ('settled', 'a', 'a', 'A', '', 't', '[]', '[]', '[\"mcp__seizu__skillsets__list\"]', 1, 's', '[]', "
+        "'{}', 1, 'd', 0)",
+    )
+    try:
+        # Alembic's own logging setup must not decide whether this is seen.
+        with caplog.at_level("WARNING"):
+            await run_schema_migrations(engine)
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert [m.split()[1] for m in messages if m.startswith("Skillset ")] == ["diverged", "orphan"]
+        assert [m.split()[1] for m in messages if m.startswith("Skill ")] == ["settled__a"]
+        async with engine.connect() as conn:
+            assert (
+                await conn.execute(sa.text("SELECT template FROM skills WHERE skill_id = 'b'"))
+            ).scalar() == "newest"
+    finally:
+        await engine.dispose()

@@ -1,6 +1,6 @@
 # CLI
 
-Seizu includes a `seizu` command-line client for managing reports, scheduled queries, MCP toolsets, MCP skillsets, and seed/export workflows through the REST API.
+Seizu includes a `seizu` command-line client for managing reports, scheduled queries, MCP toolsets, Agent Plugins, and seed/export workflows through the REST API.
 
 ## Installation
 
@@ -115,15 +115,17 @@ seizu scheduled-queries run <scheduled_query_id>
 seizu scheduled-queries delete <scheduled_query_id>
 ```
 
-For MCP toolsets and skillsets:
+For MCP toolsets and Agent Plugins:
 
 ```bash
 seizu toolsets list
 seizu toolsets tools list <toolset_id>
 seizu toolsets tools call <toolset_id> <tool_id> --arg limit=10
 
-seizu skillsets list
-seizu skillsets skills render <skillset_id> <skill_id> --args-json '{"node_id":"abc"}'
+seizu plugins list
+seizu plugins show <plugin_id>
+seizu plugins install path/to/plugin
+seizu plugins download <plugin_id> --output plugin.zip
 ```
 
 Most list and get commands support JSON output:
@@ -137,7 +139,7 @@ Run `seizu --help` or `seizu <group> --help` for the full command list.
 
 ## Seed and Export
 
-The CLI can seed model profiles, spaces, reports, scheduled queries, toolsets, skillsets, and Agent Plugin package sources from the same YAML configuration format used by the quickstart:
+The CLI can seed model profiles, spaces, reports, scheduled queries, toolsets, and Agent Plugin package sources from the same YAML configuration format used by the quickstart:
 
 ```bash
 seizu seed --config path/to/reporting-dashboard.yaml
@@ -162,11 +164,11 @@ another client are not assigned invented local filesystem paths.
 
 **Built-in MCP toolsets are skipped on export.** They ship with the application, the write path rejects
 their ids, and those ids are not valid YAML keys — so they have no place in a config describing
-user-defined state. The run prints how many were skipped. A toolset or skillset that fails to export for
+user-defined state. The run prints how many were skipped. A toolset that fails to export for
 any other reason is reported and skipped individually; it never aborts the run.
 
 When `--config` is omitted, the CLI uses `seed_file` from `~/.config/seizu/seizu.conf`, then falls back to `~/.config/seizu/reporting-dashboard.yaml`.
 
 ## Permissions
 
-CLI commands use the same RBAC permissions as the web UI and REST API. For example, `seizu-viewer` can list and read public objects, `seizu-editor` can author reports, and `seizu-admin` can manage toolsets, tools, skillsets, skills, scheduled queries, roles, and administrative objects.
+CLI commands use the same RBAC permissions as the web UI and REST API. For example, `seizu-viewer` can list and read public objects, `seizu-editor` can author reports, and `seizu-admin` can manage toolsets, tools, Agent Plugins, scheduled queries, roles, and administrative objects.

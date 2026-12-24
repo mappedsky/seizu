@@ -5,6 +5,7 @@ every report and space write leaves a row, and that a write the store refuses
 leaves none.
 """
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -266,24 +267,18 @@ async def test_every_toolset_and_tool_write_queues_what_it_changed(store):
 
 
 async def test_every_plugin_write_queues_the_plugin(store):
-    from reporting.schema.mcp_config import SkillItem, SkillsetListItem
-    from reporting.services.plugin_packages import legacy_skillset_package
+    from reporting.schema.plugins import PluginFile
+    from reporting.services.plugin_packages import PLUGIN_SCHEMA, parse_package
 
-    skillset = SkillsetListItem(
-        skillset_id="ir", name="IR", current_version=1, created_at="t", updated_at="t", created_by="u"
+    parsed = parse_package(
+        [
+            PluginFile(path="plugin.json", content=json.dumps({"$schema": PLUGIN_SCHEMA, "name": "ir"}).encode()),
+            PluginFile(
+                path="skills/review/SKILL.md",
+                content=b"---\nname: review\ndescription: Review it\n---\nReview it.",
+            ),
+        ]
     )
-    skill = SkillItem(
-        skill_id="review",
-        skillset_id="ir",
-        name="Review",
-        description="",
-        template="Review it.",
-        current_version=1,
-        created_at="t",
-        updated_at="t",
-        created_by="u",
-    )
-    parsed = legacy_skillset_package(skillset, [skill])
     await store.publish_plugin(
         parsed.plugin_id, parsed.manifest, parsed.files, list(parsed.skills), [], parsed.package_digest, "u"
     )

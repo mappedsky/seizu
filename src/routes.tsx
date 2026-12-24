@@ -31,10 +31,6 @@ const ToolsetTools = lazy(() => import('src/pages/ToolsetTools'));
 const ToolsetHistory = lazy(() => import('src/pages/ToolsetHistory'));
 const ToolEditor = lazy(() => import('src/pages/ToolEditor'));
 const ToolHistory = lazy(() => import('src/pages/ToolHistory'));
-const Skillsets = lazy(() => import('src/pages/Skillsets'));
-const SkillsetSkills = lazy(() => import('src/pages/SkillsetSkills'));
-const SkillsetHistory = lazy(() => import('src/pages/SkillsetHistory'));
-const SkillHistory = lazy(() => import('src/pages/SkillHistory'));
 const Roles = lazy(() => import('src/pages/Roles'));
 const RoleHistory = lazy(() => import('src/pages/RoleHistory'));
 const Workflows = lazy(() => import('src/pages/Workflows'));
@@ -48,6 +44,12 @@ const GraphSync = lazy(() => import('src/pages/GraphSync'));
 const ModelProfileHistory = lazy(() => import('src/pages/ModelProfileHistory'));
 const ModelProfileEditor = lazy(() => import('src/pages/ModelProfileEditor'));
 const ChatConnections = lazy(() => import('src/pages/ChatConnections'));
+
+function LegacySkillsetRedirect() {
+  const { pluginId, '*': rest = '' } = useParams();
+  const page = rest.endsWith('history') ? 'history' : 'edit';
+  return <Navigate replace to={`/app/plugins/${pluginId}/${page}`} />;
+}
 
 function LegacyWorkflowRedirect({ history = false }: { history?: boolean }) {
   const { id } = useParams();
@@ -120,16 +122,12 @@ const routes = [
         path: 'toolsets/:toolsetId/tools/:toolId/history',
         element: <ToolHistory />,
       },
-      { path: 'skillsets', element: <Skillsets /> },
       { path: 'plugins', element: <Plugins /> },
       { path: 'plugins/:pluginId/edit', element: <PluginEditor /> },
       { path: 'plugins/:pluginId/history', element: <PluginHistory /> },
-      { path: 'skillsets/:skillsetId/skills', element: <SkillsetSkills /> },
-      { path: 'skillsets/:skillsetId/history', element: <SkillsetHistory /> },
-      {
-        path: 'skillsets/:skillsetId/skills/:skillId/history',
-        element: <SkillHistory />,
-      },
+      // Links saved from releases that had skillsets.
+      { path: 'skillsets', element: <Navigate replace to="/app/plugins" /> },
+      { path: 'skillsets/:pluginId/*', element: <LegacySkillsetRedirect /> },
       { path: 'roles', element: <Roles /> },
       { path: 'roles/:roleId/history', element: <RoleHistory /> },
       { path: 'model-profiles', element: <ModelProfiles /> },

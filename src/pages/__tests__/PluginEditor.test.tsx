@@ -37,12 +37,9 @@ const manifest = {
   description: 'Security review skills',
   extensions: {
     'com.mappedsky.seizu': {
-      skillsetId: 'security_review',
       skills: {
         'review-repository': {
-          skillId: 'review_repository',
           title: 'Review repository',
-          enabled: true,
           triggers: ['review repository'],
           parameters: [],
           aliases: [],

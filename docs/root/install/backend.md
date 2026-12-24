@@ -181,7 +181,7 @@ Seizu uses Role-Based Access Control (RBAC) to restrict API and MCP access. Ever
 |------|-------------|
 | **seizu-viewer** | Read reports and dashboard. No ad-hoc query console or query history access. |
 | **seizu-editor** | All Viewer capabilities + create/edit/delete reports, set default dashboard |
-| **seizu-admin** | All Editor capabilities + manage toolsets, tools, skillsets, skills, scheduled queries, and user-defined roles |
+| **seizu-admin** | All Editor capabilities + manage toolsets, tools, Agent Plugins, scheduled queries, and user-defined roles |
 
 #### Role claim
 

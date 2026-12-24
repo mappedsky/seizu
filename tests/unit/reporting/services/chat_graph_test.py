@@ -641,7 +641,7 @@ async def test_chat_graph_filters_unexecuted_tool_calls_from_next_context(mocker
                 yield AIMessageChunk(
                     content="",
                     tool_calls=[
-                        _tool_call("skillsets__list", {}, "call_1"),
+                        _tool_call("plugins__list", {}, "call_1"),
                         _tool_call("toolsets__list", {}, "call_2"),
                     ],
                 )
@@ -657,7 +657,7 @@ async def test_chat_graph_filters_unexecuted_tool_calls_from_next_context(mocker
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
         return_value=[
-            Tool(name="skillsets__list", description="List skillsets", input_schema={"type": "object"}),
+            Tool(name="plugins__list", description="List plugins", input_schema={"type": "object"}),
             Tool(name="toolsets__list", description="List toolsets", input_schema={"type": "object"}),
         ],
     )
@@ -1718,8 +1718,8 @@ async def test_chat_graph_repeated_tool_fallback_does_not_rerun_or_dump_internal
 
     fake_model = _ToolCallingFakeModel(
         [
-            AIMessage(content="", tool_calls=[_tool_call("skillsets__list", {})]),
-            AIMessage(content="", tool_calls=[_tool_call("skillsets__list", {})]),
+            AIMessage(content="", tool_calls=[_tool_call("plugins__list", {})]),
+            AIMessage(content="", tool_calls=[_tool_call("plugins__list", {})]),
         ]
     )
 
@@ -1729,11 +1729,11 @@ async def test_chat_graph_repeated_tool_fallback_does_not_rerun_or_dump_internal
     mocker.patch("reporting.services.chat_graph.mcp_runtime.list_prompts_for_user", return_value=[])
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
-        return_value=[Tool(name="skillsets__list", description="List skillsets", input_schema={"type": "object"})],
+        return_value=[Tool(name="plugins__list", description="List plugins", input_schema={"type": "object"})],
     )
     call_tool = mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.call_tool_for_chat",
-        return_value=ChatActionOutcome(text='{"skillsets": []}'),
+        return_value=ChatActionOutcome(text='{"plugins": []}'),
     )
     graph = chat_graph.build_chat_graph(MemorySaver())
     config = {"configurable": {"thread_id": "thread-repeat-tool-fallback", "current_user": _user()}}
@@ -1748,10 +1748,10 @@ async def test_chat_graph_repeated_tool_fallback_does_not_rerun_or_dump_internal
     ]
 
     streamed = "".join(chunk["content"] for chunk in chunks if chunk.get("kind") == "token")
-    assert "Running tool `skillsets__list`..." not in streamed
+    assert "Running tool `plugins__list`..." not in streamed
     assert "repeatedly requested the same internal action" in streamed
     assert "Use this result as evidence" not in streamed
-    assert '{"skillsets": []}' not in streamed
+    assert '{"plugins": []}' not in streamed
     assert call_tool.await_count == 1
     state = await graph.aget_state(config)
     assert has_tag(state.values["messages"][-1], MessageTag.BROKEN)
@@ -1864,10 +1864,10 @@ async def test_chat_graph_empty_response_fallback_preserves_last_action_result(m
 async def test_chat_tool_create_already_exists_is_idempotent_success(mocker):
     request = chat_graph.ToolCallRequest(
         id="call_1",
-        name="skillsets__create_skill",
-        arguments={"skillset_id": "github", "skill_id": "overview"},
+        name="plugins__create_skill",
+        arguments={"plugin_id": "github", "skill_id": "overview"},
         spec=chat_graph.ChatToolSpec(
-            name="skillsets__create_skill",
+            name="plugins__create_skill",
             kind="tool",
             description="Create a skill",
             input_schema={"type": "object"},
@@ -2268,11 +2268,11 @@ async def test_resume_confirmation_tool_error_does_not_ask_model_to_reapply(mock
             "user_id": "user-1",
             "source": "chat",
             "session_key": "thread-tool-error",
-            "tool_name": "skillsets__create_skill",
+            "tool_name": "plugins__create_skill",
             "action": "create_skill",
             "resource_type": "skill",
             "resource_id": "attack_path_tracing/demo",
-            "arguments": {"skillset_id": "attack_path_tracing", "skill_id": "demo"},
+            "arguments": {"plugin_id": "attack_path_tracing", "skill_id": "demo"},
             "arguments_hash": "hash-1",
             "status": "approved",
             "created_at": "2024-01-01T00:00:00+00:00",

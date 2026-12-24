@@ -45,9 +45,6 @@ one of those roles may read its data. Seizu records who confirmed it and when.
 | Remediations | `SeizuRemediation` | Each remediation pull request's repository, number, URL, state, package and versions, and CVE ids, linked to the repository, the CVE findings, the workflow that opened it and any pull request that superseded it |
 | Image scans | `SeizuTrivyImageScan` | How the last Trivy scan of each image ended (`completed`, `failed` or `refused`) and when, with its digest and name, and the time and number of vulnerabilities by severity of the last completed scan, linked to the image |
 
-The Skills dataset reads agent plugins, so skills of legacy skillsets are included through the
-package each skillset is published as.
-
 ## Querying synced nodes
 
 Every synced node belongs to one Seizu installation, represented by a `SeizuInstance` node with a

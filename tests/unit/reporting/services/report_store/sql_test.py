@@ -21,11 +21,10 @@ from sqlalchemy.pool import StaticPool
 from reporting import settings
 from reporting.schema.chat import CHAT_TURN_MAX_BATCH_BYTES, ChatTurnCommand
 from reporting.schema.confirmations import ActionConfirmation
-from reporting.schema.mcp_config import SkillItem, SkillsetListItem, SkillsetVersion, SkillVersion
 from reporting.schema.plugins import PluginFile
 from reporting.schema.report_config import ReportAccess, ReportListItem, ReportVersion, User
 from reporting.schema.space_config import SpaceConflictError, SpaceDeleteResult, SubspaceItem, SubspaceOrderError
-from reporting.services.plugin_packages import legacy_skillset_package
+from reporting.services.plugin_packages import PLUGIN_SCHEMA, ParsedPlugin, parse_package
 from reporting.services.report_store import sql as sql_module
 from reporting.services.report_store.base import PluginRevisionConflict
 from reporting.services.report_store.sql import SQLModelReportStore
@@ -154,8 +153,8 @@ async def test_initialize_creates_tables(mocker):
     assert "dashboard_pointer" in table_names
     assert "reports" in table_names
     assert "users" in table_names
-    assert "skillsets" in table_names
-    assert "skills" in table_names
+    assert "plugins" in table_names
+    assert "skillsets" not in table_names
     await engine.dispose()
 
 
@@ -2552,147 +2551,6 @@ async def test_get_role_version_not_found(store):
 
 
 # ---------------------------------------------------------------------------
-# Skillsets and skills
-# ---------------------------------------------------------------------------
-
-
-async def test_skillset_and_skill_crud(store):
-    assert await store.list_skillsets() == []
-    assert await store.get_skillset("ss1") is None
-    assert (
-        await store.update_skillset(
-            skillset_id="missing",
-            name="Missing",
-            description="",
-            enabled=True,
-            updated_by="u2",
-        )
-        is None
-    )
-    assert await store.delete_skillset("missing") is False
-    assert await store.list_skillset_versions("missing") == []
-    assert await store.get_skillset_version("missing", 1) is None
-
-    skillset = await store.create_skillset(
-        skillset_id="ss1",
-        name="Skillset",
-        description="desc",
-        enabled=True,
-        created_by="u1",
-    )
-    assert isinstance(skillset, SkillsetListItem)
-    assert skillset.current_version == 1
-    assert (await store.list_skillsets())[0].skillset_id == "ss1"
-    assert (await store.get_skillset("ss1")).name == "Skillset"
-
-    updated_skillset = await store.update_skillset(
-        skillset_id="ss1",
-        name="Updated",
-        description="new",
-        enabled=False,
-        updated_by="u2",
-        comment="v2",
-    )
-    assert updated_skillset is not None
-    assert updated_skillset.current_version == 2
-    versions = await store.list_skillset_versions("ss1")
-    assert len(versions) == 2
-    assert isinstance(versions[0], SkillsetVersion)
-    assert versions[0].version == 2
-    assert (await store.get_skillset_version("ss1", 1)).version == 1
-
-    assert (
-        await store.create_skill(
-            skillset_id="missing",
-            skill_id="sk_missing",
-            name="Missing",
-            description="",
-            template="x",
-            parameters=[],
-            triggers=[],
-            tools_required=[],
-            enabled=True,
-            created_by="u1",
-        )
-        is None
-    )
-    assert await store.list_skills("ss1") == []
-    assert await store.get_skill("sk1") is None
-    assert (
-        await store.update_skill(
-            skill_id="missing",
-            name="Missing",
-            description="",
-            template="x",
-            parameters=[],
-            triggers=[],
-            tools_required=[],
-            enabled=True,
-            updated_by="u2",
-        )
-        is None
-    )
-    assert await store.delete_skill("missing") is False
-    assert await store.list_skill_versions("missing") == []
-    assert await store.get_skill_version("missing", 1) is None
-    assert await store.list_enabled_skills() == []
-    assert await store.get_enabled_skill("ss1", "sk1") is None
-
-    await store.update_skillset(
-        skillset_id="ss1",
-        name="Updated",
-        description="new",
-        enabled=True,
-        updated_by="u2",
-    )
-    skill = await store.create_skill(
-        skillset_id="ss1",
-        skill_id="sk1",
-        name="Skill",
-        description="desc",
-        template="Hello {{topic}}",
-        parameters=[{"name": "topic", "type": "string", "required": True}],
-        triggers=["say hello"],
-        tools_required=["toolset__tool"],
-        enabled=True,
-        created_by="u1",
-    )
-    assert isinstance(skill, SkillItem)
-    assert skill.parameters[0].name == "topic"
-    assert skill.triggers == ["say hello"]
-    assert (await store.list_skills("ss1"))[0].skill_id == "sk1"
-    assert (await store.get_skill("sk1")).tools_required == ["toolset__tool"]
-    assert (await store.list_enabled_skills())[0].skill_id == "sk1"
-    assert (await store.get_enabled_skill("ss1", "sk1")).skill_id == "sk1"
-
-    updated_skill = await store.update_skill(
-        skill_id="sk1",
-        name="Skill v2",
-        description="new",
-        template="Hello {{topic}} again",
-        parameters=[{"name": "topic", "type": "string", "required": True}],
-        triggers=[],
-        tools_required=[],
-        enabled=False,
-        updated_by="u2",
-        comment="v2",
-    )
-    assert updated_skill is not None
-    assert updated_skill.current_version == 2
-    assert await store.list_enabled_skills() == []
-    assert await store.get_enabled_skill("ss1", "sk1") is None
-    skill_versions = await store.list_skill_versions("sk1")
-    assert len(skill_versions) == 2
-    assert isinstance(skill_versions[0], SkillVersion)
-    assert skill_versions[0].version == 2
-    assert (await store.get_skill_version("sk1", 1)).version == 1
-    assert await store.delete_skill("sk1") is True
-    assert await store.get_skill("sk1") is None
-    assert await store.delete_skillset("ss1") is True
-    assert await store.get_skillset("ss1") is None
-
-
-# ---------------------------------------------------------------------------
 # Spaces
 # ---------------------------------------------------------------------------
 
@@ -3189,27 +3047,22 @@ async def test_delete_space_never_deletes_a_report(store):
     assert await store.get_report_metadata(report.report_id) is not None
 
 
+def _skill_package(plugin_id: str, skill_id: str, template: str = "Review it.") -> ParsedPlugin:
+    name = skill_id.replace("_", "-")
+    manifest = {"$schema": PLUGIN_SCHEMA, "name": plugin_id.replace("_", "-"), "version": "1.0.0"}
+    return parse_package(
+        [
+            PluginFile(path="plugin.json", content=json.dumps(manifest).encode()),
+            PluginFile(
+                path=f"skills/{name}/SKILL.md",
+                content=f"---\nname: {name}\ndescription: Review one alert\n---\n{template}".encode(),
+            ),
+        ]
+    )
+
+
 async def test_plugin_publish_is_versioned_and_content_addressed(store):
-    skillset = SkillsetListItem(
-        skillset_id="incident_response",
-        name="Incident response",
-        current_version=1,
-        created_at="2026-01-01T00:00:00+00:00",
-        updated_at="2026-01-01T00:00:00+00:00",
-        created_by="u1",
-    )
-    skill = SkillItem(
-        skill_id="review_alert",
-        skillset_id=skillset.skillset_id,
-        name="Review alert",
-        description="Review one alert",
-        template="Review it.",
-        current_version=1,
-        created_at=skillset.created_at,
-        updated_at=skillset.updated_at,
-        created_by="u1",
-    )
-    parsed = legacy_skillset_package(skillset, [skill])
+    parsed = _skill_package("incident_response", "review_alert")
     indexed_skills = [parsed.skills[0].model_copy(update={"has_scripts": True})]
     first = await store.publish_plugin(
         parsed.plugin_id,
@@ -3264,44 +3117,8 @@ async def test_plugin_publish_is_versioned_and_content_addressed(store):
     assert await store.read_plugin_blob("other_plugin", digest) is None
 
 
-async def test_legacy_plugin_projection_takes_postgres_startup_lock(mocker):
-    store = SQLModelReportStore()
-    connection = mocker.AsyncMock()
-    transaction = mocker.AsyncMock()
-    transaction.__aenter__.return_value = connection
-    engine = mocker.MagicMock()
-    engine.dialect.name = "postgresql"
-    engine.begin.return_value = transaction
-    mocker.patch.object(sql_module, "_get_engine", return_value=engine)
-    mocker.patch.object(store, "list_skillsets", new=mocker.AsyncMock(return_value=[object()]))
-    migrate = mocker.patch.object(store, "_migrate_legacy_skillsets_unlocked", new=mocker.AsyncMock())
-
-    await store._migrate_legacy_skillsets()  # noqa: SLF001
-
-    lock_sql = str(connection.execute.await_args.args[0])
-    assert "pg_advisory_xact_lock" in lock_sql
-    assert "seizu-plugin-legacy-migration" in lock_sql
-    migrate.assert_awaited_once_with()
-
-
-async def test_legacy_plugin_projection_skips_the_lock_with_no_legacy_skillsets(mocker):
-    """Every worker runs startup on every boot; the settled case costs one query."""
-    store = SQLModelReportStore()
-    engine = mocker.MagicMock()
-    engine.dialect.name = "postgresql"
-    mocker.patch.object(sql_module, "_get_engine", return_value=engine)
-    mocker.patch.object(store, "list_skillsets", new=mocker.AsyncMock(return_value=[]))
-    migrate = mocker.patch.object(store, "_migrate_legacy_skillsets_unlocked", new=mocker.AsyncMock())
-
-    await store._migrate_legacy_skillsets()  # noqa: SLF001
-
-    engine.begin.assert_not_called()
-    migrate.assert_not_awaited()
-
-
 async def test_deleting_a_plugin_collects_its_orphaned_blobs(store):
     """Content-addressed blobs are shared, so they are collected, not cascaded."""
-    from reporting.services.plugin_packages import parse_package
 
     def package(plugin_id: str, body: str) -> object:
         manifest = {
@@ -3340,7 +3157,6 @@ async def test_deleting_a_plugin_collects_its_orphaned_blobs(store):
 
 async def test_republishing_a_plugin_keeps_operator_skill_enablement(store):
     """AGT-041: whether a skill is on is the operator's, not the package's."""
-    from reporting.services.plugin_packages import parse_package
 
     def package(body: str) -> object:
         manifest = {
@@ -3551,163 +3367,6 @@ async def test_model_profile_default_cannot_be_disabled_without_replacement(stor
             _model_profile_data(enabled=False, is_default=True),
             "admin",
         )
-
-
-async def test_a_legacy_skill_write_projects_dependencies_the_resolver_can_read(store):
-    """A legacy skill's `tools_required` survives the trip through a package.
-
-    The legacy record is the source of truth and the package is derived, so a
-    write is only correct if what the projection serializes is what the skill
-    resolver reads back. It was not: bare names were written and read as the
-    consuming client's own built-ins, leaving the rendered skill with no tools.
-    """
-    from reporting.services import mcp_runtime
-    from reporting.services import report_store as report_store_module
-
-    with patch.object(report_store_module, "get_store", return_value=store):
-        await report_store_module.create_skillset("skill_authoring", "Authoring", "d", True, "u1")
-        await report_store_module.create_skill(
-            "skill_authoring",
-            "authoring_workflow",
-            "Authoring workflow",
-            "Create or update a skill",
-            "Do the work.",
-            [],
-            [],
-            ["skillsets__create_skill", "graph__validate_query"],
-            True,
-            "u1",
-        )
-
-    projected = await store.get_enabled_plugin_skill("skill_authoring", "authoring_workflow")
-    assert projected.allowed_tools == [
-        "mcp__seizu__skillsets__create_skill",
-        "mcp__seizu__graph__validate_query",
-    ]
-
-    resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(  # noqa: SLF001
-        projected,
-        {"skillsets__create_skill", "graph__validate_query"},
-    )
-    assert resolved == ["skillsets__create_skill", "graph__validate_query"]
-    assert missing == []
-
-    # The legacy view keeps the bare names its own consumers expect.
-    assert (await store.get_skill("authoring_workflow")).tools_required == [
-        "skillsets__create_skill",
-        "graph__validate_query",
-    ]
-
-
-async def test_startup_reconciles_a_projection_serialized_by_an_older_release(store):
-    """Startup republishes a projection whose serialization has since changed.
-
-    Only creating the missing ones left every deployment that had already
-    migrated stuck on whatever the old release wrote, with no path to the fix
-    short of editing each skill by hand.
-    """
-    from reporting.services.plugin_packages import parse_package
-
-    skillset = await store.create_skillset(
-        skillset_id="skill_authoring",
-        name="Authoring",
-        description="d",
-        enabled=True,
-        created_by="u1",
-    )
-    await store.create_skill(
-        skillset_id="skill_authoring",
-        skill_id="authoring_workflow",
-        name="Authoring workflow",
-        description="Create or update a skill",
-        template="Do the work.",
-        parameters=[],
-        triggers=[],
-        tools_required=["skillsets__create_skill"],
-        enabled=True,
-        created_by="u1",
-    )
-
-    # Stand in for a package an older release serialized: identical but for the
-    # unqualified dependency it used to write.
-    current = legacy_skillset_package(skillset, await store.list_skills("skill_authoring"))
-    stale_files = [
-        PluginFile(
-            path=item.path,
-            content=item.content.replace(b"mcp__seizu__skillsets__create_skill", b"skillsets__create_skill"),
-            media_type=item.media_type,
-        )
-        for item in current.files
-    ]
-    stale = parse_package(stale_files)
-    assert stale.skills[0].allowed_tools == ["skillsets__create_skill"]
-    published = await store.publish_plugin(
-        stale.plugin_id,
-        stale.manifest,
-        stale.files,
-        stale.skills,
-        [],
-        stale.package_digest,
-        "u1",
-    )
-
-    await store._migrate_legacy_skillsets_unlocked()  # noqa: SLF001
-
-    healed = await store.get_plugin("skill_authoring")
-    assert healed.current_revision == published.current_revision + 1
-    skill = await store.get_enabled_plugin_skill("skill_authoring", "authoring_workflow")
-    assert skill.allowed_tools == ["mcp__seizu__skillsets__create_skill"]
-
-    # Reconciling is idempotent: a settled projection publishes nothing, so
-    # this does not add a revision on every worker's every boot.
-    await store._migrate_legacy_skillsets_unlocked()  # noqa: SLF001
-    assert (await store.get_plugin("skill_authoring")).current_revision == healed.current_revision
-
-
-async def test_startup_leaves_a_package_published_over_the_projection_alone(store):
-    """A package the projection no longer owns is not reverted to the legacy record."""
-    from reporting.services.plugin_packages import parse_package
-
-    await store.create_skillset(
-        skillset_id="skill_authoring",
-        name="Authoring",
-        description="d",
-        enabled=True,
-        created_by="u1",
-    )
-    manifest = {
-        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-        "name": "skill-authoring",
-        "version": "1.0.0",
-        "description": "Hand-authored replacement",
-        "extensions": {"com.mappedsky.seizu": {"skills": {}}},
-    }
-    owned = parse_package(
-        [
-            PluginFile(path="plugin.json", content=json.dumps(manifest).encode(), media_type="application/json"),
-            PluginFile(
-                path="skills/authoring-workflow/SKILL.md",
-                content=b"---\nname: authoring-workflow\ndescription: Hand written\n---\nDo it.",
-                media_type="text/markdown",
-            ),
-        ]
-    )
-    assert owned.valid
-    published = await store.publish_plugin(
-        owned.plugin_id,
-        owned.manifest,
-        owned.files,
-        owned.skills,
-        [],
-        owned.package_digest,
-        "u1",
-    )
-
-    await store._migrate_legacy_skillsets_unlocked()  # noqa: SLF001
-
-    unchanged = await store.get_plugin("skill_authoring")
-    assert unchanged.current_revision == published.current_revision
-    assert unchanged.package_digest == owned.package_digest
 
 
 async def test_model_profiles_read_a_query_generation_stage_override_as_query_console(store):

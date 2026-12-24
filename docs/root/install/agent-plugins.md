@@ -207,34 +207,18 @@ them. Publishing changed contents under an unchanged version therefore records a
 non-blocking `unchanged_package_version` warning on the revision, visible in the
 plugin's diagnostics.
 
-## Legacy skillsets
+## Editing skills from chat or MCP
 
-Skillsets and skills predate packages and remain as a compatibility surface.
-Seizu serializes each legacy skillset into a package on startup and whenever
-one is edited, so a skill is always rendered from a package either way. That
-projection is lossy in one direction that matters: the legacy shape has nowhere
-to carry an `mcp.json`, so a skill of a legacy skillset can never depend on
-another MCP server's tools.
+The `plugins__*` tools can write skills as well as install packages. `plugins__create` makes an empty
+plugin, and `plugins__create_skill`, `plugins__update_skill` and `plugins__delete_skill` change one skill in it.
+Each publishes the whole package as its next revision, so the change shows in the plugin editor and its
+history, and can be restored from there. Everything else in the package is kept: other skills, `mcp.json`,
+scripts and references.
 
-Authoring a package directly is the way to avoid that. To move an existing
-skillset:
+- An update changes only the fields it is given. A list it is given replaces the whole list.
+- `allowed_tools` takes Seizu's own tools as they are listed (`graph__query`) and another server's as
+  `mcp__<server>__<tool>`. A Seizu tool that does not exist is refused.
+- A change that would make the skill invalid is refused, and nothing is published.
+- The writes need `plugins:write`, and ask for confirmation in chat.
 
-1. Create `skills/<portable-name>/SKILL.md` per skill, with `name`,
-   `description` and `allowed-tools` in the front matter. Qualify every
-   dependency: a skillset's bare `graph__query` becomes
-   `mcp__seizu__graph__query`, and its `ext__github__search_code` becomes
-   `mcp__github__search_code` plus an `mcp.json` entry for `github`.
-2. Move the skill's parameters, triggers and display title into `plugin.json`
-   under the Seizu extension, and keep the old `skillset__skill` name as an
-   `alias` so existing references still resolve.
-3. Refer to inputs by name in the instructions rather than substituting them —
-   the values arrive in a rendered `## Inputs` block, which keeps the body the
-   same bytes on every run.
-4. Name the package so it derives the same Seizu ID (`cve-response` gives
-   `cve_response`), add it to the seed's `plugins:` section, and delete the
-   `skillsets:` entry. Seeding never deletes, so remove the old skillset record
-   itself through the UI or the API.
-
-Publishing a package over a projected skillset takes ownership of that ID:
-startup stops re-projecting it, and `seizu export` stops writing it back out as
-a skillset.
+In chat, the seeded `skill_authoring` plugin gives the assistant these tools.

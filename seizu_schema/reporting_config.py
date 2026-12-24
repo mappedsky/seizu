@@ -12,11 +12,6 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 LOWER_SNAKE_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
-# Mirrors MCP_TOOL_NAME_RE / EXTERNAL_MCP_TOOL_NAME_RE in
-# reporting/schema/mcp_config.py; the seed must accept every tool reference the
-# API accepts, including external MCP proxy tools (ext__<proxy>__<tool>).
-MCP_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*__[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
-EXTERNAL_MCP_TOOL_NAME_RE = re.compile(r"^ext__[a-z][a-z0-9_-]{0,62}__[A-Za-z0-9_.-]{1,128}$")
 SelectableReasoningEffort = Literal["default", "none", "minimal", "low", "medium", "high", "xhigh"]
 # Copied per instance by the field's default_factory, so the shared list is
 # never the one a model holds.
@@ -1049,60 +1044,6 @@ class ModelProfileDef(BaseModel):
         return self
 
 
-class SkillDef(BaseModel):
-    """A prompt template definition within a skillset."""
-
-    name: str
-    description: str = ""
-    template: str
-    parameters: list[ToolParamDef] = Field(default_factory=list)
-    triggers: list[str] = Field(default_factory=list)
-    tools_required: list[str] = Field(default_factory=list)
-    enabled: bool = True
-
-    @field_validator("triggers")
-    @classmethod
-    def validate_triggers(cls, v: list[str]) -> list[str]:
-        seen: set[str] = set()
-        for value in v:
-            if not value.strip():
-                raise ValueError("triggers entries must not be empty")
-            if value in seen:
-                raise ValueError("triggers entries must be unique")
-            seen.add(value)
-        return v
-
-    @field_validator("tools_required")
-    @classmethod
-    def validate_tools_required(cls, v: list[str]) -> list[str]:
-        seen: set[str] = set()
-        for value in v:
-            if not (MCP_TOOL_NAME_RE.fullmatch(value) or EXTERNAL_MCP_TOOL_NAME_RE.fullmatch(value)):
-                raise ValueError(
-                    "tools_required entries must use MCP tool names like toolset_id__tool_id or ext__proxy__tool"
-                )
-            if value in seen:
-                raise ValueError("tools_required entries must be unique")
-            seen.add(value)
-        return v
-
-
-class SkillsetDef(BaseModel):
-    """A skillset definition for MCP prompt exposure."""
-
-    name: str
-    description: str = ""
-    enabled: bool = True
-    skills: dict[str, SkillDef] = Field(default_factory=dict)
-
-    @field_validator("skills")
-    @classmethod
-    def validate_skill_ids(cls, v: dict[str, SkillDef]) -> dict[str, SkillDef]:
-        for key in v:
-            validate_lower_snake_id(key)
-        return v
-
-
 class PluginDef(BaseModel):
     """An Agent Plugin package installed by the YAML seeder."""
 
@@ -1288,29 +1229,6 @@ class ReportingConfig(BaseModel):
         ],
     )
 
-    skillsets: dict[str, SkillsetDef] = Field(
-        default_factory=dict,
-        description="Skillset definitions for MCP prompt exposure.",
-        examples=[
-            """
-            .. code-block:: yaml
-
-              skillsets:
-                investigations:
-                  name: Investigations
-                  description: Prompt templates for graph investigations
-                  enabled: true
-                  skills:
-                    summarize_node:
-                      name: Summarize node
-                      template: Summarize {{node_id}} for a security analyst.
-                      parameters:
-                        - name: node_id
-                          type: string
-            """
-        ],
-    )
-
     plugins: dict[str, PluginDef] = Field(
         default_factory=dict,
         description="Agent Plugin packages keyed by their expected Seizu plugin ID.",
@@ -1399,11 +1317,15 @@ class ReportingConfig(BaseModel):
             validate_lower_snake_id(key)
         return v
 
-    @field_validator("skillsets")
+    @model_validator(mode="before")
     @classmethod
-    def validate_skillset_ids(cls, v: dict[str, SkillsetDef]) -> dict[str, SkillsetDef]:
-        for key in v:
-            validate_lower_snake_id(key)
+    def refuse_skillsets(cls, v: Any) -> Any:
+        """Refuse skills Seizu can no longer seed, rather than dropping them unread."""
+        if isinstance(v, dict) and v.get("skillsets"):
+            raise ValueError(
+                "`skillsets` is no longer supported: package these skills as an Agent Plugin "
+                "and list it under `plugins`"
+            )
         return v
 
     @field_validator("scheduled_queries", mode="before")

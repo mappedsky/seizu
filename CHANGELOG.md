@@ -4,6 +4,29 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- **Breaking: skillsets are removed, and Agent Plugins hold every skill.** The skillset pages,
+  `/api/v1/skillsets`, `seizu skillsets`, the `skillsets__*` tools, the `skillsets:*` and
+  `skills:read`/`write`/`delete` permissions, and `skillsets` in seed files are gone. Stored roles are
+  moved to the plugin permissions. **Check before you upgrade:** an edit made to a skillset may never have
+  reached its plugin, and a skill that uses a `skillsets__*` tool is hidden until it names the new one.
+  See [the upgrade notes](docs/root/install/upgrading.md#unreleased).
+
+### Added
+
+- **Skills can be written from chat and MCP as part of their plugin.** `plugins__create`,
+  `plugins__update`, `plugins__get_skill`, `plugins__create_skill`, `plugins__update_skill`,
+  `plugins__delete_skill` and `plugins__render_skill` replace the `skillsets__*` tools. Each change is a
+  revision of the plugin, and keeps the rest of its package.
+
+### Fixed
+
+- **Approval requests for `plugins__*` tools say what they do.** Installing and deleting a plugin both asked
+  to "update" it.
+
 ## [6.1.0] - 2026-12-23
 
 Scan container images for vulnerabilities with Trivy, and load the results into
