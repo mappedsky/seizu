@@ -1,10 +1,11 @@
+import re
 from pathlib import Path
 
 import yaml
 
 from reporting.schema.external_mcp import parse_external_mcp_proxies
 from reporting.services import external_mcp, mcp_runtime
-from reporting.services.mcp_builtins import registered_tool_names
+from reporting.services.mcp_builtins import find_builtin, registered_tool_names
 from reporting.services.plugin_packages import (
     SEIZU_MCP_SERVER_NAME,
     ParsedPlugin,
@@ -211,10 +212,25 @@ def test_the_seed_ships_its_skills_as_packages() -> None:
         "elicitation_testing",
         "external_mcp_checks",
         "github_security_investigations",
+        "plugin_authoring",
         "portable_security_review",
         "report_authoring",
-        "skill_authoring",
     }
+
+
+def test_the_authoring_skills_match_the_tools_they_describe() -> None:
+    """Their text lists tools and arguments, which a changed tool would leave wrong."""
+    for skill in _seeded_package("plugin_authoring").skills:
+        declared = {ref[1] for entry in skill.allowed_tools if (ref := mcp_tool_ref(entry))}
+        called = set(re.findall(r"`((?:plugins|toolsets|graph)__[a-z_]+[a-z])`", skill.template))
+        assert called - declared <= {"graph__query"}, skill.skill_id  # an example, never called
+
+        documented = re.findall(r"^- ((?:plugins|toolsets)__\w+): (.+)$", skill.template, re.MULTILINE)
+        for name, arguments in documented:
+            tool = find_builtin(name)
+            assert tool is not None, name
+            assert set(arguments.split(", ")) == set(tool.input_schema["properties"]), name
+        assert bool(documented) == (skill.skill_id == "authoring_workflow")
 
 
 def test_no_seeded_skill_is_dropped_by_the_parser() -> None:

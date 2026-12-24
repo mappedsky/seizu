@@ -36,7 +36,7 @@ Before you upgrade, check whether you:
   into a plugin, and this release does not;
 - edited skills as skillsets, on their pages, through the API or by asking chat:
   [check that the edits reached the plugins](#skillset-edits-that-never-reached-a-plugin);
-- have the `skill_authoring` plugin, or a skill that uses a `skillsets__*` tool:
+- have the seeded `skill_authoring` plugin, or a skill that uses a `skillsets__*` tool:
   [update it](#skills-that-use-the-skillsets-tools);
 - have `skillsets` in a seed file, in `MCP_ENABLED_BUILTINS`, in a script or in a role:
   [move them to plugins](#moving-from-skillsets-to-plugins).
@@ -63,10 +63,22 @@ nothing from them.
 
 ### Skills that use the skillsets tools
 
-A skill whose `allowed-tools` name a tool that does not exist is hidden, so a skill naming
-`mcp__seizu__skillsets__…` disappears from chat until you change it. The migration logs a warning naming each
-one. For the seeded `skill_authoring` plugin, install the new version from
-`.config/dev/seizu/plugins/skill-authoring`, or run `seizu seed` again. In your own, use these names:
+Installed skills are not rewritten: the arguments changed along with the names, so a new name alone would not
+make their instructions right. What happens depends on where a skill names the old tool:
+
+- in `allowed-tools`: the skill disappears from chat and MCP until you change it;
+- only in its instructions: the skill still runs, but that step fails.
+
+The migration logs a warning naming each skill of either kind. It does not look inside a skill's
+`references/` or `scripts/`.
+
+The seeded `skill_authoring` plugin is now `plugin_authoring`. Run `seizu seed`, or install
+`.config/dev/seizu/plugins/plugin-authoring`, then delete `skill_authoring`, whose skills stay hidden. Copy
+anything you changed in it first. A scheduled chat or workflow that runs `skill_authoring__…` needs the new name:
+`plugin_authoring__authoring_workflow` or `plugin_authoring__inventory_review`. To find the rest from chat,
+ask it to review your plugins for missing tools.
+
+In your own skills, use these names:
 
 | Removed | Use |
 |---------|-----|

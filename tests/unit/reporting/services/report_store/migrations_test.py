@@ -543,7 +543,9 @@ async def test_skillset_edits_that_never_reached_a_plugin_are_kept_and_named(tmp
         "INSERT INTO plugin_skills (plugin_id, skill_id, portable_name, title, description, template, parameters, "
         "triggers, allowed_tools, enabled, source_path, aliases, mcp_servers, revision, package_digest, has_scripts) "
         "VALUES ('settled', 'a', 'a', 'A', '', 't', '[]', '[]', '[\"mcp__seizu__skillsets__list\"]', 1, 's', '[]', "
-        "'{}', 1, 'd', 0)",
+        "'{}', 1, 'd', 0), "
+        "('settled', 'b', 'b', 'B', '', 'Call skillsets__list.', '[]', '[]', '[]', 1, 's', '[]', '{}', 1, 'd', 0), "
+        "('settled', 'c', 'c', 'C', '', 'Fine.', '[]', '[]', '[]', 1, 's', '[]', '{}', 1, 'd', 0)",
     )
     try:
         # Alembic's own logging setup must not decide whether this is seen.
@@ -552,7 +554,9 @@ async def test_skillset_edits_that_never_reached_a_plugin_are_kept_and_named(tmp
 
         messages = [record.getMessage() for record in caplog.records]
         assert [m.split()[1] for m in messages if m.startswith("Skillset ")] == ["diverged", "orphan"]
-        assert [m.split()[1] for m in messages if m.startswith("Skill ")] == ["settled__a"]
+        hidden, failing = [m for m in messages if m.startswith("Skill ")]
+        assert "settled__a" in hidden and "It is hidden" in hidden
+        assert "settled__b" in failing and "that step will fail" in failing
         async with engine.connect() as conn:
             assert (
                 await conn.execute(sa.text("SELECT template FROM skills WHERE skill_id = 'b'"))

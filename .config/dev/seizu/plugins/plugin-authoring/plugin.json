@@ -1,17 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "description": "Workflows for inspecting, designing, and maintaining Seizu's Agent Plugins, skills, toolsets, and Cypher-backed tools through the plugins/toolsets MCP tools, validating tool queries before saving them.",
+  "description": "Workflows for designing, updating, and reviewing Seizu's Agent Plugins, the skills inside them, toolsets, and Cypher-backed tools.",
   "extensions": {
     "com.mappedsky.seizu": {
       "skills": {
-        "skill-authoring-workflow": {
-          "aliases": [
-            "skill_authoring__skill_authoring_workflow"
-          ],
+        "authoring-workflow": {
           "parameters": [
             {
               "default": null,
-              "description": "The plugin or skill authoring change to design or apply.",
+              "description": "The plugin, skill, toolset or tool change to design or apply.",
               "name": "request",
               "required": true,
               "type": "string"
@@ -38,22 +35,20 @@
               "type": "boolean"
             }
           ],
-          "title": "Skill Authoring Workflow",
+          "title": "Plugin Authoring Workflow",
           "triggers": [
+            "create a Seizu plugin",
+            "update a plugin",
+            "add a skill to a plugin",
             "create a Seizu skill",
             "update a skill prompt",
-            "create a Seizu plugin",
+            "improve this skill",
             "create a Seizu tool",
             "add a toolset",
-            "update a Cypher tool",
-            "improve this skill",
-            "maintain Seizu skills"
+            "update a Cypher tool"
           ]
         },
-        "skill-inventory-review": {
-          "aliases": [
-            "skill_authoring__skillset_inventory_review"
-          ],
+        "inventory-review": {
           "parameters": [
             {
               "default": "all plugins",
@@ -70,10 +65,12 @@
               "type": "boolean"
             }
           ],
-          "title": "Skill Inventory Review",
+          "title": "Plugin Inventory Review",
           "triggers": [
-            "review Seizu skills",
-            "audit Seizu plugins",
+            "review Seizu plugins",
+            "audit Seizu skills",
+            "find skills that use missing tools",
+            "why is a skill missing",
             "inspect skill definitions",
             "improve skill prompts"
           ]
@@ -81,6 +78,6 @@
       }
     }
   },
-  "name": "skill-authoring",
-  "version": "2.0.0"
+  "name": "plugin-authoring",
+  "version": "1.0.0"
 }

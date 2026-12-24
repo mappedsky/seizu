@@ -12,7 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/api/v1/skillsets`, `seizu skillsets`, the `skillsets__*` tools, the `skillsets:*` and
   `skills:read`/`write`/`delete` permissions, and `skillsets` in seed files are gone. Stored roles are
   moved to the plugin permissions. **Check before you upgrade:** an edit made to a skillset may never have
-  reached its plugin, and a skill that uses a `skillsets__*` tool is hidden until it names the new one.
+  reached its plugin, and a skill that needs a `skillsets__*` tool is hidden until it names the new one. The seeded
+  `skill_authoring` plugin is replaced by `plugin_authoring`.
   See [the upgrade notes](docs/root/install/upgrading.md#unreleased).
 
 ### Added

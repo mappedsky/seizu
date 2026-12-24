@@ -946,7 +946,7 @@ def declared_tool_names(prompts: list[Prompt], only: set[str] | None = None) -> 
     ``only`` restricts it to named skills, which is how a caller keeps the set
     relevant. Every enabled skill's declaration unioned together is not "what
     this turn needs" but "what the catalogue can do": measured on one
-    deployment, a CVE question would carry all 23 skill-authoring tools, taking
+    deployment, a CVE question would carry all 23 authoring tools, taking
     a single-agent turn from 1 bound tool (343 tokens) to 43 (4,666).
     """
     names: set[str] = set()

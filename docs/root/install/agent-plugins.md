@@ -221,4 +221,4 @@ scripts and references.
 - A change that would make the skill invalid is refused, and nothing is published.
 - The writes need `plugins:write`, and ask for confirmation in chat.
 
-In chat, the seeded `skill_authoring` plugin gives the assistant these tools.
+In chat, the seeded `plugin_authoring` plugin gives the assistant these tools.

@@ -1958,6 +1958,6 @@ plugins:
   report_authoring:
     source: plugins/report-authoring
     enabled: true
-  skill_authoring:
-    source: plugins/skill-authoring
+  plugin_authoring:
+    source: plugins/plugin-authoring
     enabled: true

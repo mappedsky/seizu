@@ -7,7 +7,8 @@ safe to run again.
 The skillset and skill tables are left in place and are no longer read. Any
 skillset whose latest edit never reached its plugin is named in the log, because
 that table is the only place the edit exists. So is any installed skill that
-declares a removed ``skillsets__*`` tool, because it is now unavailable.
+still names a removed ``skillsets__*`` tool: one that declares it is hidden, and
+one that only mentions it in its instructions gives a step that fails.
 """
 
 import json
@@ -73,15 +74,24 @@ def _report_unpublished_skillsets(bind: sa.Connection) -> None:
 
 
 def _report_removed_tools(bind: sa.Connection) -> None:
-    rows = bind.execute(sa.text("SELECT plugin_id, skill_id, allowed_tools FROM plugin_skills")).all()
-    for plugin_id, skill_id, stored in rows:
+    rows = bind.execute(
+        sa.text("SELECT plugin_id, skill_id, allowed_tools, template FROM plugin_skills ORDER BY plugin_id, skill_id")
+    ).all()
+    for plugin_id, skill_id, stored, template in rows:
         if "mcp__seizu__skillsets__" in (stored if isinstance(stored, str) else json.dumps(stored)):
-            logger.warning(
-                "Skill %s__%s needs a skillsets__* tool, which was removed, so it is unavailable until its "
-                "allowed-tools name the plugins__* tools. See the upgrade notes.",
-                plugin_id,
-                skill_id,
+            effect = "It is hidden until its allowed-tools name the plugins__* tools instead."
+        elif "skillsets__" in template:
+            effect = (
+                "Its instructions name the tool, so that step will fail until they name the plugins__* tool instead."
             )
+        else:
+            continue
+        logger.warning(
+            "Skill %s__%s uses a skillsets__* tool, which was removed. %s See the upgrade notes.",
+            plugin_id,
+            skill_id,
+            effect,
+        )
 
 
 def upgrade() -> None:
