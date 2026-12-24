@@ -13,6 +13,7 @@ one that only mentions it in its instructions gives a step that fails.
 
 import json
 import logging
+import re
 from typing import Any
 
 import sqlalchemy as sa
@@ -55,13 +56,20 @@ def _json(stored: Any) -> Any:
     return json.loads(stored) if isinstance(stored, str) else (stored or [])
 
 
-def _tools(names: list[str]) -> list[str]:
-    # A package spells Seizu's own tools mcp__seizu__<tool>; a skillset did not.
-    return sorted({name if name.startswith(("mcp__", "ext__")) else f"mcp__seizu__{name}" for name in names})
+def _packaged_tool(name: str) -> str:
+    """A skillset's tool name as its package would spell it.
+
+    Only for the skillset side: a bare name in a package means a tool of whoever
+    runs it, not Seizu's.
+    """
+    if name.startswith(("mcp__", "ext__")) or not re.match(r"^[a-z][a-z0-9_]*__[a-z0-9_]+$", name):
+        return name
+    return f"mcp__seizu__{name}"
 
 
 def _parameters(stored: Any) -> list[dict[str, Any]]:
-    return [{key: value for key, value in item.items() if value not in (None, "")} for item in _json(stored)]
+    # An empty default is not a missing one: it satisfies a required parameter.
+    return [{key: value for key, value in item.items() if value is not None} for item in _json(stored)]
 
 
 def _report_unpublished_skillsets(bind: sa.Connection) -> None:
@@ -79,7 +87,7 @@ def _report_unpublished_skillsets(bind: sa.Connection) -> None:
             row.template,
             _parameters(row.parameters),
             _json(row.triggers),
-            _tools(_json(row.allowed_tools)),
+            sorted(set(_json(row.allowed_tools))),
             bool(row.enabled),
         )
     edited: dict[str, dict[str, Any]] = {}
@@ -90,7 +98,7 @@ def _report_unpublished_skillsets(bind: sa.Connection) -> None:
             row.template.lstrip("\r\n"),
             _parameters(row.parameters),
             _json(row.triggers),
-            _tools(_json(row.tools_required)),
+            sorted({_packaged_tool(name) for name in _json(row.tools_required)}),
             bool(row.enabled),
         )
     for row in bind.execute(sa.text("SELECT * FROM skillsets ORDER BY skillset_id")):

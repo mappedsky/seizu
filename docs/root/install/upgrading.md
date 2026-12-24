@@ -74,7 +74,7 @@ The migration logs a warning naming each skill of either kind. It does not look 
 
 The seeded `skill_authoring` plugin is now `plugin_authoring`. Run `seizu seed`, or install
 `.config/dev/seizu/plugins/plugin-authoring`, then delete `skill_authoring`, whose skills stay hidden. Copy
-anything you changed in it first. A scheduled chat or workflow that runs `skill_authoring__…` needs the new name:
+anything you changed in it first. A workflow, or a scheduled chat's prompt, that names `skill_authoring__…` needs the new name:
 `plugin_authoring__authoring_workflow` or `plugin_authoring__inventory_review`. To find the rest from chat,
 ask it to review your plugins for missing tools.
 
@@ -104,8 +104,8 @@ The arguments change too: `skillset_id` is `plugin_id`, a skill's `name` is `tit
   `skillsets:write` and `skills:write` now holds `plugins:write`, and the same for read and delete. A role
   that held only one of a pair loses it, so review those. `skills:render` is unchanged, except that `plugins__render_skill` also
   needs `plugins:read`, because it shows skills that are turned off.
-- **Workflows and scheduled chats that run a skill** now fail if the skill is missing, instead of running without
-  it.
+- **Workflow activities that run a skill** now fail if the skill is missing, instead of running without it. A
+  scheduled chat only names skills in its prompt, so check those prompts yourself.
 
 ## 6.1.0
 

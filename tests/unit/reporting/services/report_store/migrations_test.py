@@ -552,9 +552,9 @@ async def test_skillsets_that_do_not_match_their_plugin_are_kept_and_named(tmp_p
         "template VARCHAR, parameters JSON, triggers JSON, tools_required JSON, enabled BOOLEAN, updated_at VARCHAR)",
         *(
             f"INSERT INTO skillsets VALUES ('{name}', '{name}', '', 1, '2026-01-01')"
-            for name in ("same", "text", "tools", "skill_off", "plugin_off", "extra", "orphan")
+            for name in ("same", "text", "tools", "bare", "default", "skill_off", "plugin_off", "extra", "orphan")
         ),
-        *(plugin.format(name, 1) for name in ("same", "text", "tools", "skill_off", "extra")),
+        *(plugin.format(name, 1) for name in ("same", "text", "tools", "bare", "default", "skill_off", "extra")),
         plugin.format("plugin_off", 0),
         legacy.format("same", "a", "Old skillsets__list.", ours, 1),
         published.format("same", "a", "Old skillsets__list.", packaged),
@@ -562,6 +562,10 @@ async def test_skillsets_that_do_not_match_their_plugin_are_kept_and_named(tmp_p
         published.format("text", "b", "old", packaged),
         legacy.format("tools", "c", "x", ours, 1),
         published.format("tools", "c", "x", "mcp__seizu__skillsets__list"),
+        legacy.format("bare", "f", "x", ours, 1),
+        published.format("bare", "f", "x", ours),
+        legacy.format("default", "g", "x", ours, 1).replace('"name": "p"', '"name": "p", "default": ""'),
+        published.format("default", "g", "x", packaged),
         legacy.format("skill_off", "d", "x", ours, 0),
         published.format("skill_off", "d", "x", packaged),
         legacy.format("extra", "e", "x", ours, 1),
@@ -574,6 +578,8 @@ async def test_skillsets_that_do_not_match_their_plugin_are_kept_and_named(tmp_p
         messages = [record.getMessage() for record in caplog.records]
         named = {m.split()[1]: m.split(": ", 1)[1].split(". ")[0] for m in messages if m.startswith("Skillset ")}
         assert named == {
+            "bare": "they differ in skill f",
+            "default": "they differ in skill g",
             "extra": "they differ in skill e",
             "orphan": "there is no such plugin",
             "plugin_off": "they differ in its description or whether it is on",
