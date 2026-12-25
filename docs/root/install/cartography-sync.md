@@ -37,42 +37,52 @@ Both are versioned by the cartography release they are for, such as `0.146.0`, w
 
 To limit what syncs may run, set `CARTOGRAPHY_ENABLED_MODULES` on Seizu's web service and Temporal worker, and on the cartography worker. In Seizu it limits what can be chosen and saved; the cartography worker enforces it.
 
-### Choosing OCI registries
+### Configuring the OCI registry allowlist
 
 With the Cartography workflow plugin `0.146.0.2` or a compatible release and a Cartography worker that
-supports named registry profiles, `oci_registry` runs can choose a registry from a list. Include
+supports the worker allowlist, `oci_registry` takes its registry hosts and repositories from a query. Include
 `oci_registry` in any configured module allowlist. When using Helm, define the registries under
-`cartographyWorker.ociRegistries`. With Docker Compose, set `CARTOGRAPHY_OCI_REGISTRY_IDS` and
-`CARTOGRAPHY_OCI_REGISTRIES` in `.env`. [Cartography worker configuration](https://github.com/mappedsky/seizu-cartography-worker#named-oci-registries)
+`cartographyWorker.ociRegistries`. With Docker Compose, set `CARTOGRAPHY_OCI_REGISTRIES` in `.env`.
+The worker uses the configured URL for an approved host. Set a profile's `query_host` if the hostname
+in the query differs from the URL host, such as `docker.io` for `https://registry-1.docker.io`.
+[Cartography worker configuration](https://github.com/mappedsky/seizu-cartography-worker#oci-registry-allowlist)
 
-Add one `oci_registry` run per registry before the `trivy` module. Cartography 0.146.0 takes one registry
-URL per invocation, and the same worker can execute each run in sequence. When enabling profiles, replace
-existing OCI runs with runs that select a registry.
+Add an `oci_registry` run before the `trivy` module and connect the Cartography activity to the query.
+The worker runs one Cartography command per approved host and records a warning for skipped hosts.
+When upgrading a workflow with a manually configured OCI run, replace it and connect the query.
 
 For a registry that requires authentication, set `authenticated: true` in its profile and give the worker
 its username and password through environment variables. For ID `ghcr`, use
 `CARTOGRAPHY_OCI_REGISTRY_GHCR_USERNAME` and `CARTOGRAPHY_OCI_REGISTRY_GHCR_PASSWORD`. In Helm, put those
 keys in the Cartography worker Secret. With Docker Compose, put them in `.compose/cartography/worker.env`.
+For legacy single-registry authentication, supply `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
+`CARTOGRAPHY_OCI_REGISTRY_PASSWORD` on the Cartography worker. Replace existing OCI runs that supply a username.
 
 ### Finding repositories with a graph query
 
-Set `repositories_from_query: true` on a registry profile. With Docker Compose, also include its ID in
-`CARTOGRAPHY_OCI_QUERY_REGISTRY_IDS`. In the workflow, select the query's output as the Cartography
-activity's input and choose that registry in its `oci_registry` run.
-
-For example, after Kubernetes inventory has run, this query discovers the GHCR repositories used by its containers.
+After Kubernetes inventory has run, this query discovers the repositories used by its containers.
 
 ```cypher
 MATCH (container:KubernetesContainer)
-WHERE container.image STARTS WITH 'ghcr.io/'
-WITH substring(container.image, size('ghcr.io/')) AS image
-WITH split(split(image, '@')[0], ':')[0] AS repository
-RETURN {registry: 'ghcr', repositories: collect(DISTINCT repository)} AS details
+WHERE container.image IS NOT NULL AND container.image <> ''
+WITH split(container.image, '@')[0] AS image
+WITH image, split(image, '/')[0] AS first
+WITH image, first, image CONTAINS '/' AND (first CONTAINS '.' OR first CONTAINS ':' OR first = 'localhost')
+  AS has_registry
+WITH CASE WHEN has_registry THEN first ELSE 'docker.io' END AS host,
+  CASE WHEN has_registry THEN substring(image, size(first) + 1) ELSE image END AS repository_tag
+WITH CASE WHEN host IN ['docker.io', 'index.docker.io', 'registry-1.docker.io'] THEN 'docker.io' ELSE host END
+  AS registry, split(repository_tag, ':')[0] AS path
+WITH registry, CASE WHEN registry = 'docker.io' AND NOT path CONTAINS '/' THEN 'library/' + path ELSE path END
+  AS repository
+WITH registry, collect(DISTINCT repository) AS repositories
+RETURN {registry: registry, repositories: repositories} AS details
 ```
 
-The query must return one `details` map per selected query-backed registry, with its exact profile ID and its
-complete `repositories` list. Cartography treats this as the registry inventory and removes stale graph data
-for repositories omitted from the list. Empty or missing lists fail before inventory starts.
+The query must return one `details` map per host, with the registry hostname and the complete `repositories`
+list to track there. Cartography treats it as the registry inventory and removes stale graph data for
+repositories omitted from the list. Empty or ambiguous lists for approved hosts fail before inventory starts.
+Use credentials limited to repository content that can be shared in the graph.
 
 ## Using another cartography release
 
@@ -113,8 +123,6 @@ On Seizu's **web service** and **Temporal worker**:
 | Setting | Default | What it controls |
 |---|---|---|
 | `CARTOGRAPHY_ENABLED_MODULES` | all | Comma-separated modules a workflow may use |
-| `CARTOGRAPHY_OCI_REGISTRY_IDS` | empty | Comma-separated registry IDs offered in the OCI inventory picker |
-| `CARTOGRAPHY_OCI_QUERY_REGISTRY_IDS` | empty | Registry IDs that use their query input as the repository list |
 | `CARTOGRAPHY_TASK_QUEUE` | `seizu-cartography` | The task queue the cartography worker polls |
 | `CARTOGRAPHY_MODULE_TIMEOUT_SECONDS` | `3600` | Default limit for one module run |
 | `CARTOGRAPHY_MODULE_WAIT_SECONDS` | `3600` | How long a run waits for an overlapping run of the same module |
