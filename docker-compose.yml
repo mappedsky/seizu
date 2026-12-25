@@ -479,6 +479,8 @@ services:
       - STATSD_CONSTANT_TAGS
       - CARTOGRAPHY_TASK_QUEUE
       - CARTOGRAPHY_ENABLED_MODULES
+      - CARTOGRAPHY_OCI_REGISTRY_IDS
+      - CARTOGRAPHY_OCI_QUERY_REGISTRY_IDS
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       - CARTOGRAPHY_MODULE_WAIT_SECONDS
       - CARTOGRAPHY_QUEUE_WAIT_SECONDS
@@ -1047,6 +1049,8 @@ services:
       # Cartography syncs: the modules the workflow editor offers (empty → all),
       # and the default timeout it shows.
       - CARTOGRAPHY_ENABLED_MODULES
+      - CARTOGRAPHY_OCI_REGISTRY_IDS
+      - CARTOGRAPHY_OCI_QUERY_REGISTRY_IDS
       - CARTOGRAPHY_MODULE_TIMEOUT_SECONDS
       # Image scans: the defaults the workflow editor shows.
       - TRIVY_SCAN_TIMEOUT_SECONDS
@@ -1271,6 +1275,9 @@ services:
     restart: on-failure
     user: "10001:10001"
     init: true
+    env_file:
+      - path: ./.compose/cartography/worker.env
+        required: false
     depends_on:
       temporal:
         condition: service_healthy
@@ -1299,6 +1306,7 @@ services:
       - TEMPORAL_NAMESPACE
       - CARTOGRAPHY_TASK_QUEUE
       - CARTOGRAPHY_ENABLED_MODULES
+      - CARTOGRAPHY_OCI_REGISTRIES
       - CARTOGRAPHY_NEO4J_URI=bolt://neo4j:7687
       - CARTOGRAPHY_NEO4J_USER
       - CARTOGRAPHY_NEO4J_PASSWORD
