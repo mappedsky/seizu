@@ -1271,6 +1271,9 @@ services:
     restart: on-failure
     user: "10001:10001"
     init: true
+    env_file:
+      - path: ${SEIZU_CARTOGRAPHY_WORKER_ENV_FILE:-../seizu-cartography-worker.env}
+        required: false
     depends_on:
       temporal:
         condition: service_healthy
@@ -1299,6 +1302,7 @@ services:
       - TEMPORAL_NAMESPACE
       - CARTOGRAPHY_TASK_QUEUE
       - CARTOGRAPHY_ENABLED_MODULES
+      - CARTOGRAPHY_OCI_REGISTRIES
       - CARTOGRAPHY_NEO4J_URI=bolt://neo4j:7687
       - CARTOGRAPHY_NEO4J_USER
       - CARTOGRAPHY_NEO4J_PASSWORD
@@ -1412,6 +1416,7 @@ services:
       - CARTOGRAPHY_FIVETRAN_API_KEY
       - CARTOGRAPHY_FIVETRAN_API_SECRET
       - CARTOGRAPHY_HEX_API_TOKEN
+      - CARTOGRAPHY_OCI_REGISTRY_USERNAME
       - CARTOGRAPHY_OCI_REGISTRY_PASSWORD
       - CARTOGRAPHY_PYLON_API_TOKEN
       - CARTOGRAPHY_SWEET_API_KEY
