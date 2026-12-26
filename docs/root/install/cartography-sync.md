@@ -27,7 +27,9 @@ workflow ── cartography_sync activity ──> Temporal server
 
 Both are versioned by the cartography release they are for, such as `0.146.0`, with a fourth number for later fixes to the same release. Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.
 
-**Upgrade the worker first, then Seizu.** Each worker accepts its own version of the plugin and the [older versions it lists as compatible](https://github.com/mappedsky/seizu-cartography-worker#versions), so syncs keep running in between. It refuses any other version, such as a plugin newer than itself: the sync fails with an error naming the versions, and the next scheduled run after the upgrade works as usual.
+**Upgrade the worker first, then Seizu.** Check that the worker accepts the workflow plugin version in Seizu.
+The worker accepts its installed version and other versions listed as compatible. A version mismatch fails
+the sync with an error that names the versions. [Cartography worker compatibility](https://github.com/mappedsky/seizu-cartography-worker#versions)
 
 ## Setting it up
 
@@ -44,12 +46,16 @@ supports the worker allowlist, `oci_registry` takes its registry hosts and repos
 `oci_registry` in any configured module allowlist. When using Helm, define the registries under
 `cartographyWorker.ociRegistries`. With Docker Compose, set `CARTOGRAPHY_OCI_REGISTRIES` in `.env`.
 The worker uses the configured URL for an approved host. Set a profile's `query_host` if the hostname
-in the query differs from the URL host, such as `docker.io` for `https://registry-1.docker.io`.
+in the query differs from the URL host.
 [Cartography worker configuration](https://github.com/mappedsky/seizu-cartography-worker#oci-registry-allowlist)
 
-Add an `oci_registry` run before the `trivy` module and connect the Cartography activity to the query.
-The worker runs one Cartography command per approved host and records a warning for skipped hosts.
-When upgrading a workflow with a manually configured OCI run, replace it and connect the query.
+Connect the query to a Cartography activity with an `oci_registry` run and run it before importing Trivy findings.
+The worker runs one Cartography command per approved host. It warns about skipped hosts and reports an OCI
+failure if the allowlist is empty or none of the query's hosts are approved.
+
+**Upgrade change in workflow plugin 0.146.0.2.** OCI inventory requires explicit repository lists from a query.
+Replace manually configured OCI runs and connect the query. This also replaces the former full-catalog behavior
+when the repository list was omitted.
 
 For a registry that requires authentication, set `authenticated: true` in its profile and give the worker
 its username and password through environment variables. For ID `ghcr`, use
@@ -60,11 +66,15 @@ For legacy single-registry authentication, supply `CARTOGRAPHY_OCI_REGISTRY_USER
 
 ### Finding repositories with a graph query
 
-After Kubernetes inventory has run, this query discovers the repositories used by its containers.
+Use a Kubernetes inventory activity before the query on a new graph. The query reads Kubernetes image
+references that are already in the graph. Run OCI inventory in a later activity that consumes its output.
+Run Kubernetes again after OCI inventory to link containers to newly imported images. For recurring
+workflows, the next Kubernetes sync can create those links.
 
 ```cypher
 MATCH (container:KubernetesContainer)
 WHERE container.image IS NOT NULL AND container.image <> ''
+  AND NOT container.image =~ '(?i)^sha256:[0-9a-f]{64}$'
 WITH split(container.image, '@')[0] AS image
 WITH image, split(image, '/')[0] AS first
 WITH image, first, image CONTAINS '/' AND (first CONTAINS '.' OR first CONTAINS ':' OR first = 'localhost')
@@ -81,8 +91,17 @@ RETURN {registry: registry, repositories: repositories} AS details
 
 The query must return one `details` map per host, with the registry hostname and the complete `repositories`
 list to track there. Cartography treats it as the registry inventory and removes stale graph data for
-repositories omitted from the list. Empty or ambiguous lists for approved hosts fail before inventory starts.
-Use credentials limited to repository content that can be shared in the graph.
+repositories omitted from a successful host sync. Empty or ambiguous lists for approved hosts fail before inventory
+starts. The current Cartography release inventories all tags in each repository. Large public repositories can
+exceed a registry's rate limit, especially with anonymous Docker Hub access. Use credentials limited to repository
+content that can be shared in the graph.
+
+On Cartography 0.146.0, an unreadable repository can fail the host sync before cleanup. This includes private
+repositories the worker cannot read and nonexistent names from pod specs. Use a trusted source for the inventory
+query or constrain pod-derived results to repositories the worker should be able to read.
+
+Cleanup only visits hosts that are synced. If a host disappears from the query or is removed from the worker
+allowlist, its previously imported inventory stays in the graph until it is retired separately.
 
 ## Using another cartography release
 
@@ -100,10 +119,10 @@ Newer than the one your Seizu release includes, for example:
 
 ## Configuring a scheduled sync
 
-1. Create a workflow with a time or watch trigger. No query is needed.
-2. Add a `cartography_sync` activity with no input. Its fields:
+1. Create a workflow with a time or watch trigger. For OCI inventory, include a prior query activity that returns registry hosts and repositories.
+2. Add a `cartography_sync` activity. Connect the query output for OCI inventory. Other modules can run without input. Its fields:
    - **Intel modules**: an ordered list of module runs, executed one at a time. Each run picks a module and shows that module's options.
-   - **Stop on failure**: skip the remaining runs when one fails. Off by default: the failure is recorded and the list continues.
+   - **Stop on failure**: skip the remaining stages when one fails. Off by default. An OCI query or configuration problem is reported with the OCI run, and other stages can continue.
    - **Per-module timeout (minutes)**: a run past it is stopped and marked failed.
 3. Save. Modules that are not enabled, and invalid options, are rejected with the reason.
 
@@ -143,7 +162,7 @@ The worker's own settings are in [its README](https://github.com/mappedsky/seizu
 | Symptom | What to check |
 |---|---|
 | `no cartography worker picked up module` | A cartography worker is running, and `CARTOGRAPHY_TASK_QUEUE`, `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` match on both sides. If it only restarts slowly, raise `CARTOGRAPHY_QUEUE_WAIT_SECONDS` |
-| `not run: Seizu has seizu-cartography-worker-plugin …` | The worker does not accept this plugin version. Upgrade whichever is older |
+| `not run: Seizu has seizu-cartography-worker-plugin …` | Use a worker that lists the workflow plugin version as compatible |
 | `is a setting of the cartography worker, not a param` | Set the named variable on the cartography worker, then remove the module run from the workflow and add it again |
 | `is not in this worker's CARTOGRAPHY_ENABLED_MODULES allowlist` | The setting differs between Seizu and the cartography worker |
 | `requires env vars not set on the sync worker` | The module's credentials and address on the cartography worker |
