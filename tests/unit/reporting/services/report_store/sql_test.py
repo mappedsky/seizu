@@ -3117,6 +3117,32 @@ async def test_plugin_publish_is_versioned_and_content_addressed(store):
     assert await store.read_plugin_blob("other_plugin", digest) is None
 
 
+async def test_stored_plugin_diagnostics_follow_the_current_match_mode(store, mocker):
+    """A saved warning must not outlive the mode it applied to, or be lost with it."""
+    parsed = _skill_package("incident_response", "review_alert")
+    modes = settings.ExternalPluginURLMatchMode
+    stored = [
+        {"severity": "warning", "code": code, "message": code} for code in ("undeclared_mcp_server", "unqualified_tool")
+    ]
+    mocker.patch.object(settings, "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE", modes.NONE)
+    published = await store.publish_plugin(
+        parsed.plugin_id, parsed.manifest, parsed.files, parsed.skills, stored, parsed.package_digest, "u1"
+    )
+    assert [item.code for item in published.diagnostics] == ["unqualified_tool"]
+
+    for mode, expected in (
+        (modes.NONE, ["unqualified_tool"]),
+        (modes.STRICT, ["undeclared_mcp_server", "unqualified_tool"]),
+    ):
+        mocker.patch.object(settings, "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE", mode)
+        shown = [
+            await store.get_plugin(parsed.plugin_id),
+            *await store.list_plugins(),
+            *await store.list_plugin_versions(parsed.plugin_id),
+        ]
+        assert [[item.code for item in entry.diagnostics] for entry in shown] == [expected] * 3
+
+
 async def test_deleting_a_plugin_collects_its_orphaned_blobs(store):
     """Content-addressed blobs are shared, so they are collected, not cascaded."""
 

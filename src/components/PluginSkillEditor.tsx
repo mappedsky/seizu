@@ -36,6 +36,7 @@ import {
 } from 'src/components/EditorSection';
 import FieldWithHelp from 'src/components/FieldWithHelp';
 import MarkdownEditor from 'src/components/MarkdownEditor';
+import { useFeature } from 'src/features.context';
 import type { PluginFileInfo } from 'src/hooks/usePluginsApi';
 import type { ToolCatalogItem, ToolParamDef } from 'src/hooks/useToolsetsApi';
 import {
@@ -419,9 +420,10 @@ export default function PluginSkillEditor({
     return [...values.values()];
   }, [allowedTools, catalog]);
 
-  // A dependency on another MCP server resolves only when mcp.json declares
-  // it, and the editor has no view of that file -- so say what the package
-  // needs rather than letting the skill go quietly unavailable.
+  // Where the deployment resolves an external server only when mcp.json declares
+  // it, say so: the editor has no view of that file, and the skill would
+  // otherwise go quietly unavailable.
+  const declarationsRequired = useFeature('plugin_mcp_declarations');
   const externalServers = useMemo(
     () => [
       ...new Set(
@@ -607,7 +609,7 @@ export default function PluginSkillEditor({
         ) : (
           <EmptyLine>No tools selected</EmptyLine>
         )}
-        {externalServers.length > 0 && (
+        {declarationsRequired && externalServers.length > 0 && (
           <Alert severity="info" sx={{ mt: 1.5 }}>
             {externalServers.length === 1
               ? `${externalServers[0]} is an external MCP server. This package needs an mcp.json entry naming it, or the skill stays unavailable.`

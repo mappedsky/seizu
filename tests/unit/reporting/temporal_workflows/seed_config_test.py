@@ -275,7 +275,7 @@ def test_every_seeded_package_declares_seizu_tools_that_exist() -> None:
 
 
 def test_every_seeded_package_declares_the_mcp_servers_it_depends_on() -> None:
-    """An external dependency resolves only through the package's own mcp.json."""
+    """The seed has to resolve in every URL match mode, and `lax` and `strict` need mcp.json."""
     _config_path, config = _seed_config()
 
     for plugin_id in config["plugins"]:

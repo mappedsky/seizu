@@ -14,6 +14,8 @@ without anyone remembering to come back here.
 
 import pytest
 
+from reporting import settings
+from reporting.schema.external_mcp import ExternalMCPProxy
 from reporting.schema.plugins import PluginFile
 from reporting.services import external_mcp, mcp_runtime, plugin_packages
 from reporting.services.mcp_builtins import registered_tool_names
@@ -48,8 +50,8 @@ def _builtin_tool_names() -> list[str]:
         # Already a package declaration: applying the conversion twice is safe.
         ("mcp__seizu__graph__query", "mcp__seizu__graph__query"),
         ("mcp__github__search_code", "mcp__github__search_code"),
-        # Seizu's internal name for an external tool. It needs an mcp.json
-        # server entry this can't see, so it is left alone and the parser
+        # Seizu's internal name for an external tool. A package
+        # may use another name for the server, so it is left alone and the parser
         # reports it.
         ("ext__github__search_code", "ext__github__search_code"),
         # The consumer's own built-ins, which are never ours to rewrite.
@@ -150,13 +152,35 @@ def test_an_internal_external_tool_name_is_reported() -> None:
     parsed = _package_with_allowed_tools("ext__github__search_code")
 
     assert _codes(parsed) == ["unqualified_tool"]
-    assert "mcp.json" in parsed.diagnostics[0].message
+    assert "mcp__<server>__<tool>" in parsed.diagnostics[0].message
 
 
 def test_a_dependency_on_an_undeclared_mcp_server_is_reported() -> None:
     parsed = _package_with_allowed_tools("mcp__github__search_code")
 
     assert _codes(parsed) == ["undeclared_mcp_server"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "codes"),
+    [("none", []), ("lax", ["undeclared_mcp_server"]), ("strict", ["undeclared_mcp_server"])],
+)
+def test_an_undeclared_server_is_shown_only_where_a_declaration_is_needed(mocker, mode, codes) -> None:
+    mocker.patch.object(settings, "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE", settings.ExternalPluginURLMatchMode(mode))
+
+    assert _codes(_package_with_allowed_tools("mcp__github__search_code").response()) == codes
+
+
+def test_validation_does_not_reveal_which_proxies_are_configured(mocker) -> None:
+    """`plugins:read` may validate a package without being allowed to list proxies."""
+    responses = []
+    for enabled in (True, False):
+        proxy = ExternalMCPProxy(name="github", url="https://github.example/mcp", enabled=enabled)
+        mocker.patch.object(settings, "MCP_EXTERNAL_PROXIES", [proxy])
+        responses.append(_package_with_allowed_tools("mcp__github__search_code mcp__absent__search").response())
+
+    assert responses[0] == responses[1]
+    assert _codes(responses[0]) == []
 
 
 def test_a_declared_mcp_server_is_not_reported() -> None:

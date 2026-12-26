@@ -63,7 +63,7 @@ export function declaredToolName(entry: string): string {
   return entry;
 }
 
-/** Whether a declaration needs an `mcp.json` server entry to resolve. */
+/** Whether a declaration names a tool on an external MCP server. */
 export function isExternalDeclaration(entry: string): boolean {
   return entry.startsWith('mcp__') && !entry.startsWith(SEIZU_TOOL_PREFIX);
 }
