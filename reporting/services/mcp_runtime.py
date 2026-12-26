@@ -1055,9 +1055,12 @@ def _resolve_plugin_allowed_tools(skill: Any, available: set[str]) -> tuple[list
             else None
         )
         name = external_mcp.namespaced_tool_name(proxy.name, remote_tool) if proxy else None
-        # An external server still has to be declared in the package's mcp.json:
-        # that file is what a package uses to say which servers it depends on.
-        if name is None and server is not None and match_mode != settings.ExternalPluginURLMatchMode.STRICT:
+        # `none` binds on the name alone, so it needs no mcp.json entry. `lax`
+        # does: the entry's URL is what it tries first (AGT-061).
+        binds_by_name = match_mode == settings.ExternalPluginURLMatchMode.NONE or (
+            match_mode == settings.ExternalPluginURLMatchMode.LAX and server is not None
+        )
+        if name is None and binds_by_name:
             name = external_mcp.namespaced_tool_name(server_name, remote_tool)
         if name and name in available:
             resolved.append(name)

@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import ValidationError
 
+from reporting import settings
 from reporting.schema.mcp_config import template_placeholders, validate_mcp_slug_component, validate_skill_template
 from reporting.schema.plugins import (
     PluginDiagnostic,
@@ -429,6 +430,7 @@ def _allowed_tool_diagnostics(
     one.
     """
     found: list[PluginDiagnostic] = []
+    configured = {proxy.name for proxy in settings.MCP_EXTERNAL_PROXIES if proxy.enabled}
     for entry in allowed_tools:
         ref = mcp_tool_ref(entry)
         if ref is None:
@@ -438,7 +440,7 @@ def _allowed_tool_diagnostics(
                         "warning",
                         "unqualified_tool",
                         f"allowed-tools entry {entry!r} is Seizu's internal name for an external tool and is "
-                        "ignored. Declare it as mcp__<server>__<tool> and name that server in mcp.json.",
+                        "ignored. Declare it as mcp__<server>__<tool>.",
                         path=path,
                         skill=skill,
                     )
@@ -457,13 +459,22 @@ def _allowed_tool_diagnostics(
                 )
             continue
         server_name, _remote_tool = ref
-        if server_name != SEIZU_MCP_SERVER_NAME and server_name not in mcp_servers:
+        if server_name == SEIZU_MCP_SERVER_NAME or server_name in mcp_servers:
+            continue
+        # Under `none` a proxy of that name is enough without a declaration.
+        by_name = settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE == settings.ExternalPluginURLMatchMode.NONE
+        if not by_name or server_name not in configured:
+            reason = (
+                "which is neither configured in Seizu nor declared in mcp.json"
+                if by_name
+                else "which mcp.json does not declare"
+            )
             found.append(
                 diagnostic(
                     "warning",
                     "undeclared_mcp_server",
-                    f"allowed-tools entry {entry!r} names MCP server {server_name!r}, which mcp.json does not "
-                    "declare. The skill is unavailable to a caller until that server resolves.",
+                    f"allowed-tools entry {entry!r} names MCP server {server_name!r}, {reason}. "
+                    "The skill is unavailable to a caller until that server resolves.",
                     path=path,
                     skill=skill,
                 )
@@ -713,8 +724,8 @@ def allowed_tool_entry(tool_ref: str) -> str:
     Only a name shaped like one of Seizu's own is qualified, so an already
     qualified entry and anything portable are returned unchanged and applying
     this twice is safe. An ``ext__<proxy>__<tool>`` reference is left as it is:
-    the package form names a server the package's own `mcp.json` declares, which
-    this can't know. The parser reports it (`unqualified_tool`).
+    a proxy's name is this deployment's, and need not be the server name a
+    package uses. The parser reports it (`unqualified_tool`).
     """
     already_qualified = mcp_tool_ref(tool_ref) is not None
     external = tool_ref.startswith(f"{_EXTERNAL_NAMESPACE_PREFIX}__")

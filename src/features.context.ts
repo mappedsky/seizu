@@ -10,6 +10,8 @@ export interface Features {
   chat_elicitation?: boolean;
   query_generation?: boolean;
   graph_sync?: boolean;
+  // External MCP servers must be declared in a plugin's mcp.json.
+  plugin_mcp_declarations?: boolean;
 }
 
 // Disabled defaults prevent feature UI from flashing before GET /api/v1/config

@@ -99,7 +99,7 @@ Operating rules:
 - Keep a template static: refer to each parameter by name, since its value arrives in the `## Inputs` block. Do not add inline substitution tags; one that is already there must match a declared parameter.
 - Keep templates actionable: include required tool order, output format, evidence rules, and limits.
 - Every tool a template tells the agent to call must exist and appear in allowed_tools. Never write a tool name from memory: look it up as in step 5.
-- A tool has one name in the template and may have another in allowed_tools. The template uses the name the agent calls: `graph__query`, or `ext__github__search_code` for an external server. allowed_tools takes Seizu's own tools by that same name, but an external one as `mcp__github__search_code`, and the plugin's `mcp.json` must already declare that server.
+- A tool has one name in the template and may have another in allowed_tools. The template uses the name the agent calls: `graph__query`, or `ext__github__search_code` for an external server. allowed_tools takes Seizu's own tools by that same name, but an external one as `mcp__github__search_code`. If a write then reports `undeclared_mcp_server`, tell the user: that server is not configured in Seizu, or this deployment needs the plugin's `mcp.json` to declare it.
 
 Workflow:
 1. Determine the scope from the request: does it target plugins/skills, toolsets/tools, or both? Run only the discovery and writes for the scope it actually involves. Do not inspect the side you are not changing — for a tools-only request, skip `plugins__list` and every `plugins__*` call; for a skills-only request, skip every `graph__*` call and every `toolsets__*` call except the tool-name lookup in step 5. This conserves the per-step tool-call budget.

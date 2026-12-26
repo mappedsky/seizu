@@ -32,7 +32,7 @@ class _SkillFields(BaseModel):
         default=None,
         description=(
             "Every tool the skill needs. Name Seizu's as listed, such as graph__query; name another server's "
-            "mcp__<server>__<tool>, with the server declared in the package's mcp.json."
+            "mcp__<server>__<tool>, which the package's mcp.json may also have to declare."
         ),
     )
     comment: str | None = Field(default=None, description="Why this revision was made.")

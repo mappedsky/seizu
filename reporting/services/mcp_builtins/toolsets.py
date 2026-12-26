@@ -384,8 +384,8 @@ GROUP_DEF = BuiltinGroup(
             group=GROUP,
             description=(
                 "List all tools in a toolset. tool_name is the name a tool is called by. A plugin skill's allowed-tools"
-                " spells it mcp__seizu__<tool_name>, or mcp__<server>__<tool> for an external tool whose server the "
-                "package's mcp.json declares. An external MCP toolset lists what the current user may use on that "
+                " spells it mcp__seizu__<tool_name>, or mcp__<server>__<tool> for an external tool. "
+                "An external MCP toolset lists what the current user may use on that "
                 "server. A listed tool is not necessarily callable from this session."
             ),
             input_schema={

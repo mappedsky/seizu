@@ -94,8 +94,9 @@ contract; the body describes the tools of whichever host renders it, and the
 rendered skill carries that host's resolved names.
 
 `mcp__seizu__<tool>` names one of Seizu's own MCP tools; `seizu` is reserved and
-cannot be claimed by anything else. Any other server must be declared in the
-package's `mcp.json`.
+cannot be claimed by anything else. Any other server is one of the external MCP
+proxies, by name. Declaring it in the package's `mcp.json` is optional by
+default, and required under the `lax` and `strict` modes below.
 
 Validation warns about the spellings that will not resolve, so a mistake here
 shows up when you publish rather than as a skill that renders with no tools:
@@ -103,7 +104,7 @@ shows up when you publish rather than as a skill that renders with no tools:
 | Warning | What it means |
 |---------|---------------|
 | `unqualified_tool` | A bare `graph__query`, or Seizu's internal `ext__github__search_code`. Both read as the consuming client's own built-in and are ignored. Write `mcp__seizu__graph__query` or `mcp__github__search_code`. |
-| `undeclared_mcp_server` | The entry names a server that `mcp.json` does not declare, so the skill stays unavailable until that server resolves. |
+| `undeclared_mcp_server` | The entry names a server that `mcp.json` does not declare and, in the default `none` mode, that no enabled proxy is named after. The skill stays unavailable until that server resolves. |
 
 Neither is an error: the package still installs, and the skill still renders.
 
@@ -112,11 +113,11 @@ to the external MCP proxies an operator has configured, so the declared URL is
 at most a hint used to work out which proxy a server means.
 `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE` decides whether it is used for even that:
 
-| Mode | How a declared server binds to a proxy |
+| Mode | How a server binds to a proxy |
 |------|----------------------------------------|
-| `none` (default) | The URL is ignored entirely; the proxy whose name matches the `mcp.json` server name is used |
-| `lax` | Prefer a proxy that claims the URL, else fall back to the name match |
-| `strict` | Require exactly one proxy claiming the URL |
+| `none` (default) | The proxy with the server's name is used. The URL is ignored, and `mcp.json` need not declare the server |
+| `lax` | Prefer a proxy that claims the declared URL, else fall back to the name match |
+| `strict` | Require exactly one proxy claiming the declared URL |
 
 Under `lax` and `strict`, a proxy claims a URL through an `upstream_urls` entry
 in `MCP_EXTERNAL_PROXIES`; see [External MCP](external-mcp.md) for configuring

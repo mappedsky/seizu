@@ -1169,11 +1169,32 @@ def test_plugin_allowed_tools_none_mode_ignores_url_alias(mocker):
     assert missing == []
 
 
-def test_plugin_allowed_tools_fallback_still_requires_declared_server(mocker):
+def test_plugin_allowed_tools_none_mode_needs_no_declared_server(mocker):
     mocker.patch.object(
         mcp_runtime.settings,
         "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE",
         mcp_runtime.settings.ExternalPluginURLMatchMode.NONE,
+    )
+    skill = _plugin_skill().model_copy(update={"mcp_servers": {}})
+
+    available = {"reports__list", "ext__github__search"}
+    assert mcp_runtime._resolve_plugin_allowed_tools(skill, available) == (  # noqa: SLF001
+        ["reports__list", "ext__github__search"],
+        [],
+    )
+    # The caller's own inventory still decides.
+    assert mcp_runtime._resolve_plugin_allowed_tools(skill, {"reports__list"}) == (  # noqa: SLF001
+        ["reports__list"],
+        ["mcp__github__search"],
+    )
+
+
+@pytest.mark.parametrize("mode", ["lax", "strict"])
+def test_plugin_allowed_tools_url_modes_require_declared_server(mocker, mode):
+    mocker.patch.object(
+        mcp_runtime.settings,
+        "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE",
+        mcp_runtime.settings.ExternalPluginURLMatchMode(mode),
     )
     skill = _plugin_skill().model_copy(update={"mcp_servers": {}})
 
