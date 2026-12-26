@@ -273,6 +273,7 @@ def test_the_bundled_trivy_plugin_loads(monkeypatch):
         "rescan_after_hours",
         "full_scan_after_hours",
         "max_rows",
+        "drop_extra_rows",
         "query_return_attribute",
     }
     names = {workflow._Definition.must_from_class(cls).name for cls in plugin_loader.plugin_temporal_workflows()}

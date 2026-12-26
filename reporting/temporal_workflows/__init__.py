@@ -11,7 +11,7 @@ This module is imported by the web process for the activity config schema, so
 it must stay free of ``temporalio`` (and other heavy) imports.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Any
@@ -78,6 +78,28 @@ class WorkflowConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class WorkflowItemError:
+    """One error in the result of a workflow that completed with errors."""
+
+    message: str
+    # What the error is about, such as an image or a repository.
+    item: str | None = None
+    # A short code for the cause, the same for every item it applies to. Errors with
+    # the same reason are shown as one group.
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowErrors:
+    """The errors a workflow's output reports."""
+
+    errors: Sequence[WorkflowItemError] = ()
+    # How many there were, if the output does not have them all. The others are
+    # counted as left out.
+    total: int | None = None
+
+
+@dataclass(frozen=True)
 class WorkflowSpec:
     """A code-defined workflow exposed as a top-level workflow activity type."""
 
@@ -108,6 +130,14 @@ class WorkflowSpec:
     # a copy on every read of every stored activity of this type, so it must
     # return current parameters unchanged.
     migrate_parameters: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    # The errors in the validated output_type instance, for a run that completed with
+    # errors. Called by the web service each time such a run is opened, also for output
+    # of older versions, so it must only read what it is given. Without one, Seizu
+    # lists the entries of the output that have an ``error`` or whose ``status`` is
+    # ``failed``, with their ``reason`` and ``item``.
+    #
+    # Plugins may pass these fields by position: only ever add one at the end.
+    item_errors: Callable[[Any], WorkflowErrors] | None = None
 
     def build_input(self, context: WorkflowInputContext) -> object:
         return self.input_factory(context)
@@ -116,10 +146,21 @@ class WorkflowSpec:
         return self.summarize_output(value) if self.summarize_output is not None else "completed"
 
 
+def _cve_repo_report_errors(value: CveRepoReportResult) -> WorkflowErrors:
+    errors = [
+        WorkflowItemError(
+            item=result.repo,
+            message=result.error or f"The chat session ended as {result.status}",
+            reason=None if result.status == "failed" else result.status,
+        )
+        for result in value.per_repo
+        if result.status != "completed"
+    ]
+    return WorkflowErrors(errors)
+
+
 def _cve_repo_report_summary(value: CveRepoReportResult) -> str:
-    if any(repo_result.status != "completed" for repo_result in value.per_repo):
-        return STATUS_COMPLETED_WITH_ERRORS
-    return "completed"
+    return STATUS_COMPLETED_WITH_ERRORS if _cve_repo_report_errors(value).errors else "completed"
 
 
 # ci_status values meaning the PR is in a genuinely good end state ("" means
@@ -131,13 +172,26 @@ def _cve_repo_report_summary(value: CveRepoReportResult) -> str:
 _REMEDIATION_OK_CI_STATUSES = frozenset({"", "passed", "fixed", "merged"})
 
 
+def _cve_dependency_remediation_errors(value: CveDependencyRemediationResult) -> WorkflowErrors:
+    errors: list[WorkflowItemError] = []
+    for result in value.per_dependency:
+        item = f"{result.repo}: {result.package}"
+        if result.status != "completed":
+            message = result.error or result.output_tail or f"The remediation was {result.status}"
+            if result.status == "skipped" and result.pr_url:
+                message = f"Not run, because of {result.pr_url}"
+            reason = None if result.status == "failed" else result.skip_reason or result.status
+        elif result.ci_status not in _REMEDIATION_OK_CI_STATUSES:
+            message = ": ".join(part for part in (result.pr_url, result.ci_detail or "CI did not pass") if part)
+            reason = result.ci_status
+        else:
+            continue
+        errors.append(WorkflowItemError(message=message, item=item, reason=reason))
+    return WorkflowErrors(errors)
+
+
 def _cve_dependency_remediation_summary(value: CveDependencyRemediationResult) -> str:
-    for dependency_result in value.per_dependency:
-        if dependency_result.status != "completed":
-            return STATUS_COMPLETED_WITH_ERRORS
-        if dependency_result.ci_status not in _REMEDIATION_OK_CI_STATUSES:
-            return STATUS_COMPLETED_WITH_ERRORS
-    return "completed"
+    return STATUS_COMPLETED_WITH_ERRORS if _cve_dependency_remediation_errors(value).errors else "completed"
 
 
 def _agent_chat_input(context: WorkflowInputContext) -> object:
@@ -175,8 +229,18 @@ def _agent_chat_config_validator(action_config: dict[str, Any]) -> str | None:
 _AGENT_CHAT_OK_STATUSES = frozenset({"success", "partial"})
 
 
+def _agent_chat_errors(value: AgentChatResult) -> WorkflowErrors:
+    if value.status in _AGENT_CHAT_OK_STATUSES:
+        return WorkflowErrors()
+    error = WorkflowItemError(
+        message=value.error or f"The chat session ended as {value.status}",
+        reason=None if value.status == "failure" else value.status,
+    )
+    return WorkflowErrors([error])
+
+
 def _agent_chat_summary(value: AgentChatResult) -> str:
-    return "completed" if value.status in _AGENT_CHAT_OK_STATUSES else STATUS_COMPLETED_WITH_ERRORS
+    return STATUS_COMPLETED_WITH_ERRORS if _agent_chat_errors(value).errors else "completed"
 
 
 BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
@@ -195,6 +259,7 @@ BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
         config_validator=_agent_chat_config_validator,
         output_type=AgentChatResult,
         summarize_output=_agent_chat_summary,
+        item_errors=_agent_chat_errors,
     ),
     "cve_repo_report": WorkflowSpec(
         name="cve_repo_report",
@@ -206,6 +271,7 @@ BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
         input_factory=_cve_repo_report_input,
         output_type=CveRepoReportResult,
         summarize_output=_cve_repo_report_summary,
+        item_errors=_cve_repo_report_errors,
     ),
     "cve_dependency_remediation": WorkflowSpec(
         name="cve_dependency_remediation",
@@ -224,6 +290,7 @@ BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
         cypher_config_fields=("open_vulnerabilities_cypher",),
         output_type=CveDependencyRemediationResult,
         summarize_output=_cve_dependency_remediation_summary,
+        item_errors=_cve_dependency_remediation_errors,
     ),
 }
 

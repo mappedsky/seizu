@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import ValidationError
 
+from reporting import settings
 from reporting.schema.mcp_config import template_placeholders, validate_mcp_slug_component, validate_skill_template
 from reporting.schema.plugins import (
     PluginDiagnostic,
@@ -29,7 +30,6 @@ from reporting.schema.plugins import (
 PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 EXTENSION_NAMESPACE = "com.mappedsky.seizu"
-LEGACY_PROJECTION_EXTENSION_KEY = "legacySkillsetProjection"
 
 MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
 MAX_UNPACKED_BYTES = 25 * 1024 * 1024
@@ -53,6 +53,23 @@ _KNOWN_MANIFEST_FIELDS = {
 }
 
 
+#: Always recorded, and shown only where `applicable_diagnostics` keeps it.
+UNDECLARED_MCP_SERVER = "undeclared_mcp_server"
+
+
+def applicable_diagnostics(diagnostics: list[PluginDiagnostic]) -> list[PluginDiagnostic]:
+    """The diagnostics that hold under the current URL match mode.
+
+    A package is stored with every diagnostic it was parsed with, so anything
+    that shows them must come through here: the mode can change after a package
+    is published. The answer must not depend on which proxies are configured,
+    which a reader of plugins may not be allowed to know (AGT-061).
+    """
+    if settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE != settings.ExternalPluginURLMatchMode.NONE:
+        return diagnostics
+    return [item for item in diagnostics if item.code != UNDECLARED_MCP_SERVER]
+
+
 @dataclass(frozen=True)
 class ParsedPlugin:
     plugin_id: str
@@ -72,7 +89,7 @@ class ParsedPlugin:
             plugin_id=self.plugin_id or None,
             manifest=self.manifest or None,
             skills=self.skills,
-            diagnostics=self.diagnostics,
+            diagnostics=applicable_diagnostics(self.diagnostics),
             package_digest=self.package_digest or None,
         )
 
@@ -439,7 +456,7 @@ def _allowed_tool_diagnostics(
                         "warning",
                         "unqualified_tool",
                         f"allowed-tools entry {entry!r} is Seizu's internal name for an external tool and is "
-                        "ignored. Declare it as mcp__<server>__<tool> and name that server in mcp.json.",
+                        "ignored. Declare it as mcp__<server>__<tool>.",
                         path=path,
                         skill=skill,
                     )
@@ -462,7 +479,7 @@ def _allowed_tool_diagnostics(
             found.append(
                 diagnostic(
                     "warning",
-                    "undeclared_mcp_server",
+                    UNDECLARED_MCP_SERVER,
                     f"allowed-tools entry {entry!r} names MCP server {server_name!r}, which mcp.json does not "
                     "declare. The skill is unavailable to a caller until that server resolves.",
                     path=path,
@@ -472,7 +489,8 @@ def _allowed_tool_diagnostics(
     return found
 
 
-def _frontmatter(content: bytes, path: str) -> tuple[dict[str, Any] | None, str | None, str | None]:
+def skill_frontmatter(content: bytes, path: str) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Split a SKILL.md into its front matter, its body, and an error when it can't be read."""
     if len(content) > MAX_SKILL_MD_BYTES:
         return None, None, f"{path} exceeds {MAX_SKILL_MD_BYTES} bytes"
     try:
@@ -537,7 +555,6 @@ def parse_package(files: list[PluginFile]) -> ParsedPlugin:
     if not _validate_manifest(manifest, diagnostics):
         return ParsedPlugin("", manifest, list(by_path.values()), [], diagnostics, digest)
     extension = _parse_seizu_extension(manifest, diagnostics)
-    legacy_projection = bool(extension and extension.legacy_skillset_projection)
     # The package name is the identity; the Seizu id follows from it.
     plugin_id = derive_seizu_id(str(manifest.get("name", "")))
     if plugin_id is None:
@@ -561,7 +578,7 @@ def parse_package(files: list[PluginFile]) -> ParsedPlugin:
     )
     for directory in skill_dirs:
         path = f"skills/{directory}/SKILL.md"
-        metadata, template, skill_error = _frontmatter(by_path[path].content, path)
+        metadata, template, skill_error = skill_frontmatter(by_path[path].content, path)
         if skill_error or metadata is None or template is None:
             diagnostics.append(
                 diagnostic("warning", "invalid_skill", skill_error or "invalid skill", path=path, skill=directory)
@@ -633,10 +650,8 @@ def parse_package(files: list[PluginFile]) -> ParsedPlugin:
             )
             continue
         # Substitution still works, but a body carrying placeholders is not the
-        # file a consumer outside Seizu can read: it sees the tags. Not raised
-        # for the legacy skillset projection, whose bodies are generated from
-        # records their author cannot restructure (AGT-039).
-        if not legacy_projection and template_placeholders(template):
+        # file a consumer outside Seizu can read: it sees the tags (AGT-039).
+        if template_placeholders(template):
             diagnostics.append(
                 diagnostic(
                     "warning",
@@ -705,9 +720,9 @@ def mcp_tool_ref(value: str) -> tuple[str, str] | None:
 
 
 def allowed_tool_entry(tool_ref: str) -> str:
-    """The package spelling of one legacy ``tools_required`` entry.
+    """The package spelling of one of Seizu's tool names.
 
-    A legacy skill names Seizu's own tools bare (``graph__query``); a package
+    Chat and MCP name Seizu's own tools bare (``graph__query``); a package
     names every dependency ``mcp__<server>__<tool>``, Seizu's own included
     (AGT-042). A bare name written into a package is read back as the
     *consumer's* built-in and dropped, so every writer of `allowed-tools` must
@@ -715,11 +730,9 @@ def allowed_tool_entry(tool_ref: str) -> str:
 
     Only a name shaped like one of Seizu's own is qualified, so an already
     qualified entry and anything portable are returned unchanged and applying
-    this twice is safe. An ``ext__<proxy>__<tool>`` reference is left in its
-    legacy spelling deliberately: the package form needs an `mcp.json` server
-    entry that a legacy skillset has nowhere to carry, and inventing one would
-    take the skill from "this tool is not disclosed" to "this skill is
-    unavailable".
+    this twice is safe. An ``ext__<proxy>__<tool>`` reference is left as it is:
+    a proxy's name is this deployment's, and need not be the server name a
+    package uses. The parser reports it (`unqualified_tool`).
     """
     already_qualified = mcp_tool_ref(tool_ref) is not None
     external = tool_ref.startswith(f"{_EXTERNAL_NAMESPACE_PREFIX}__")
@@ -729,61 +742,5 @@ def allowed_tool_entry(tool_ref: str) -> str:
 
 
 def allowed_tool_entries(tool_refs: list[str]) -> list[str]:
-    """`allowed_tool_entry` over a legacy skill's whole ``tools_required``."""
+    """`allowed_tool_entry` over a whole list."""
     return [allowed_tool_entry(tool_ref) for tool_ref in tool_refs]
-
-
-def legacy_skillset_package(skillset: Any, skills: list[Any]) -> ParsedPlugin:
-    """Project one legacy skillset into its canonical Agent Plugin package."""
-    portable_plugin_name = skillset.skillset_id.replace("_", "-")
-    manifest: dict[str, Any] = {
-        "$schema": PLUGIN_SCHEMA,
-        "name": portable_plugin_name,
-        "version": f"0.0.{max(int(skillset.current_version), 1)}",
-        "description": skillset.description or skillset.name,
-        "extensions": {
-            EXTENSION_NAMESPACE: {
-                LEGACY_PROJECTION_EXTENSION_KEY: True,
-                "skills": {},
-            }
-        },
-    }
-    files: list[PluginFile] = []
-    extension_skills = manifest["extensions"][EXTENSION_NAMESPACE]["skills"]
-    for skill in skills:
-        portable_name = skill.skill_id.replace("_", "-")
-        extension_skills[portable_name] = {
-            "title": skill.name,
-            "triggers": skill.triggers,
-            "parameters": [parameter.model_dump() for parameter in skill.parameters],
-            "aliases": [f"{skillset.skillset_id}__{skill.skill_id}"],
-        }
-        metadata = {
-            "name": portable_name,
-            "description": skill.description or skill.name,
-        }
-        if skill.tools_required:
-            metadata["allowed-tools"] = " ".join(allowed_tool_entries(list(skill.tools_required)))
-        frontmatter = yaml.safe_dump(metadata, sort_keys=False, allow_unicode=True).strip()
-        content = f"---\n{frontmatter}\n---\n{skill.template}".encode()
-        files.append(
-            PluginFile(
-                path=f"skills/{portable_name}/SKILL.md",
-                content=content,
-                media_type="text/markdown",
-            )
-        )
-    files.append(
-        PluginFile(
-            path="plugin.json",
-            content=json.dumps(manifest, indent=2, sort_keys=True).encode(),
-            media_type="application/json",
-        )
-    )
-    return parse_package(files)
-
-
-def is_legacy_skillset_projection(manifest: dict[str, Any]) -> bool:
-    """Whether a plugin package is owned by the legacy compatibility projection."""
-    extension = manifest.get("extensions", {}).get(EXTENSION_NAMESPACE, {})
-    return isinstance(extension, dict) and extension.get(LEGACY_PROJECTION_EXTENSION_KEY) is True

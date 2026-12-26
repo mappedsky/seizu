@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   Accordion,
   AccordionDetails,
@@ -15,6 +15,7 @@ import CancelIcon from '@mui/icons-material/Cancel';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
 import RunDetailPre from 'src/components/RunDetailPre';
+import RunErrors from 'src/components/RunErrors';
 import WorkflowStageLanes, {
   LaneTile,
   StatusMark,
@@ -30,6 +31,7 @@ import { fontFamilyMono } from 'src/theme/typography';
 import {
   ACTIVE_RUN_STATUSES,
   RunStep,
+  firstStepWithErrors,
   formatDuration,
   groupRunActivities,
   internalActivityLabel,
@@ -319,10 +321,27 @@ function StepTile({
   );
 }
 
-function StepDetail({ step }: { step: RunStep }) {
+function StepDetail({
+  step,
+  ref,
+}: {
+  step: RunStep;
+  ref: React.Ref<HTMLDivElement>;
+}) {
   return (
     <Box
+      ref={ref}
+      role="region"
+      aria-label={`${step.kind} details`}
+      tabIndex={-1}
       sx={{
+        '&:focus-visible': {
+          outline: '2px solid',
+          outlineColor: 'primary.main',
+          outlineOffset: 2,
+        },
+        // Clear of the app bar when scrolled to.
+        scrollMarginTop: 80,
         border: 1,
         borderColor: 'divider',
         borderRadius: 1,
@@ -438,13 +457,31 @@ function RunBody({
 }) {
   const { stages, internal } = groupRunActivities(detail.activities);
   const allSteps = stages.flatMap((stage) => stage.steps);
-  const failing = allSteps.find((step) =>
-    ['failed', 'failure', 'timed_out', 'terminated'].includes(step.status),
-  );
-  // Selection keyed per run; a failing step is what someone opened the run for.
-  const [selectedKey, setSelectedKey] = useState<string | null>(
-    failing?.key ?? null,
-  );
+  // Until the reader picks a step, the one that went wrong is open: it is what
+  // someone opened the run for, and it can fail while they watch.
+  const [chosenKey, setChosenKey] = useState<string | null | undefined>();
+  const selectedKey =
+    chosenKey === undefined
+      ? (firstStepWithErrors(allSteps)?.key ?? null)
+      : chosenKey;
+  const stepDetailRef = useRef<HTMLDivElement>(null);
+  // A new object for every request, so asking for the open step again counts.
+  const [stepRequest, setStepRequest] = useState<{ key: string } | null>(null);
+  const openStep = (key: string) => {
+    setChosenKey(key);
+    setStepRequest({ key });
+  };
+  useEffect(() => {
+    if (!stepRequest) return;
+    const reduceMotion = window.matchMedia?.(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+    stepDetailRef.current?.focus({ preventScroll: true });
+    stepDetailRef.current?.scrollIntoView?.({
+      behavior: reduceMotion ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
+  }, [stepRequest]);
   const selected = allSteps.find((step) => step.key === selectedKey) ?? null;
   // Open, but its history holds nothing a worker has done: the run is
   // queued behind a missing or overloaded worker, not behind this workflow.
@@ -458,11 +495,7 @@ function RunBody({
 
   return (
     <>
-      {detail.failure ? (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {detail.failure}
-        </Alert>
-      ) : null}
+      <RunErrors detail={detail} selectedKey={selectedKey} onOpen={openStep} />
       {stages.length === 0 ? (
         <Typography color="text.secondary" variant="body2">
           {waitingOnLock
@@ -489,16 +522,14 @@ function RunBody({
                 step={step}
                 selected={step.key === selectedKey}
                 onSelect={() =>
-                  setSelectedKey((current) =>
-                    current === step.key ? null : step.key,
-                  )
+                  setChosenKey(step.key === selectedKey ? null : step.key)
                 }
               />
             )),
           }))}
         />
       )}
-      {selected && <StepDetail step={selected} />}
+      {selected && <StepDetail ref={stepDetailRef} step={selected} />}
       <InternalActivities
         activities={internal}
         openByDefault={stages.length === 0}

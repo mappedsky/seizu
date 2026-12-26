@@ -31,6 +31,7 @@ from reporting.temporal_workflows import (
     get_workflow_spec,
     workflow_registry,
 )
+from reporting.temporal_workflows.row_limits import DROP_EXTRA_ROWS, without_row_options
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +274,26 @@ def _workflow_config_fields(spec: Any) -> list[ActionConfigFieldDef]:
     return fields
 
 
+def _with_drop_extra_rows(fields: list[ActionConfigFieldDef]) -> list[ActionConfigFieldDef]:
+    """Add the option that makes a row limit intended, after the limit of an activity that has one."""
+    names = [field.name for field in fields]
+    if "max_rows" not in names or DROP_EXTRA_ROWS in names:
+        return fields
+    position = names.index("max_rows") + 1
+    # No default, so that the editor does not save the option for those who never touched it.
+    option = ActionConfigFieldDef(
+        name=DROP_EXTRA_ROWS,
+        label="Drop extra rows without an error",
+        type="boolean",
+        required=False,
+        description=(
+            "For when only the first rows are wanted. Otherwise a run that drops rows over the"
+            " limit completes with errors."
+        ),
+    )
+    return [*fields[:position], option, *fields[position:]]
+
+
 def activity_definitions() -> dict[str, dict[str, Any]]:
     definitions: dict[str, dict[str, Any]] = {
         "query": {
@@ -340,7 +361,10 @@ def activity_definitions() -> dict[str, dict[str, Any]]:
             "config_fields": [field.model_dump() for field in _workflow_config_fields(spec)],
         }
     for name, definition in definitions.items():
-        fields = [ActionConfigFieldDef.model_validate(field) for field in definition["config_fields"]]
+        fields = _with_drop_extra_rows(
+            [ActionConfigFieldDef.model_validate(field) for field in definition["config_fields"]]
+        )
+        definition["config_fields"] = [field.model_dump() for field in fields]
         definition["config_schema"] = config_json_schema(fields, name=f"{name.title()}ActivityConfig")
     return definitions
 
@@ -414,7 +438,7 @@ async def validate_definition(body: CreateWorkflowRequest) -> str | None:
                 if validation.has_errors:
                     return f"{label} is invalid: {'; '.join(str(error) for error in validation.errors)}"
             validator = validators.get(activity.type)
-            if validator is not None and (error := validator(activity.parameters)):
+            if validator is not None and (error := validator(without_row_options(activity.parameters))):
                 return f"{label}: {error}"
             spec = get_enabled_workflow_spec(activity.type)
             for field_name in spec.cypher_config_fields if spec is not None else ():

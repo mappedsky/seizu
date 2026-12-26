@@ -16,7 +16,7 @@ from reporting.temporal_workflows.shared import AgentChatInput
 
 _MAX_PROMPT_CHARS = 32000
 _MAX_TIMEOUT_MINUTES = 120
-# Skill names are "{skillset_id}__{skill_id}" — the same form disclosed_tools
+# Skill names are "{plugin_id}__{skill_id}" — the same form disclosed_tools
 # and the MCP prompt registry use.
 _SKILL_SEPARATOR = "__"
 
@@ -66,7 +66,7 @@ def config_fields() -> list[ActionConfigFieldDef]:
             required=False,
             description=(
                 "Optional stored skill to render into the prompt, as"
-                " 'skillset__skill'. Its required tools are pre-unlocked for the run."
+                " 'plugin__skill'. Its required tools are pre-unlocked for the run."
             ),
         ),
         ActionConfigFieldDef(
@@ -122,7 +122,7 @@ def _parse_config(action_config: dict[str, Any]) -> tuple[_ParsedConfig | None, 
             errors.append("'skill' must be a string")
             skill = None
         elif _SKILL_SEPARATOR not in skill:
-            errors.append("'skill' must be in the form 'skillset__skill'")
+            errors.append("'skill' must be in the form 'plugin__skill'")
 
     model_profile_id = action_config.get("model_profile_id") or None
     if model_profile_id is not None and not isinstance(model_profile_id, str):

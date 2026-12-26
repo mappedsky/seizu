@@ -1,7 +1,7 @@
 """Pydantic models for spaces and sub-spaces.
 
 Spaces group reports; sub-spaces group reports within a space. Unlike
-toolsets/skillsets these records carry no version history and no access scope:
+toolsets these records carry no version history and no access scope:
 they are flat and globally visible, and the reports listed inside a space are
 still filtered by the report's own ``access`` (see ``_report_visible_to_user``
 in the store backends).

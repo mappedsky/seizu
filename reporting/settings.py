@@ -536,7 +536,8 @@ TEMPORAL_WORKER_ENABLED = bool_env("TEMPORAL_WORKER_ENABLED", True)
 # queues what does not fit rather than dropping it.
 TEMPORAL_MAX_CONCURRENT_ACTIVITIES = int_env("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 100)
 # Maximum number of scheduled query result rows forwarded into a workflow
-# (Temporal payloads are capped at ~2MB; excess rows are dropped with a warning).
+# (Temporal payloads are capped at ~2MB). Dropping rows over it ends the run as completed
+# with errors.
 TEMPORAL_WORKFLOW_MAX_RESULT_ROWS = int_env("TEMPORAL_WORKFLOW_MAX_RESULT_ROWS", 200)
 # Which registered code-defined Temporal workflows are available as top-level
 # workflow activity types. Empty or unset → all registered workflows.
@@ -1428,7 +1429,7 @@ MCP_ENABLED = bool_env("MCP_ENABLED", True)
 # Unset or empty → all groups enabled (default).
 # "none"         → all built-in groups disabled (user-defined toolsets unaffected).
 # Comma-separated list (e.g. "graph,reports") → only those groups.
-# Known groups: graph, plugins, reports, roles, sandbox, scheduled_queries, skillsets, spaces, toolsets.
+# Known groups: graph, plugins, reports, roles, sandbox, scheduled_queries, spaces, toolsets.
 # Note: the sandbox group is chat-only (never exposed via the MCP server endpoint
 # regardless of this setting) and also requires SANDBOX_ENABLED=true.
 MCP_ENABLED_BUILTINS = list_env("MCP_ENABLED_BUILTINS", [])
@@ -1453,9 +1454,10 @@ MCP_EXTERNAL_PROXIES = _MCP_EXTERNAL_CONFIGURED_PROXIES if MCP_EXTERNAL_ENABLED 
 # a configured proxy. Seizu only ever connects to its own proxies, never to the
 # endpoint a package names, so the URL in mcp.json is documentation rather than
 # an address -- which is why the default ignores it and matches on server name.
-#   none   (default) ignore the package URL; use the equally named proxy.
+#   none   (default) use the equally named proxy; needs no mcp.json entry.
 #   lax    prefer a proxy that declares the URL, else the equally named proxy.
 #   strict require a proxy that declares the URL in MCP_EXTERNAL_PROXIES.
+# Under lax and strict the package's mcp.json must declare the server.
 # Choose strict only where package-declared endpoints are themselves trusted
 # configuration and a name collision between proxies would be a real risk.
 MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE = _external_plugin_url_match_mode_from_env()

@@ -467,3 +467,132 @@ async def test_fresh_and_upgraded_report_search_schemas_match(tmp_path):
     finally:
         await fresh.dispose()
         await upgraded.dispose()
+
+
+async def _database_at_0022(tmp_path, *statements: str):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'plugins-upgrade.db'}")
+    await run_schema_migrations(engine)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(sa.text("UPDATE alembic_version SET version_num = '0022_resource_search_vectors'"))
+            for statement in statements:
+                await conn.execute(sa.text(statement))
+    except Exception:
+        await engine.dispose()
+        raise
+    return engine
+
+
+async def test_stored_roles_move_to_plugin_permissions(tmp_path):
+    """A plugin permission needs both of the pair it replaces, so no role gains access."""
+    roles = {
+        "both": ["skillsets:read", "skills:read", "skillsets:write", "skills:write", "reports:read"],
+        "skills_only": ["skills:write", "skills:render"],
+        "already": ["plugins:read", "skillsets:read", "skills:read"],
+        "unrelated": ["reports:read"],
+    }
+    engine = await _database_at_0022(tmp_path)
+    try:
+        async with engine.begin() as conn:
+            for role_id, permissions in roles.items():
+                values = {"id": role_id, "permissions": json.dumps(permissions)}
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO roles (role_id, name, description, permissions, current_version, created_at, "
+                        "updated_at, created_by) VALUES (:id, :id, '', :permissions, 1, 't', 't', 'u')"
+                    ),
+                    values,
+                )
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO role_versions (role_id, version, name, description, permissions, created_at, "
+                        "created_by) VALUES (:id, 1, :id, '', :permissions, 't', 'u')"
+                    ),
+                    values,
+                )
+
+        await run_schema_migrations(engine)
+
+        async with engine.connect() as conn:
+            for table in ("roles", "role_versions"):
+                rows = (await conn.execute(sa.text(f"SELECT role_id, permissions FROM {table}"))).all()  # noqa: S608
+                assert {role_id: json.loads(stored) for role_id, stored in rows} == {
+                    "both": ["reports:read", "plugins:read", "plugins:write"],
+                    "skills_only": ["skills:render"],
+                    "already": ["plugins:read"],
+                    "unrelated": ["reports:read"],
+                }
+    finally:
+        await engine.dispose()
+
+
+async def test_skillsets_that_do_not_match_their_plugin_are_kept_and_named(tmp_path, caplog):
+    """Every plugin here is newer than its skillset, which must not hide a difference."""
+    plugin = (
+        "INSERT INTO plugins (plugin_id, name, description, enabled, current_revision, package_digest, "
+        "manifest, diagnostics, created_at, updated_at, created_by) "
+        "VALUES ('{0}', '{0}', '{0}', {1}, 1, 'd', 'null', '[]', 't', '2026-09-09', 'u')"
+    )
+    published = (
+        "INSERT INTO plugin_skills (plugin_id, skill_id, portable_name, title, description, template, parameters, "
+        "triggers, allowed_tools, enabled, source_path, aliases, mcp_servers, revision, package_digest, has_scripts) "
+        "VALUES ('{0}', '{1}', '{1}', '{1}', '{1}', '{2}', '[{{\"name\": \"p\", \"default\": null}}]', '[]', "
+        "'[\"{3}\"]', 1, 's', '[]', '{{}}', 1, 'd', 0)"
+    )
+    legacy = (
+        "INSERT INTO skills VALUES ('{1}', '{0}', '{1}', '', '{2}', '[{{\"name\": \"p\"}}]', '[]', "
+        "'[\"{3}\"]', {4}, '2026-01-01')"
+    )
+    ours, packaged = "graph__query", "mcp__seizu__graph__query"
+    engine = await _database_at_0022(
+        tmp_path,
+        "CREATE TABLE skillsets (skillset_id VARCHAR PRIMARY KEY, name VARCHAR, description VARCHAR, "
+        "enabled BOOLEAN, updated_at VARCHAR)",
+        "CREATE TABLE skills (skill_id VARCHAR PRIMARY KEY, skillset_id VARCHAR, name VARCHAR, description VARCHAR, "
+        "template VARCHAR, parameters JSON, triggers JSON, tools_required JSON, enabled BOOLEAN, updated_at VARCHAR)",
+        *(
+            f"INSERT INTO skillsets VALUES ('{name}', '{name}', '', 1, '2026-01-01')"
+            for name in ("same", "text", "tools", "bare", "default", "skill_off", "plugin_off", "extra", "orphan")
+        ),
+        *(plugin.format(name, 1) for name in ("same", "text", "tools", "bare", "default", "skill_off", "extra")),
+        plugin.format("plugin_off", 0),
+        legacy.format("same", "a", "Old skillsets__list.", ours, 1),
+        published.format("same", "a", "Old skillsets__list.", packaged),
+        legacy.format("text", "b", "newest", ours, 1),
+        published.format("text", "b", "old", packaged),
+        legacy.format("tools", "c", "x", ours, 1),
+        published.format("tools", "c", "x", "mcp__seizu__skillsets__list"),
+        legacy.format("bare", "f", "x", ours, 1),
+        published.format("bare", "f", "x", ours),
+        legacy.format("default", "g", "x", ours, 1).replace('"name": "p"', '"name": "p", "default": ""'),
+        published.format("default", "g", "x", packaged),
+        legacy.format("skill_off", "d", "x", ours, 0),
+        published.format("skill_off", "d", "x", packaged),
+        legacy.format("extra", "e", "x", ours, 1),
+    )
+    try:
+        # Alembic's own logging setup must not decide whether this is seen.
+        with caplog.at_level("WARNING"):
+            await run_schema_migrations(engine)
+
+        messages = [record.getMessage() for record in caplog.records]
+        named = {m.split()[1]: m.split(": ", 1)[1].split(". ")[0] for m in messages if m.startswith("Skillset ")}
+        assert named == {
+            "bare": "they differ in skill f",
+            "default": "they differ in skill g",
+            "extra": "they differ in skill e",
+            "orphan": "there is no such plugin",
+            "plugin_off": "they differ in its description or whether it is on",
+            "skill_off": "they differ in skill d",
+            "text": "they differ in skill b",
+            "tools": "they differ in skill c",
+        }
+        failing, hidden = [m for m in messages if m.startswith("Skill ")]
+        assert "same__a" in failing and "that step will fail" in failing
+        assert "tools__c" in hidden and "It is hidden" in hidden
+        async with engine.connect() as conn:
+            assert (
+                await conn.execute(sa.text("SELECT template FROM skills WHERE skill_id = 'b'"))
+            ).scalar() == "newest"
+    finally:
+        await engine.dispose()

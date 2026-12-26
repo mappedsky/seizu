@@ -45,6 +45,9 @@ Primary code: `reporting/temporal_workflows/`,
 | [WF-029](wf/wf-029.md) | An image scanned recently is skipped, by digest, using records Seizu keeps |
 | [WF-030](wf/wf-030.md) | An image due again is matched from its saved SBOM, and pulled again only now and then |
 | [WF-031](wf/wf-031.md) | A workflow plugin declares what graph sync may copy from its tables, and Seizu writes it |
+| [WF-032](wf/wf-032.md) | A name is resolved to one platform's image before anything else is decided about it |
+| [WF-033](wf/wf-033.md) | A run's errors are read from its results when it is opened, not stored |
+| [WF-034](wf/wf-034.md) | Rows dropped over a limit are errors of the run, unless the activity says it is intended |
 <!-- /decision-index -->
 
 ```{toctree}

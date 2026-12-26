@@ -63,7 +63,7 @@ export function declaredToolName(entry: string): string {
   return entry;
 }
 
-/** Whether a declaration needs an `mcp.json` server entry to resolve. */
+/** Whether a declaration names a tool on an external MCP server. */
 export function isExternalDeclaration(entry: string): boolean {
   return entry.startsWith('mcp__') && !entry.startsWith(SEIZU_TOOL_PREFIX);
 }
@@ -83,7 +83,6 @@ export interface PluginSkillExtension {
 
 export interface SeizuPluginExtension {
   skills: Record<string, PluginSkillExtension>;
-  legacySkillsetProjection?: boolean;
 }
 
 export interface PluginManifest {
@@ -113,7 +112,11 @@ export function parseManifest(text: string): PluginManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('plugin.json must contain a JSON object.');
   }
-  if (!value.extensions || typeof value.extensions !== 'object') {
+  if (
+    !value.extensions ||
+    typeof value.extensions !== 'object' ||
+    Array.isArray(value.extensions)
+  ) {
     value.extensions = {};
   }
   return value;

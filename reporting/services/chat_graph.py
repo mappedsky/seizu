@@ -2904,7 +2904,7 @@ def build_system_prompt(
         "listed skill. If the user asks to run, investigate, or validate something and a listed skill's name, "
         "description, or trigger phrases match the request, call that skill in this turn. If a prior turn created or "
         "updated a skill and the user now asks to run or validate it, use this turn's live skill listing and call the "
-        "matching skill; do not call skillsets__update_skill again unless the user explicitly asks for another edit. "
+        "matching skill; do not call plugins__update_skill again unless the user explicitly asks for another edit. "
         "If a repeated create action reports that the resource already exists, treat it as idempotent evidence that "
         "the resource is already available and continue the workflow by reading, updating, or using that resource "
         "instead of stopping as a failure. "

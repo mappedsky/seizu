@@ -19,8 +19,8 @@ Primary code: `reporting/services/report_store/`,
 | [STO-005](sto/sto-005.md) | PostgreSQL is the only application and checkpoint store |
 | [STO-006](sto/sto-006.md) | Plugin packages are immutable revisions over content-addressed blobs |
 | [STO-007](sto/sto-007.md) | Plugin seeds reference packages beside the YAML configuration |
-| [STO-008](sto/sto-008.md) | Legacy skillset projection is single-writer at startup |
-| [STO-009](sto/sto-009.md) | Production skillsets cut over through an explicit same-ID package |
+| [STO-008](sto/sto-008.md) | Legacy skillset projection is single-writer at startup — superseded by STO-022 |
+| [STO-009](sto/sto-009.md) | Production skillsets cut over through an explicit same-ID package — superseded by STO-022 |
 | [STO-010](sto/sto-010.md) | Plugin edits are staged in the client and published as one package |
 | [STO-011](sto/sto-011.md) | Model profiles are versioned records with one enabled default |
 | [STO-012](sto/sto-012.md) | Application identifiers are UUIDv7 strings |
@@ -33,6 +33,7 @@ Primary code: `reporting/services/report_store/`,
 | [STO-019](sto/sto-019.md) | Search terms stay out of URLs and logs |
 | [STO-020](sto/sto-020.md) | Searching records other than reports |
 | [STO-021](sto/sto-021.md) | Search vectors are filled and indexed by a background task, and autocomplete is one bounded statement |
+| [STO-022](sto/sto-022.md) | A skill is stored once, in its package |
 <!-- /decision-index -->
 
 ```{toctree}

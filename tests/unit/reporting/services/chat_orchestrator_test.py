@@ -2999,9 +2999,7 @@ def test_disclosure_follows_the_skills_a_step_names(mocker):
         Prompt(
             name="cve__assess", description="d", _meta={mcp_runtime.SKILL_TOOLS_META_KEY: ["cve__get", "cve__list"]}
         ),
-        Prompt(
-            name="authoring__write", description="d", _meta={mcp_runtime.SKILL_TOOLS_META_KEY: ["skillsets__create"]}
-        ),
+        Prompt(name="authoring__write", description="d", _meta={mcp_runtime.SKILL_TOOLS_META_KEY: ["plugins__create"]}),
     ]
     specs = [
         chat_graph.ChatToolSpec(name="cve__assess", kind="skill", description="d", input_schema={}),
@@ -3012,13 +3010,13 @@ def test_disclosure_follows_the_skills_a_step_names(mocker):
         _step("s1", action_kind="skill", required_action="cve__assess"), specs, prompts
     )
     assert named == frozenset({"cve__get", "cve__list"})
-    assert "skillsets__create" not in named  # a skill this step never named
+    assert "plugins__create" not in named  # a skill this step never named
 
     # suggested_tools names skills too.
     suggested = chat_orchestrator._step_declared_tool_names(
         _step("s2", suggested_tools=["authoring__write"]), specs, prompts
     )
-    assert suggested == frozenset({"skillsets__create"})
+    assert suggested == frozenset({"plugins__create"})
 
     # A step naming no skill discloses nothing up front.
     assert chat_orchestrator._step_declared_tool_names(_step("s3"), specs, prompts) == frozenset()

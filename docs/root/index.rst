@@ -43,7 +43,7 @@ Documentation
 * `Container image scan documentation <https://mappedsky.com/seizu/install/trivy-image-scan.html>`_
 * `Sandbox delegation documentation <https://mappedsky.com/seizu/install/sandbox.html>`_
 * `MCP Toolsets documentation <https://mappedsky.com/seizu/install/mcp-toolsets.html>`_
-* `MCP Skillsets documentation <https://mappedsky.com/seizu/install/mcp-skillsets.html>`_
+* `Agent Plugins documentation <https://mappedsky.com/seizu/install/agent-plugins.html>`_
 * `External MCP proxy documentation <https://mappedsky.com/seizu/install/external-mcp.html>`_
 * `Basic development documentation <https://mappedsky.com/seizu/dev/dependencies.html>`_
 * `Decision log <https://mappedsky.com/seizu/dev/decisions/index.html>`_ — why the code is the way it is, per product area

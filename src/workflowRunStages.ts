@@ -40,12 +40,15 @@ export interface RunStructure {
   internal: WorkflowRunActivity[];
 }
 
-export function internalActivityLabel(activity: WorkflowRunActivity): string {
+export function internalActivityLabel(
+  activity: Pick<WorkflowRunActivity, 'activity_type'>,
+): string {
   return INTERNAL_LABELS[activity.activity_type] ?? activity.activity_type;
 }
 
 // Most telling status first: a failure anywhere in a step is the step's
-// status, then anything still in flight, then cancellation.
+// status, then anything still in flight, then cancellation,
+// then part of the work failing.
 const STATUS_RANK: Record<string, number> = {
   failed: 0,
   failure: 0,
@@ -57,15 +60,36 @@ const STATUS_RANK: Record<string, number> = {
   cancel_requested: 1,
   paused: 1,
   canceled: 2,
+  completed_with_errors: 3,
 };
 
 function stepStatus(parts: WorkflowRunActivity[]): string {
   return parts.reduce(
     (worst, part) =>
-      (STATUS_RANK[part.status] ?? 3) < (STATUS_RANK[worst] ?? 3)
+      (STATUS_RANK[part.status] ?? 4) < (STATUS_RANK[worst] ?? 4)
         ? part.status
         : worst,
     parts[0].status,
+  );
+}
+
+const FAILED_STATUSES = new Set([
+  'failed',
+  'failure',
+  'timed_out',
+  'terminated',
+]);
+
+export function runStepKey(stage: number, activityPosition: number): string {
+  return `${stage}:${activityPosition}`;
+}
+
+/** The step to open first: one that failed, else one that had errors. */
+export function firstStepWithErrors(steps: RunStep[]): RunStep | null {
+  return (
+    steps.find((step) => FAILED_STATUSES.has(step.status)) ??
+    steps.find((step) => step.status === 'completed_with_errors') ??
+    null
   );
 }
 
@@ -91,7 +115,7 @@ export function groupRunActivities(
     const steps = stages.get(stagePosition) ?? new Map<number, RunStep>();
     stages.set(stagePosition, steps);
     const step = steps.get(activityPosition) ?? {
-      key: `${stagePosition}:${activityPosition}`,
+      key: runStepKey(stagePosition, activityPosition),
       activityPosition,
       output,
       kind,

@@ -406,7 +406,7 @@ class WorkflowRunActivity(BaseModel):
     activity_id: str
     activity_type: str
     # scheduled, waiting, running, cancel_requested, paused, completed,
-    # failed, timed_out, canceled, or terminated.
+    # completed_with_errors, failed, timed_out, canceled, or terminated.
     status: str
     attempts: int = 1
     maximum_attempts: int | None = None
@@ -424,6 +424,33 @@ class WorkflowRunActivity(BaseModel):
     result_preview: str | None = None
 
 
+class WorkflowRunErrorItem(BaseModel):
+    """One error of a group."""
+
+    # What the error is about, such as an image or a repository.
+    item: str | None = None
+    # None when every error of the group has the group's message.
+    message: str | None = None
+
+
+class WorkflowRunError(BaseModel):
+    """Errors of one activity in a workflow run that have the same cause."""
+
+    # None, with ``activity_position`` and ``output``, for an error outside the stages.
+    stage: int | None = None
+    activity_position: int | None = None
+    # The entry of ``activities`` the error was read from. None for the run itself.
+    activity_id: str | None = None
+    activity: str
+    output: str | None = None
+    # A short code for the cause, if the activity gives one.
+    reason: str | None = None
+    message: str | None = None
+    # ``items`` has fewer than ``count`` when the list was cut.
+    count: int
+    items: list[WorkflowRunErrorItem] = Field(default_factory=list)
+
+
 class WorkflowRunDetail(BaseModel):
     """A workflow run with its activity breakdown."""
 
@@ -436,6 +463,14 @@ class WorkflowRunDetail(BaseModel):
     # Workflow-level terminal failure summary, when the run failed.
     failure: str | None = None
     activities: list[WorkflowRunActivity] = Field(default_factory=list)
+    # What went wrong in the whole run. Attempts that were retried are left out.
+    errors: list[WorkflowRunError] = Field(default_factory=list)
+    # Every error, including the ones the next two count.
+    error_count: int = 0
+    # Errors left out of ``errors`` because the list was too long.
+    errors_omitted: int = 0
+    # Errors in activity results, which the caller may not read.
+    errors_withheld: int = 0
 
 
 class ActionConfigFieldDef(BaseModel):

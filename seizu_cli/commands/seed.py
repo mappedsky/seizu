@@ -9,7 +9,7 @@ from rich.console import Console
 
 from seizu_cli import schema, state
 from seizu_cli.client import APIError
-from seizu_cli.plugin_package import build_plugin_package, is_legacy_projection
+from seizu_cli.plugin_package import build_plugin_package
 
 console = Console()
 err_console = Console(stderr=True)
@@ -52,7 +52,7 @@ def _publish_report(report_id: str) -> None:
     published by the local dev identity afterwards, and the server is right to
     refuse. That is not a reason to abandon the run: seeding is additive, the
     report keeps the visibility it already has, and everything after reports --
-    toolsets, skillsets, workflows, scheduled queries -- still needs to happen.
+    toolsets, plugins, workflows, scheduled queries -- still needs to happen.
     One report nobody can republish used to stop all of it.
     """
     try:
@@ -147,37 +147,12 @@ def _list_tools(toolset_id: str) -> list[dict[str, Any]]:
     return state.get_client().get(f"/api/v1/toolsets/{toolset_id}/tools").get("tools", [])
 
 
-def _list_skillsets() -> list[dict[str, Any]]:
-    return state.get_client().get("/api/v1/skillsets").get("skillsets", [])
-
-
 def _list_plugins() -> list[dict[str, Any]]:
     return state.get_client().get("/api/v1/plugins").get("plugins", [])
 
 
-def _authored_package_ids() -> set[str]:
-    """Plugin IDs whose current revision is a real package, not a projection.
-
-    The skillset endpoints project every installed package into the legacy
-    view, so a listing alone cannot tell the two apart. The manifest can: a
-    package Seizu serialized from a legacy skillset says so, and for those the
-    skillset record is still the source of truth.
-    """
-    authored: set[str] = set()
-    for item in _list_plugins():
-        plugin_id = item["plugin_id"]
-        version = state.get_client().get(f"/api/v1/plugins/{plugin_id}/versions/{item['current_revision']}")
-        if not is_legacy_projection(version.get("manifest") or {}):
-            authored.add(plugin_id)
-    return authored
-
-
 def _list_model_profiles() -> list[dict[str, Any]]:
     return state.get_client().get("/api/v1/model-profiles").get("profiles", [])
-
-
-def _list_skills(skillset_id: str) -> list[dict[str, Any]]:
-    return state.get_client().get(f"/api/v1/skillsets/{skillset_id}/skills").get("skills", [])
 
 
 def _toolset_content_changed(
@@ -210,40 +185,6 @@ def _tool_content_changed(
     )
 
 
-def _skillset_content_changed(
-    existing: dict[str, Any],
-    name: str,
-    description: str,
-    enabled: bool,
-) -> bool:
-    return (
-        existing.get("name") != name
-        or existing.get("description", "") != description
-        or existing.get("enabled", True) != enabled
-    )
-
-
-def _skill_content_changed(
-    existing: dict[str, Any],
-    name: str,
-    description: str,
-    template: str,
-    parameters: list[dict[str, Any]],
-    triggers: list[str],
-    tools_required: list[str],
-    enabled: bool,
-) -> bool:
-    return (
-        existing.get("name") != name
-        or existing.get("description", "") != description
-        or existing.get("template") != template
-        or existing.get("parameters", []) != parameters
-        or existing.get("triggers", []) != triggers
-        or existing.get("tools_required", []) != tools_required
-        or existing.get("enabled", True) != enabled
-    )
-
-
 def seed_cmd(config: str, force: bool, dry_run: bool) -> None:
     """Seed application configuration and Agent Plugin packages from YAML."""
     loaded = schema.load_file(config)
@@ -253,14 +194,12 @@ def seed_cmd(config: str, force: bool, dry_run: bool) -> None:
         and not loaded.workflows
         and not loaded.scheduled_queries
         and not loaded.toolsets
-        and not loaded.skillsets
         and not loaded.plugins
         and not loaded.spaces
         and not loaded.model_profiles
     ):
         console.print(
-            "No model profiles, spaces, reports, workflows, toolsets, skillsets, or plugins found in config file. "
-            "Nothing to do."
+            "No model profiles, spaces, reports, workflows, toolsets, or plugins found in config file. Nothing to do."
         )
         return
 
@@ -395,9 +334,6 @@ def seed_cmd(config: str, force: bool, dry_run: bool) -> None:
 
     console.print("\nSeeding toolsets...")
     _seed_toolsets(loaded, force=force, dry_run=dry_run)
-
-    console.print("\nSeeding skillsets...")
-    _seed_skillsets(loaded, force=force, dry_run=dry_run)
 
     console.print("\nSeeding plugins...")
     _seed_plugins(loaded, config_path=Path(config), force=force, dry_run=dry_run)
@@ -1097,166 +1033,6 @@ def _seed_toolsets(
     console.print(f"  Toolsets: created={ts_created} updated={ts_updated} skipped={ts_skipped}")
 
 
-def _seed_skillsets(
-    config: Any,
-    force: bool,
-    dry_run: bool,
-) -> None:
-    if not config.skillsets:
-        console.print("  No skillsets in config, skipping.")
-        return
-
-    try:
-        existing_skillsets: dict[str, dict[str, Any]] = {item["skillset_id"]: item for item in _list_skillsets()}
-    except Exception as exc:
-        _die(exc)
-        return
-
-    ss_created = ss_updated = ss_skipped = 0
-
-    for ss_key, ss_def in config.skillsets.items():
-        existing_ss = existing_skillsets.get(ss_key)
-        description = ss_def.description or ""
-        enabled = ss_def.enabled if ss_def.enabled is not None else True
-
-        if existing_ss:
-            changed = force or _skillset_content_changed(existing_ss, ss_def.name, description, enabled)
-            if not changed:
-                console.print(f"  [dim][skip][/dim] skillset '{ss_def.name}' (unchanged)")
-                ss_skipped += 1
-                skillset_id = existing_ss["skillset_id"]
-            elif dry_run:
-                console.print(f"  [yellow][dry-run][/yellow] would update skillset '{ss_def.name}' (key: {ss_key})")
-                ss_updated += 1
-                skillset_id = existing_ss["skillset_id"]
-            else:
-                try:
-                    state.get_client().put(
-                        f"/api/v1/skillsets/{existing_ss['skillset_id']}",
-                        json={
-                            "name": ss_def.name,
-                            "description": description,
-                            "enabled": enabled,
-                            "comment": SEED_UPDATE_COMMENT,
-                        },
-                    )
-                except Exception as exc:
-                    _die(exc)
-                    return
-                console.print(
-                    f"  [blue][updated][/blue] '{existing_ss['skillset_id']}'"
-                    f"  name='{ss_def.name}'  yaml_key='{ss_key}'"
-                )
-                ss_updated += 1
-                skillset_id = existing_ss["skillset_id"]
-        elif dry_run:
-            console.print(f"  [yellow][dry-run][/yellow] would create skillset '{ss_def.name}' (key: {ss_key})")
-            ss_created += 1
-            skillset_id = None
-        else:
-            try:
-                state.get_client().post(
-                    "/api/v1/skillsets",
-                    json={
-                        "skillset_id": ss_key,
-                        "name": ss_def.name,
-                        "description": description,
-                        "enabled": enabled,
-                    },
-                )
-            except Exception as exc:
-                _die(exc)
-                return
-            console.print(f"  [green][created][/green] '{ss_key}'  name='{ss_def.name}'  yaml_key='{ss_key}'")
-            ss_created += 1
-            skillset_id = ss_key
-
-        if skillset_id is None or not ss_def.skills:
-            continue
-
-        try:
-            existing_skills: dict[str, dict[str, Any]] = {s["skill_id"]: s for s in _list_skills(skillset_id)}
-        except Exception as exc:
-            _die(exc)
-            return
-
-        for skill_key, skill_def in ss_def.skills.items():
-            skill_description = skill_def.description or ""
-            skill_enabled = skill_def.enabled if skill_def.enabled is not None else True
-            skill_params = [p.model_dump() for p in skill_def.parameters]
-            skill_triggers = skill_def.triggers
-            skill_tools_required = skill_def.tools_required
-            existing_skill = existing_skills.get(skill_key)
-
-            if existing_skill:
-                skill_changed = force or _skill_content_changed(
-                    existing_skill,
-                    skill_def.name,
-                    skill_description,
-                    skill_def.template,
-                    skill_params,
-                    skill_triggers,
-                    skill_tools_required,
-                    skill_enabled,
-                )
-                if not skill_changed:
-                    console.print(f"    [dim][skip][/dim] skill '{skill_def.name}' (unchanged)")
-                elif dry_run:
-                    console.print(
-                        f"    [yellow][dry-run][/yellow] would update skill '{skill_def.name}' (key: {skill_key})"
-                    )
-                else:
-                    try:
-                        state.get_client().put(
-                            f"/api/v1/skillsets/{skillset_id}/skills/{existing_skill['skill_id']}",
-                            json={
-                                "name": skill_def.name,
-                                "description": skill_description,
-                                "template": skill_def.template,
-                                "parameters": skill_params,
-                                "triggers": skill_triggers,
-                                "tools_required": skill_tools_required,
-                                "enabled": skill_enabled,
-                                "comment": SEED_UPDATE_COMMENT,
-                            },
-                        )
-                    except Exception as exc:
-                        _die(exc)
-                        return
-                    console.print(
-                        f"    [blue][updated][/blue] '{existing_skill['skill_id']}'"
-                        f"  name='{skill_def.name}'  yaml_key='{skill_key}'"
-                    )
-            elif dry_run:
-                console.print(
-                    f"    [yellow][dry-run][/yellow] would create skill '{skill_def.name}' (key: {skill_key})"
-                )
-            else:
-                try:
-                    result = state.get_client().post(
-                        f"/api/v1/skillsets/{skillset_id}/skills",
-                        json={
-                            "skill_id": skill_key,
-                            "name": skill_def.name,
-                            "description": skill_description,
-                            "template": skill_def.template,
-                            "parameters": skill_params,
-                            "triggers": skill_triggers,
-                            "tools_required": skill_tools_required,
-                            "enabled": skill_enabled,
-                        },
-                    )
-                except Exception as exc:
-                    _die(exc)
-                    return
-                console.print(
-                    f"    [green][created][/green] '{result['skill_id']}'"
-                    f"  name='{skill_def.name}'  yaml_key='{skill_key}'"
-                )
-
-    console.print(f"  Skillsets: created={ss_created} updated={ss_updated} skipped={ss_skipped}")
-
-
 def _plugin_skills_differ(plugin_id: str, plugin_def: Any) -> bool:
     """Whether any stated skill is not already in the state the config asks for."""
     try:
@@ -1630,70 +1406,6 @@ def export_cmd(config: str, dry_run: bool) -> None:
     if ts_builtin:
         console.print(f"[dim][skip][/dim] {ts_builtin} built-in toolset(s) (shipped with Seizu, not seedable)")
 
-    # Export skillsets
-    new_skillsets: dict[str, Any] = {}
-    ss_exported = ss_failed = ss_package = 0
-
-    try:
-        skillset_list = _list_skillsets()
-        # A package cannot be written back as a skillset: the YAML has nowhere
-        # to carry its mcp.json, scripts or references, and re-seeding the
-        # result would replace the package with a lossy copy of itself. A
-        # package is exported by its `plugins:` entry and its source directory
-        # instead, both of which this export carries forward as-is.
-        package_ids = _authored_package_ids()
-    except Exception as exc:
-        _die(exc)
-        return
-
-    for ss_item in sorted(skillset_list, key=lambda s: s["name"]):
-        ss_key = ss_item["skillset_id"]
-        if ss_key in package_ids:
-            if ss_key not in existing_cfg.plugins:
-                err_console.print(
-                    f"[yellow][warn][/yellow] '{ss_key}' is an Agent Plugin package, which cannot be exported "
-                    "as a skillset — add it under `plugins:` with a source directory to seed it."
-                )
-            ss_package += 1
-            continue
-        try:
-            skills_data = _list_skills(ss_item["skillset_id"])
-
-            new_skills: dict[str, Any] = {}
-            for skill in sorted(skills_data, key=lambda s: s["name"]):
-                skill_key = skill["skill_id"]
-                params = [schema.ToolParamDef.model_validate(p) for p in skill.get("parameters", [])]
-                new_skills[skill_key] = schema.SkillDef(
-                    name=skill["name"],
-                    description=skill.get("description", ""),
-                    template=skill["template"],
-                    parameters=params,
-                    triggers=skill.get("triggers", []),
-                    tools_required=skill.get("tools_required", []),
-                    enabled=skill.get("enabled", True),
-                )
-
-            # Constructed inside the try for the same reason as toolsets: a
-            # skillset that fails validation must cost one skillset, not the run.
-            new_skillsets[ss_key] = schema.SkillsetDef(
-                name=ss_item["name"],
-                description=ss_item.get("description", ""),
-                enabled=ss_item.get("enabled", True),
-                skills=new_skills,
-            )
-        except Exception as exc:
-            err_console.print(
-                f"[yellow][warn][/yellow] Could not export skillset '{ss_item['name']}': {exc} — skipping skillset."
-            )
-            ss_failed += 1
-            new_skillsets.pop(ss_key, None)
-            continue
-
-        console.print(
-            f"[green][export][/green] skillset '{ss_item['name']}' ({len(new_skills)} skills) → key='{ss_key}'"
-        )
-        ss_exported += 1
-
     updated_cfg = schema.ReportingConfig(
         queries=existing_cfg.queries,
         model_profiles=new_model_profiles,
@@ -1703,7 +1415,6 @@ def export_cmd(config: str, dry_run: bool) -> None:
         scheduled_queries=[],
         workflows=new_workflows,
         toolsets=new_toolsets,
-        skillsets=new_skillsets,
         plugins=existing_cfg.plugins,
     )
     yaml_content = schema.dump_yaml(updated_cfg)
@@ -1714,7 +1425,6 @@ def export_cmd(config: str, dry_run: bool) -> None:
         f"reports: exported={exported} failed={failed}  "
         f"workflows: exported={len(new_workflows)} failed={workflow_failed}  "
         f"toolsets: exported={ts_exported} failed={ts_failed} builtin_skipped={ts_builtin}  "
-        f"skillsets: exported={ss_exported} failed={ss_failed} package_skipped={ss_package}  "
     )
 
     if dry_run:

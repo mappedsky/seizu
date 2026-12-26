@@ -22,6 +22,10 @@ _EPOCH = "1970-01-01T00:00:00+00:00"
 
 _GROUP_DESCRIPTIONS: dict[str, str] = {
     "graph": ("Built-in graph tools: Neo4j schema discovery and validated ad-hoc Cypher queries."),
+    "plugins": (
+        "Built-in Agent Plugin management: install, create and delete plugins, author the skills inside them, "
+        "and read past revisions."
+    ),
     "reports": (
         "Built-in report management: list, get, create, delete, pin, and set "
         "the default dashboard; version history operations included."

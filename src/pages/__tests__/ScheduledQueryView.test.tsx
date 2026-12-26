@@ -319,6 +319,22 @@ describe('ScheduledQueryView', () => {
       start_time: '2026-01-01T00:00:00Z',
       close_time: '2026-01-01T01:00:00Z',
       failure: 'workflow failed',
+      errors: [
+        {
+          stage: null,
+          activity_position: null,
+          activity_id: '1',
+          activity: 'run_repo_report_chat',
+          output: null,
+          reason: null,
+          message: 'RuntimeError: boom',
+          count: 1,
+          items: [{ item: null, message: null }],
+        },
+      ],
+      error_count: 1,
+      errors_omitted: 0,
+      errors_withheld: 0,
       activities: [
         {
           activity_id: '1',

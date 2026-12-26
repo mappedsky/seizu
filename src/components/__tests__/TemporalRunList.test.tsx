@@ -50,6 +50,10 @@ function activity(
 const detail: WorkflowRunDetail = {
   ...run,
   failure: null,
+  errors: [],
+  error_count: 0,
+  errors_omitted: 0,
+  errors_withheld: 0,
   activities: [
     activity(
       'seizu-configured-workflow-mutex:workflow-1',
@@ -291,4 +295,93 @@ it('stops polling when an active run is collapsed', async () => {
   } finally {
     jest.useRealTimers();
   }
+});
+
+const partialDetail: WorkflowRunDetail = {
+  ...detail,
+  status: 'completed_with_errors',
+  activities: [
+    activity('stage:1:activity:1:findings:query', 'execute_configured_query'),
+    activity(
+      'stage:2:activity:1:scan:normalize_output',
+      'normalize_code_workflow_output',
+      'completed_with_errors',
+    ),
+    activity('mutex:stage:2:activity:1:scan:trivy_image_scan', 'trivy'),
+  ],
+  errors: [
+    {
+      stage: 2,
+      activity_position: 1,
+      activity_id: 'stage:2:activity:1:scan:normalize_output',
+      activity: 'trivy_image_scan',
+      output: 'scan',
+      reason: 'registry_not_allowed',
+      message: null,
+      count: 12,
+      items: [1, 2, 3, 4, 5].map((n) => ({
+        item: `quay.io/app-${n}`,
+        message: `app-${n} is not allowed`,
+      })),
+    },
+    {
+      stage: null,
+      activity_position: null,
+      activity_id: '4',
+      activity: 'record_configured_workflow_result',
+      output: null,
+      reason: null,
+      message: `OperationalError: ${'database is down '.repeat(12)}`,
+      count: 1,
+      items: [{ item: null, message: null }],
+    },
+  ],
+  error_count: 16,
+  errors_omitted: 7,
+  errors_withheld: 3,
+};
+
+it("summarizes a run's errors and opens the step they came from", async () => {
+  render(
+    <TemporalRunList
+      runs={[{ ...run, status: 'completed_with_errors' }]}
+      error={null}
+      loadDetail={jest.fn().mockResolvedValue(partialDetail)}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /With Errors/ }));
+
+  const panel = within(
+    await screen.findByRole('region', { name: '16 errors in this run' }),
+  );
+  // Nothing failed outright, so the step that had errors is open.
+  const tile = screen.getByRole('button', {
+    name: /Completed With Errors.*→ scan/,
+  });
+  expect(tile).toHaveAttribute('aria-pressed', 'true');
+
+  expect(panel.getByText('quay.io/app-3')).toBeInTheDocument();
+  expect(panel.queryByText('quay.io/app-4')).not.toBeInTheDocument();
+  fireEvent.click(panel.getByRole('button', { name: 'Show 2 more' }));
+  expect(panel.getByText('app-5 is not allowed')).toBeInTheDocument();
+  expect(panel.getByText('7 more errors not listed')).toBeInTheDocument();
+  expect(panel.getByText(/^7 errors left out/)).toBeInTheDocument();
+  expect(panel.getByText(/^3 errors in activity results/)).toBeInTheDocument();
+
+  // An error outside the stages has no step to open.
+  expect(panel.getByText('Record result')).toBeInTheDocument();
+  // A long message is titled by its error type, and not repeated under it.
+  expect(panel.getByText('OperationalError')).toBeInTheDocument();
+  expect(panel.getAllByText(/database is down/)).toHaveLength(1);
+  expect(
+    panel.queryByRole('button', { name: /Record result/ }),
+  ).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /→ findings/ }));
+  expect(tile).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(panel.getByRole('button', { name: /registry_not_allowed/ }));
+  expect(tile).toHaveAttribute('aria-pressed', 'true');
+  expect(
+    screen.getByRole('region', { name: 'trivy_image_scan details' }),
+  ).toHaveFocus();
 });

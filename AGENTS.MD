@@ -234,12 +234,13 @@ on the **`mcp` 2.x** SDK (don't pin back under `<2`).
 
 ### Agent plugins (`services/plugin_packages.py`, `routes/plugins.py`)
 
-Agent Plugins 1.0.0 packages are the canonical skill surface; skillsets/skills
-are compatibility aliases. `parse_package` is the single validator for every
-entry point and returns diagnostics rather than raising.
+Agent Plugins 1.0.0 packages are the only place a skill is stored (STO-022).
+`parse_package` is the single validator for every entry point and returns
+diagnostics rather than raising; `plugin_authoring.py` publishes for REST and MCP
+alike, and edits one skill by rewriting its files and publishing the package.
 
 - Storage is immutable revisions over shared content-addressed blobs (STO-006); edits are staged client-side and published whole against a `base_revision` (STO-010).
-- `plugins:X` implies legacy `skillsets:X` + `skills:X`, never the reverse.
+- The `plugins__*` tools author skills as well as install packages. `skills:render` is separate from `plugins:*`.
 - `allowed-tools` is a dependency declaration, not a grant (AGT-061), named `mcp__<server>__<tool>` with Seizu's own as `mcp__seizu__…` (AGT-042).
 - Skill scripts run only via `sandbox__run_script`, and rendering a skill never provisions a sandbox for anyone without `sandbox:delegate` (SBX-017, SBX-018).
 - Docs: `docs/root/install/agent-plugins.md`.
@@ -315,6 +316,11 @@ is its own top-level activity type (WF-002), may declare `config_fields`, a
 `TEMPORAL_ENABLED_WORKFLOWS`. Docs: `docs/root/install/workflows.md`,
 `docs/root/install/built-in-workflows.md`.
 
+A run's errors (`services/workflow_run_errors.py`) are read from its activity results when it is
+opened; a workflow that can complete with errors names them with `WorkflowSpec.item_errors`
+([WF-033](docs/root/dev/decisions/wf/wf-033.md)). Rows dropped over a limit are such an error, unless the
+activity sets `drop_extra_rows` (`temporal_workflows/row_limits.py`, [WF-034](docs/root/dev/decisions/wf/wf-034.md)).
+
 **Workflow plugins** (`reporting/workflow_plugins.py` is the whole API;
 `temporal_workflows/plugin_loader.py` loads them): installed distributions add
 workflows through the `seizu.workflow_plugins` entry point group. Unrelated to
@@ -353,7 +359,8 @@ another cartography, move the plugin in `uv.lock` and both cartography images in
 `seizu-trivy-worker-plugin`, run by the image from `mappedsky/seizu-trivy-worker`. Which
 registries may be scanned and where reports go are that worker's settings, never workflow
 fields; its version follows Trivy's and the plugin's does not
-([WF-027](docs/root/dev/decisions/wf/wf-027.md)). Recently scanned images are skipped
+([WF-027](docs/root/dev/decisions/wf/wf-027.md)). The worker resolves a tag or a multi-platform index
+to one platform's image first ([WF-032](docs/root/dev/decisions/wf/wf-032.md)). Recently scanned images are skipped
 ([WF-029](docs/root/dev/decisions/wf/wf-029.md)), and most rescans use a saved SBOM
 ([WF-030](docs/root/dev/decisions/wf/wf-030.md)). Docs:
 `docs/root/install/trivy-image-scan.md`.
@@ -408,7 +415,7 @@ before changing what is synced or how.**
 - **Every write to a synced record calls `_enqueue_graph_sync` inside its transaction** (reports, spaces, workflows, toolsets, tools, plugins, remediation pull requests); a new writer must too, and `graph_sync_store_test.py` asserts each one does (WF-015). Writes to fields nothing syncs (run state, CI state) do not.
 - A label's key and its links to other Seizu labels are one `NodeSpec` in `graph.py`'s `NODE_SPECS`; the upsert, delete, link, repair and schema Cypher are generated from it (`graph.statements()`). A new dataset adds specs, a projection, a store reader and its `sync.py` handlers. Workflow plugins declare datasets of their own tables instead (WF-031): look datasets up with `all_datasets()`, never at import time.
 - Outbox rows carry identities only; a pass re-reads current state and upserts or deletes (WF-015).
-- Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges (WF-016).
+- Projections copy an allowlist of fields and re-check `public` themselves; a new field also goes in the dataset's `synced` text the admin acknowledges, and in the upgrade notes, as enabled datasets copy it without asking again (WF-016).
 - Only `Seizu*` labels and `SEIZU_` relationship types, and deletes pinned to them; cartography's ontology labels (`ONTOLOGY_LABELS`) are only ever matched, and remediations link only to `CVE` nodes their own repository reports, or that belong to none (WF-017, WF-021). `graph_test.py` reads the Cypher to hold this.
 - All graph sync Neo4j I/O goes through `graph_sync/neo4j_client.py` and its own `GRAPH_SYNC_NEO4J_*` identity; `reporting_neo4j` has no write path (WF-019). That identity's role is the `GRANT` block in `docs/root/install/graph-sync.md`, held to the code by `graph_test.py`; a new label or relationship type goes there too (WF-022).
 - Every node is keyed by `deployment_id` plus a named record id (never `id`), hangs from a `SeizuInstance` node by `SEIZU_RESOURCE`, and every statement matches on `$deployment_id`; `graph_test.py` holds this (WF-020).

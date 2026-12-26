@@ -3580,7 +3580,7 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0.0" },
     { name = "secure", specifier = ">=2.0.0" },
     { name = "seizu-cartography-worker-plugin", specifier = ">=0.145.0" },
-    { name = "seizu-trivy-worker-plugin", specifier = ">=0.3.0" },
+    { name = "seizu-trivy-worker-plugin", specifier = ">=0.4.0" },
     { name = "shellingham", specifier = ">=1.5.0" },
     { name = "slack-sdk", specifier = ">=3.41.0" },
     { name = "sqlmodel", specifier = ">=0.0.38" },
@@ -3647,14 +3647,14 @@ requires-dist = [
 
 [[package]]
 name = "seizu-trivy-worker-plugin"
-version = "0.3.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "temporalio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e5/e1/1f69cc07ff62ba7904c859f40c4fc406647e8f4bc3b0b20efa241940aca7/seizu_trivy_worker_plugin-0.3.0.tar.gz", hash = "sha256:cd1fb6d6178362d01c86def8fd25499402eda339beb8ad08033e38f348618503", size = 21771, upload-time = "2026-12-23T08:55:49.885Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/83/be891294571185625b3fbf9b76515b91353b2fb13cf214a0ab4698d10abf/seizu_trivy_worker_plugin-0.4.0.tar.gz", hash = "sha256:85dea8a6e186ebd9f1e980c190ac54c0a59cf6afe5124f19e5faa3640a956196", size = 26011, upload-time = "2026-12-24T06:50:24.623Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/ee/1d1bf9313e8c838bd4986c33e948d6ec1ba88c59d32ce9201905eb5fcf65/seizu_trivy_worker_plugin-0.3.0-py3-none-any.whl", hash = "sha256:0cfca80cd81ddad51817719c6da528d065180415b0d891d2bed514a15e1de8bf", size = 27445, upload-time = "2026-12-23T08:55:48.869Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/a5/246753e48b95ca8a6a5fd7e49341dd743bb05438e1df2738d719a691bd6a/seizu_trivy_worker_plugin-0.4.0-py3-none-any.whl", hash = "sha256:72b572a8efcc0b1bd9c71e0604cb1ed3af59d0b3e4574df0d808104e271726e9", size = 32691, upload-time = "2026-12-24T06:50:23.309Z" },
 ]
 
 [[package]]

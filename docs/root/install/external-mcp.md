@@ -15,8 +15,8 @@ They can be looked up from both, though. `toolsets__list` includes each enabled
 proxy, and `toolsets__list_tools` and `toolsets__get_tool` discover its tools as
 the calling user. Each tool's `tool_name` is the `ext__` name chat calls it by.
 A plugin skill declares the same tool in `allowed-tools` as
-`mcp__<server>__<remote-tool-name>`, with `<server>` listed in the package's
-`mcp.json`. MCP clients therefore see proxy names with
+`mcp__<server>__<remote-tool-name>`, where `<server>` is the proxy's name by
+default. MCP clients therefore see proxy names with
 `toolsets:read`, and with `tools:read` the names, descriptions and parameters of
 the tools that user can reach. They still cannot call them. A user who has not
 connected a proxy gets an authorization-required result instead of its tools.
@@ -102,10 +102,12 @@ MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS=ext__drive__delete_file,ext__drive__sha
 MCP_EXTERNAL_PROXY_TOKEN=<short-lived-service-jwt>
 ```
 
-Agent Plugin `mcp:<server>/<tool>` dependencies use the matching proxy name by
-default; the package URL is ignored. Set `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE`
+Agent Plugin `mcp__<server>__<tool>` dependencies use the matching proxy name by
+default; the package URL is ignored, and the package's `mcp.json` need not
+declare the server. Set `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE`
 to `lax` to prefer configured or advertised upstream URL aliases before the
-same-name fallback, or `strict` to require exactly one URL alias match. Every
+same-name fallback, or `strict` to require exactly one URL alias match. Both
+need the server declared in `mcp.json`. Every
 mode also requires the current user's discovered inventory to contain the exact
 remote tool.
 

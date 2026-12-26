@@ -51,7 +51,7 @@ def test_viewer_can_read_spaces():
 
 
 def test_editor_can_manage_spaces():
-    # Spaces sit with reports (Editor), not with toolsets/skillsets (Admin):
+    # Spaces sit with reports (Editor), not with toolsets/plugins (Admin):
     # creating a space creates a report.
     assert Permission.SPACES_WRITE in EDITOR_PERMISSIONS
     assert Permission.SPACES_DELETE in EDITOR_PERMISSIONS

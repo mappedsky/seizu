@@ -58,7 +58,7 @@ class AgentRunRequest:
     ``rows`` are graph rows from an earlier workflow stage. They are untrusted
     prompt input: they are JSON-encoded and HTML-escaped inside a tagged block
     behind an explicit security-boundary preamble, never interpolated raw.
-    ``skill`` renders a stored skill server-side (``skillset__skill``) and
+    ``skill`` renders a stored skill server-side (``plugin__skill``) and
     pre-unlocks its ``tools_required`` for progressive disclosure.
     """
 

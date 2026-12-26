@@ -24,8 +24,6 @@ from seizu_schema.reporting_config import (
     ScheduledQueryParam,  # noqa: F401
     ScheduledQueryWatchScan,  # noqa: F401
     ScheduleSpec,  # noqa: F401
-    SkillDef,  # noqa: F401
-    SkillsetDef,  # noqa: F401
     SpaceDef,  # noqa: F401
     SubspaceDef,  # noqa: F401
     ToolDef,  # noqa: F401

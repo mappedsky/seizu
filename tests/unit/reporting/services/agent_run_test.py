@@ -1,3 +1,5 @@
+import dataclasses
+
 import pytest
 
 from reporting.authnz import CurrentUser
@@ -136,6 +138,20 @@ async def test_blocked_skill_render_raises_before_running(resolve, run_chat, moc
 
     with pytest.raises(agent_run.AgentRunError):
         await agent_run.run_agent_session(_request(skill="cve_response__cve_repo_assessment"))
+    run_chat.assert_not_called()
+
+
+@pytest.mark.parametrize("lookup", [{"return_value": None}, {"side_effect": RuntimeError("database down")}])
+async def test_a_skill_that_cannot_be_loaded_fails_the_run(resolve, run_chat, mocker, lookup):
+    """The error text must not be run as if it were the skill's instructions."""
+    resolve.return_value = dataclasses.replace(
+        resolve.return_value, permissions=frozenset({"chat:use", "chat:skills:call", "skills:render"})
+    )
+    mocker.patch("reporting.services.mcp_runtime.report_store.is_initialized", return_value=True)
+    mocker.patch("reporting.services.mcp_runtime.report_store.get_enabled_plugin_skill", mocker.AsyncMock(**lookup))
+
+    with pytest.raises(agent_run.AgentRunError, match="not_available"):
+        await agent_run.run_agent_session(_request(skill="skill_authoring__gone"))
     run_chat.assert_not_called()
 
 
