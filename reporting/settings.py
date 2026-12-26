@@ -1454,9 +1454,10 @@ MCP_EXTERNAL_PROXIES = _MCP_EXTERNAL_CONFIGURED_PROXIES if MCP_EXTERNAL_ENABLED 
 # a configured proxy. Seizu only ever connects to its own proxies, never to the
 # endpoint a package names, so the URL in mcp.json is documentation rather than
 # an address -- which is why the default ignores it and matches on server name.
-#   none   (default) ignore the package URL; use the equally named proxy.
+#   none   (default) use the equally named proxy; needs no mcp.json entry.
 #   lax    prefer a proxy that declares the URL, else the equally named proxy.
 #   strict require a proxy that declares the URL in MCP_EXTERNAL_PROXIES.
+# Under lax and strict the package's mcp.json must declare the server.
 # Choose strict only where package-declared endpoints are themselves trusted
 # configuration and a name collision between proxies would be a real risk.
 MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE = _external_plugin_url_match_mode_from_env()

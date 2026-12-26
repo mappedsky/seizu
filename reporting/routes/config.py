@@ -40,6 +40,9 @@ async def get_config() -> dict:
             "chat_schedules": settings.CHAT_ENABLED and settings.CHAT_SCHEDULES_ENABLED,
             "query_generation": settings.CHAT_ENABLED and settings.QUERY_GENERATION_ENABLED,
             "graph_sync": settings.GRAPH_SYNC_ENABLED,
+            # Whether a skill's external MCP server must be declared in mcp.json.
+            "plugin_mcp_declarations": settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE
+            != settings.ExternalPluginURLMatchMode.NONE,
             # Only gateways a user can connect for themselves have a status page
             # to show, so the UI stays hidden when none is configured.
             "chat_connections": settings.CHAT_ENABLED

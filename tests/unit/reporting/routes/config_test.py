@@ -1,5 +1,6 @@
 from httpx import ASGITransport, AsyncClient
 
+from reporting.settings import ExternalPluginURLMatchMode
 from tests.unit.cached_app import cached_app
 
 
@@ -236,3 +237,12 @@ async def test_config_features_graph_sync_follows_its_setting(mocker):
     mocker.patch("reporting.settings.GRAPH_SYNC_ENABLED", True)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/api/v1/config")).json()["features"]["graph_sync"] is True
+
+
+async def test_config_features_plugin_mcp_declarations_follows_the_match_mode(mocker):
+    modes = ExternalPluginURLMatchMode
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        for mode, required in ((modes.NONE, False), (modes.LAX, True), (modes.STRICT, True)):
+            mocker.patch("reporting.settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE", mode)
+            features = (await client.get("/api/v1/config")).json()["features"]
+            assert features["plugin_mcp_declarations"] is required

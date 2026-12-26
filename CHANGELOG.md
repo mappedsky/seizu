@@ -4,6 +4,15 @@ All notable changes to Seizu are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **A skill can use an external MCP server without an `mcp.json` entry.** In the default
+  `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE=none`, `mcp__<server>__<tool>` in `allowed-tools` uses the proxy named
+  `<server>`, and the skill editor no longer asks for the entry. A skill that was hidden only for want of
+  one appears to users who have its tools. `lax` and `strict` still need it.
+
 ## [7.0.0] - 2026-12-24
 
 Agent Plugins are now the only place skills are kept: skillsets are gone, and

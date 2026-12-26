@@ -10,6 +10,7 @@ import {
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import PluginEditor from 'src/pages/PluginEditor';
+import { DEFAULT_FEATURES, FeaturesContext } from 'src/features.context';
 import * as pluginsApi from 'src/hooks/usePluginsApi';
 import * as toolsetsApi from 'src/hooks/useToolsetsApi';
 import { PLUGIN_SCHEMA } from 'src/pluginAuthoring';
@@ -119,6 +120,38 @@ describe('PluginEditor', () => {
   });
 
   afterEach(cleanup);
+
+  it.each([false, true])(
+    'asks for an mcp.json entry only where one is required (%p)',
+    async (required) => {
+      const api = usePluginMutations();
+      api.readFile.mockImplementation((_: string, __: number, path: string) =>
+        Promise.resolve({
+          bytes: encoder.encode(
+            path === 'plugin.json'
+              ? JSON.stringify(manifest)
+              : '---\nname: review-repository\ndescription: Review a repository\nallowed-tools: mcp__telemetry__search\n---\nReview the repository.',
+          ),
+        }),
+      );
+      render(
+        <FeaturesContext.Provider
+          value={{ ...DEFAULT_FEATURES, plugin_mcp_declarations: required }}
+        >
+          <PluginEditor />
+        </FeaturesContext.Provider>,
+        { wrapper: Wrapper },
+      );
+
+      fireEvent.click(await screen.findByText('Review repository'));
+      expect(
+        await screen.findByText('mcp__telemetry__search'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryAllByText(/telemetry is an external MCP server/),
+      ).toHaveLength(required ? 1 : 0);
+    },
+  );
 
   it('renders structured manifest and skill authoring controls', async () => {
     render(<PluginEditor />, { wrapper: Wrapper });
