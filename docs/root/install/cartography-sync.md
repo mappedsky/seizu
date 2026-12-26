@@ -60,9 +60,11 @@ when the repository list was omitted.
 For a registry that requires authentication, set `authenticated: true` in its profile and give the worker
 its username and password through environment variables. For ID `ghcr`, use
 `CARTOGRAPHY_OCI_REGISTRY_GHCR_USERNAME` and `CARTOGRAPHY_OCI_REGISTRY_GHCR_PASSWORD`. In Helm, put those
-keys in the Cartography worker Secret. With Docker Compose, put them in `.compose/cartography/worker.env`.
-For legacy single-registry authentication, supply `CARTOGRAPHY_OCI_REGISTRY_USERNAME` and
-`CARTOGRAPHY_OCI_REGISTRY_PASSWORD` on the Cartography worker. Replace existing OCI runs that supply a username.
+keys in the Cartography worker Secret. With Docker Compose, put them in `../seizu-cartography-worker.env`,
+relative to `docker-compose.yml`. Set `SEIZU_CARTOGRAPHY_WORKER_ENV_FILE` to use another path outside all
+Compose bind mounts. For legacy single-registry authentication, supply `CARTOGRAPHY_OCI_REGISTRY_USERNAME`
+and `CARTOGRAPHY_OCI_REGISTRY_PASSWORD` in the Helm worker Secret or as environment variables when running Compose.
+Compose also reads the legacy variables from the project's `.env`. Replace existing OCI runs that supply a username.
 
 ### Finding repositories with a graph query
 
@@ -122,7 +124,9 @@ Newer than the one your Seizu release includes, for example:
 1. Create a workflow with a time or watch trigger. For OCI inventory, include a prior query activity that returns registry hosts and repositories.
 2. Add a `cartography_sync` activity. Connect the query output for OCI inventory. Other modules can run without input. Its fields:
    - **Intel modules**: an ordered list of module runs, executed one at a time. Each run picks a module and shows that module's options.
-   - **Stop on failure**: skip the remaining stages when one fails. Off by default. An OCI query or configuration problem is reported with the OCI run, and other stages can continue.
+   - **Stop on failure** skips the remaining Cartography stages when a stage fails. It is off by default.
+     OCI configuration errors, including missing or invalid query results, are reported with the affected OCI run.
+     If the preceding query activity itself fails, the workflow stops before the Cartography activity starts.
    - **Per-module timeout (minutes)**: a run past it is stopped and marked failed.
 3. Save. Modules that are not enabled, and invalid options, are rejected with the reason.
 

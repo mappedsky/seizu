@@ -1272,7 +1272,7 @@ services:
     user: "10001:10001"
     init: true
     env_file:
-      - path: ./.compose/cartography/worker.env
+      - path: ${SEIZU_CARTOGRAPHY_WORKER_ENV_FILE:-../seizu-cartography-worker.env}
         required: false
     depends_on:
       temporal:
