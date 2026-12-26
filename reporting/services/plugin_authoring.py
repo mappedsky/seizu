@@ -189,7 +189,11 @@ async def save_skill(
     files["plugin.json"] = _manifest_file(manifest)
 
     parsed = plugin_packages.parse_package(list(files.values()))
-    about_skill = [item.message for item in parsed.diagnostics if item.skill == portable_name or item.path == path]
+    about_skill = [
+        item.message
+        for item in plugin_packages.applicable_diagnostics(parsed.diagnostics)
+        if item.skill == portable_name or item.path == path
+    ]
     # The parser drops a skill it can't use and keeps the package. Publishing
     # that would remove the skill the caller asked to change.
     if parsed.valid and not any(item.skill_id == skill_id for item in parsed.skills):

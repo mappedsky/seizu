@@ -162,20 +162,25 @@ def test_a_dependency_on_an_undeclared_mcp_server_is_reported() -> None:
 
 
 @pytest.mark.parametrize(
-    ("mode", "enabled", "codes"),
-    [
-        ("none", True, []),
-        ("none", False, ["undeclared_mcp_server"]),
-        ("lax", True, ["undeclared_mcp_server"]),
-        ("strict", True, ["undeclared_mcp_server"]),
-    ],
+    ("mode", "codes"),
+    [("none", []), ("lax", ["undeclared_mcp_server"]), ("strict", ["undeclared_mcp_server"])],
 )
-def test_a_configured_proxy_stands_in_for_a_declaration_only_in_none_mode(mocker, mode, enabled, codes) -> None:
-    proxy = ExternalMCPProxy(name="github", url="https://github.example/mcp", enabled=enabled)
-    mocker.patch.object(settings, "MCP_EXTERNAL_PROXIES", [proxy])
+def test_an_undeclared_server_is_shown_only_where_a_declaration_is_needed(mocker, mode, codes) -> None:
     mocker.patch.object(settings, "MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE", settings.ExternalPluginURLMatchMode(mode))
 
-    assert _codes(_package_with_allowed_tools("mcp__github__search_code")) == codes
+    assert _codes(_package_with_allowed_tools("mcp__github__search_code").response()) == codes
+
+
+def test_validation_does_not_reveal_which_proxies_are_configured(mocker) -> None:
+    """`plugins:read` may validate a package without being allowed to list proxies."""
+    responses = []
+    for enabled in (True, False):
+        proxy = ExternalMCPProxy(name="github", url="https://github.example/mcp", enabled=enabled)
+        mocker.patch.object(settings, "MCP_EXTERNAL_PROXIES", [proxy])
+        responses.append(_package_with_allowed_tools("mcp__github__search_code mcp__absent__search").response())
+
+    assert responses[0] == responses[1]
+    assert _codes(responses[0]) == []
 
 
 def test_a_declared_mcp_server_is_not_reported() -> None:

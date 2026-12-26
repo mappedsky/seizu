@@ -73,7 +73,14 @@ from reporting.schema.mcp_config import (
     ToolVersion,
 )
 from reporting.schema.model_profiles import ModelProfileConfig, ModelProfileItem, ModelProfileVersion
-from reporting.schema.plugins import PluginFile, PluginFileInfo, PluginListItem, PluginSkillItem, PluginVersion
+from reporting.schema.plugins import (
+    PluginDiagnostic,
+    PluginFile,
+    PluginFileInfo,
+    PluginListItem,
+    PluginSkillItem,
+    PluginVersion,
+)
 from reporting.schema.rbac import RoleItem, RoleVersion
 from reporting.schema.remediation import (
     RemediationEvent,
@@ -111,6 +118,7 @@ from reporting.schema.space_config import (
     SubspaceItem,
     SubspaceOrderError,
 )
+from reporting.services.plugin_packages import applicable_diagnostics
 from reporting.services.report_store.base import (
     PluginRevisionConflict,
     ReportStore,
@@ -3943,7 +3951,11 @@ class SQLModelReportStore(ReportStore):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _plugin_item(record: PluginRecord) -> PluginListItem:
+    def _plugin_diagnostics(stored: list[dict[str, Any]] | None) -> list[PluginDiagnostic]:
+        return applicable_diagnostics([PluginDiagnostic.model_validate(item) for item in stored or []])
+
+    @classmethod
+    def _plugin_item(cls, record: PluginRecord) -> PluginListItem:
         return PluginListItem(
             plugin_id=record.plugin_id,
             name=record.name,
@@ -3956,7 +3968,7 @@ class SQLModelReportStore(ReportStore):
             updated_at=record.updated_at,
             created_by=record.created_by,
             updated_by=record.updated_by,
-            diagnostics=record.diagnostics or [],
+            diagnostics=cls._plugin_diagnostics(record.diagnostics),
         )
 
     @staticmethod
@@ -4141,7 +4153,7 @@ class SQLModelReportStore(ReportStore):
             updated_at=now,
             created_by=original_created_by,
             updated_by=created_by,
-            diagnostics=diagnostics,
+            diagnostics=self._plugin_diagnostics(diagnostics),
         )
 
     async def set_plugin_enabled(self, plugin_id: str, enabled: bool, updated_by: str) -> PluginListItem | None:
@@ -4216,7 +4228,7 @@ class SQLModelReportStore(ReportStore):
                     created_at=row.created_at,
                     created_by=row.created_by,
                     comment=row.comment,
-                    diagnostics=row.diagnostics or [],
+                    diagnostics=self._plugin_diagnostics(row.diagnostics),
                 )
                 for row in result.scalars().all()
             ]

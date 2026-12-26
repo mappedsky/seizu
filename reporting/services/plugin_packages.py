@@ -53,6 +53,23 @@ _KNOWN_MANIFEST_FIELDS = {
 }
 
 
+#: Always recorded, and shown only where `applicable_diagnostics` keeps it.
+UNDECLARED_MCP_SERVER = "undeclared_mcp_server"
+
+
+def applicable_diagnostics(diagnostics: list[PluginDiagnostic]) -> list[PluginDiagnostic]:
+    """The diagnostics that hold under the current URL match mode.
+
+    A package is stored with every diagnostic it was parsed with, so anything
+    that shows them must come through here: the mode can change after a package
+    is published. The answer must not depend on which proxies are configured,
+    which a reader of plugins may not be allowed to know (AGT-061).
+    """
+    if settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE != settings.ExternalPluginURLMatchMode.NONE:
+        return diagnostics
+    return [item for item in diagnostics if item.code != UNDECLARED_MCP_SERVER]
+
+
 @dataclass(frozen=True)
 class ParsedPlugin:
     plugin_id: str
@@ -72,7 +89,7 @@ class ParsedPlugin:
             plugin_id=self.plugin_id or None,
             manifest=self.manifest or None,
             skills=self.skills,
-            diagnostics=self.diagnostics,
+            diagnostics=applicable_diagnostics(self.diagnostics),
             package_digest=self.package_digest or None,
         )
 
@@ -430,7 +447,6 @@ def _allowed_tool_diagnostics(
     one.
     """
     found: list[PluginDiagnostic] = []
-    configured = {proxy.name for proxy in settings.MCP_EXTERNAL_PROXIES if proxy.enabled}
     for entry in allowed_tools:
         ref = mcp_tool_ref(entry)
         if ref is None:
@@ -459,22 +475,13 @@ def _allowed_tool_diagnostics(
                 )
             continue
         server_name, _remote_tool = ref
-        if server_name == SEIZU_MCP_SERVER_NAME or server_name in mcp_servers:
-            continue
-        # Under `none` a proxy of that name is enough without a declaration.
-        by_name = settings.MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE == settings.ExternalPluginURLMatchMode.NONE
-        if not by_name or server_name not in configured:
-            reason = (
-                "which is neither configured in Seizu nor declared in mcp.json"
-                if by_name
-                else "which mcp.json does not declare"
-            )
+        if server_name != SEIZU_MCP_SERVER_NAME and server_name not in mcp_servers:
             found.append(
                 diagnostic(
                     "warning",
-                    "undeclared_mcp_server",
-                    f"allowed-tools entry {entry!r} names MCP server {server_name!r}, {reason}. "
-                    "The skill is unavailable to a caller until that server resolves.",
+                    UNDECLARED_MCP_SERVER,
+                    f"allowed-tools entry {entry!r} names MCP server {server_name!r}, which mcp.json does not "
+                    "declare. The skill is unavailable to a caller until that server resolves.",
                     path=path,
                     skill=skill,
                 )

@@ -104,7 +104,7 @@ shows up when you publish rather than as a skill that renders with no tools:
 | Warning | What it means |
 |---------|---------------|
 | `unqualified_tool` | A bare `graph__query`, or Seizu's internal `ext__github__search_code`. Both read as the consuming client's own built-in and are ignored. Write `mcp__seizu__graph__query` or `mcp__github__search_code`. |
-| `undeclared_mcp_server` | The entry names a server that `mcp.json` does not declare and, in the default `none` mode, that no enabled proxy is named after. The skill stays unavailable until that server resolves. |
+| `undeclared_mcp_server` | Only in the `lax` and `strict` modes below. The entry names a server that `mcp.json` does not declare, so the skill stays unavailable until that server resolves. |
 
 Neither is an error: the package still installs, and the skill still renders.
 
