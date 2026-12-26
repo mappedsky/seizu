@@ -21,8 +21,8 @@ make up
 The backend API (and MCP server) is accessible at: http://localhost:8080
 
 For a real deployment rather than an evaluation, see
-[Backend Installation & Configuration](backend.html) or, on Kubernetes, the Helm
-charts at [Kubernetes (Helm)](helm.html).
+[Backend Installation & Configuration](backend.md) or, on Kubernetes, the Helm
+charts at [Kubernetes (Helm)](helm.md).
 
 ## Running on a VM or remote host
 
@@ -157,7 +157,7 @@ the agent run tools.
 Chat history needs the PostgreSQL checkpoint database, which the compose stack
 provisions for you. For per-user model choice, an economy fallback or spend
 caps, create a profile under **Model Profiles** in the sidebar. See
-[Chat Assistant](chat.html).
+[Chat Assistant](chat.md).
 
 ### Adding the sandbox
 
@@ -176,7 +176,7 @@ make down && make up
 
 Ask the assistant *"Can you run a Python script that prints the first 10
 Fibonacci numbers?"* to confirm it works. Sandboxes have no outbound internet
-unless you set `SANDBOX_ALLOW_INTERNET=true`. See [Sandbox](sandbox.html),
+unless you set `SANDBOX_ALLOW_INTERNET=true`. See [Sandbox](sandbox.md),
 including the self-hosted option if you would rather not use a hosted provider.
 
 ## Running workflows
@@ -195,7 +195,7 @@ To restrict which code-defined workflows are available, set
 `TEMPORAL_ENABLED_WORKFLOWS` to a comma-separated list on **both** the web
 service and the worker; unset means all of them. Note that the `agent_chat`
 workflow runs an AI session, so it needs chat configured as above. See
-[Workflows](workflows.html) and [Built-in workflows](built-in-workflows.html).
+[Workflows](workflows.md) and [Built-in workflows](built-in-workflows.md).
 
 ## Enabling external MCP tools
 
@@ -230,7 +230,7 @@ from its own MCP endpoint.
 
 In this local setup every GitHub call uses the one development PAT, so treat it
 as a shared service account and scope it to what you need for testing. See
-[External MCP](external-mcp.html) for per-user identity and the OAuth path.
+[External MCP](external-mcp.md) for per-user identity and the OAuth path.
 
 ## Local OpenTelemetry collector
 

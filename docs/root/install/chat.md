@@ -2,14 +2,14 @@
 
 ## Purpose
 
-The chat assistant is an LLM agent built into the web app at `/app/chat`. It answers questions about your graph by calling the same tools exposed by the [MCP server](mcp-toolsets.html) — running Cypher, inspecting the schema, reading reports and scheduled queries, rendering [skills](agent-plugins.html) — and can create or update resources with your explicit confirmation. Conversations stream token-by-token, persist across reloads, and are organized into named sessions in a sidebar.
+The chat assistant is an LLM agent built into the web app at `/app/chat`. It answers questions about your graph by calling the same tools exposed by the [MCP server](mcp-toolsets.md) — running Cypher, inspecting the schema, reading reports and scheduled queries, rendering [skills](agent-plugins.md) — and can create or update resources with your explicit confirmation. Conversations stream token-by-token, persist across reloads, and are organized into named sessions in a sidebar.
 
-The assistant also powers the headless features documented separately: [scheduled chats](chat-schedules.html), agent sessions started by [workflows](built-in-workflows.html), and [sandbox delegation](sandbox.html).
+The assistant also powers the headless features documented separately: [scheduled chats](chat-schedules.md), agent sessions started by [workflows](built-in-workflows.md), and [sandbox delegation](sandbox.md).
 
 ## External input cards
 
 An external MCP server may ask for input during a tool call. When your operator
-enables [in-chat elicitation](external-mcp.html#in-chat-input-requests), a card
+enables [in-chat elicitation](external-mcp.md#in-chat-input-requests), a card
 names the server and tool and displays its question. Form cards support Submit,
 Decline and Cancel. URL cards show the destination host: open the link yourself,
 complete the external interaction, then choose Completed.
@@ -31,7 +31,7 @@ deployment needs four things:
 
 1. **`CHAT_ENABLED=true`**, plus PostgreSQL checkpoint storage for history —
    the `CHAT_CHECKPOINT_DATABASE_*` variables in
-   [backend configuration](backend.html).
+   [backend configuration](backend.md).
 2. **A real provider, model, and API key**: set `CHAT_LLM_PROVIDER=litellm`,
    then either set `CHAT_LLM_MODEL` as the environment base model or configure
    an enabled default model profile. Supply the provider keys needed by every
@@ -47,9 +47,9 @@ deployment needs four things:
 Two optional capabilities are worth knowing about up front, because both are off
 by default and both noticeably change what the agent can do:
 
-- **[The sandbox](sandbox.html)** (`SANDBOX_ENABLED=true`) lets the agent run
+- **[The sandbox](sandbox.md)** (`SANDBOX_ENABLED=true`) lets the agent run
   code in an isolated VM, and is what makes skills that ship `scripts/` runnable.
-- **[External MCP](external-mcp.html)** (`MCP_EXTERNAL_ENABLED=true`) gives the
+- **[External MCP](external-mcp.md)** (`MCP_EXTERNAL_ENABLED=true`) gives the
   agent tools from other MCP servers through a configured proxy.
 
 Chat is off by default. Set `CHAT_ENABLED=true` to register the chat API routes, initialize checkpoint storage, and show the Chat UI (the frontend discovers it via `GET /api/v1/config` → `features.chat`).
@@ -69,7 +69,7 @@ API keys resolve in order: `CHAT_LLM_API_KEY`, then the standard provider env va
 
 Chat history requires PostgreSQL checkpoint storage; the
 `CHAT_CHECKPOINT_DATABASE_*` variables are documented in the
-[backend configuration](backend.html) under *Chat checkpoint storage*.
+[backend configuration](backend.md) under *Chat checkpoint storage*.
 
 ## Permissions
 
@@ -158,7 +158,7 @@ Every turn is timestamped when it is persisted. Assistant replies show the time 
 
 Each assistant turn opens with a details block showing its thinking and tool calls (arguments and output). It is open by default and moves only when you click it; thinking appears while the model is still reasoning and is expanded, while a tool call starts collapsed. An orchestrated turn nests each step's thinking, tool calls and verification under that step. A plan step's thinking is shown live only — a reloaded turn replays its plan, calls and results, not the reasoning behind them — and a model that returns structured output natively exposes no thinking to show. Replies cut off by the output-token limit are auto-continued server-side and stitched into one response (bounded by `CHAT_LLM_MAX_CONTINUATIONS`); a manual **Continue response** action covers the rest.
 
-Sessions created by scheduled chats are excluded from the sidebar and are read-only; see [scheduled chats](chat-schedules.html).
+Sessions created by scheduled chats are excluded from the sidebar and are read-only; see [scheduled chats](chat-schedules.md).
 
 ## Turns outlive the connection watching them
 
@@ -603,16 +603,16 @@ turn that starts in the same moment either wins the claim or is refused with
 "This conversation has been retired". The sweep runs as a Temporal Schedule on
 `seizu-temporal-worker`, so a deployment without that worker never reaps
 whatever this is set to — see
-[cleaning up idle conversations](sandbox.html#cleaning-up-idle-conversations)
+[cleaning up idle conversations](sandbox.md#cleaning-up-idle-conversations)
 for why the session and its sandbox are retired together.
 ```
 
-Checkpoint storage (`CHAT_CHECKPOINT_*`) is documented in the [backend configuration](backend.html).
+Checkpoint storage (`CHAT_CHECKPOINT_*`) is documented in the [backend configuration](backend.md).
 
 ## Related features
 
-- [Scheduled chats](chat-schedules.html) — run the agent headlessly on a recurring schedule.
-- [Sandbox delegation](sandbox.html) — let the agent run code in an isolated ephemeral sandbox.
-- [Built-in workflows](built-in-workflows.html) — durable workflows whose AI sessions run through the same headless chat machinery.
-- [MCP toolsets](mcp-toolsets.html) and [Agent Plugins](agent-plugins.html) — the user-defined tools and skills the agent can use.
-- [External MCP proxies](external-mcp.html) — connect the agent to proxied third-party MCP servers with per-user or M2M identity delegation.
+- [Scheduled chats](chat-schedules.md) — run the agent headlessly on a recurring schedule.
+- [Sandbox delegation](sandbox.md) — let the agent run code in an isolated ephemeral sandbox.
+- [Built-in workflows](built-in-workflows.md) — durable workflows whose AI sessions run through the same headless chat machinery.
+- [MCP toolsets](mcp-toolsets.md) and [Agent Plugins](agent-plugins.md) — the user-defined tools and skills the agent can use.
+- [External MCP proxies](external-mcp.md) — connect the agent to proxied third-party MCP servers with per-user or M2M identity delegation.

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Seizu reports over graph data loaded by [cartography](https://github.com/cartography-cncf/cartography). Running cartography by hand (`make sync_*`) works for development. For production, the `cartography_sync` activity runs it on a schedule: a [workflow](workflows.html) holds an ordered list of cartography module runs, and a dedicated container executes them.
+Seizu reports over graph data loaded by [cartography](https://github.com/cartography-cncf/cartography). Running cartography by hand (`make sync_*`) works for development. For production, the `cartography_sync` activity runs it on a schedule: a [workflow](workflows.md) holds an ordered list of cartography module runs, and a dedicated container executes them.
 
 ## Architecture
 
@@ -22,7 +22,7 @@ workflow ── cartography_sync activity ──> Temporal server
 
 | Part | Comes from | Version |
 |---|---|---|
-| The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.html) | Included in Seizu's image and package; can be upgraded |
+| The activity and its workflows | [seizu-cartography-worker-plugin](https://github.com/mappedsky/seizu-cartography-worker-plugin), a [workflow plugin](../dev/workflow-plugins.md) | Included in Seizu's image and package; can be upgraded |
 | Cartography and the worker | [seizu-cartography-worker](https://github.com/mappedsky/seizu-cartography-worker), published as `ghcr.io/mappedsky/seizu-cartography-worker` | Yours to choose |
 
 Both are versioned by the cartography release they are for, such as `0.146.0`, with a fourth number for later fixes to the same release. Each Seizu release includes a plugin, and its `docker-compose.yml` names the matching worker.

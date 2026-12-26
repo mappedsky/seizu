@@ -49,7 +49,7 @@ top-level types.
 runs a headless agent session as the workflow's creator, publishing the
 session's summary as its output. Its input reference is optional — referenced
 rows are passed to the agent as untrusted evidence rather than instructions.
-See the [built-in workflows documentation](built-in-workflows.html#the-agent-chat-workflow).
+See the [built-in workflows documentation](built-in-workflows.md#the-agent-chat-workflow).
 
 When one activity fails, the other activities already running in that stage
 are allowed to settle. The workflow then fails and no later stage starts.
@@ -76,7 +76,7 @@ at-least-once; a module may opt into up to ten attempts with an
 
 Rows of a query's result, or of an activity's input, that are over a limit are
 dropped, and the run continues with the rest. It then ends as completed with
-errors, and its [list of errors](built-in-workflows.html#run-visibility-in-the-ui)
+errors, and its [list of errors](built-in-workflows.md#run-visibility-in-the-ui)
 says which activity dropped rows, over which limit, and how many. A query stops
 reading at its limit, so for its **Max rows** the error only says that there were
 more. The Temporal worker also logs a warning.
@@ -194,5 +194,5 @@ workflow detail page.
 Workflows that run an AI session (`agent_chat`, `cve_repo_report`) additionally
 need the chat configuration (`CHAT_LLM_*`, `CHAT_CHECKPOINT_*`) on the worker;
 `CHAT_LLM_PROVIDER=mock` cannot call tools, so exercising them end to end needs
-a real provider. [CVE remediation](cve-remediation.html) has its own settings and
+a real provider. [CVE remediation](cve-remediation.md) has its own settings and
 uses no chat LLM at all.

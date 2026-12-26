@@ -27,7 +27,7 @@ For every production upgrade:
 
 ## 7.0.0
 
-Skillsets are removed; [Agent Plugins](agent-plugins.html) hold every skill. One data-only migration (`0023`)
+Skillsets are removed; [Agent Plugins](agent-plugins.md) hold every skill. One data-only migration (`0023`)
 applies at startup.
 
 Before you upgrade, check whether you:
@@ -42,11 +42,11 @@ Before you upgrade, check whether you:
   [move them to plugins](#moving-from-skillsets-to-plugins);
 - enabled graph sync's Image scans dataset: [more is copied into the graph](#what-graph-sync-copies-after-this-upgrade);
 - scan images with Trivy: also upgrade the Trivy worker to `0.77.0.2`, for
-  [multi-platform images](trivy-image-scan.html#multi-platform-images). It then asks registries which image
+  [multi-platform images](trivy-image-scan.md#multi-platform-images). It then asks registries which image
   each tag stands for at every run. The older worker keeps working as before;
 - have workflows whose queries return more rows than their limits: their runs now end as completed with errors
   instead of completed. This includes limits you set on purpose, as saved limits do not show whether they were
-  chosen. [Raise the limits, put `LIMIT` in the query, or select **Drop extra rows without an error**](workflows.html#rows-over-the-limits).
+  chosen. [Raise the limits, put `LIMIT` in the query, or select **Drop extra rows without an error**](workflows.md#rows-over-the-limits).
 
 ### What graph sync copies after this upgrade
 
@@ -55,7 +55,7 @@ dataset before you upgrade. That removes its nodes.
 
 | Dataset | Added |
 |---|---|
-| Image scans | `reason`: why the last attempt to scan an image failed or was refused, as one of [these codes](trivy-image-scan.html#why-an-image-was-not-scanned). The error message is not copied |
+| Image scans | `reason`: why the last attempt to scan an image failed or was refused, as one of [these codes](trivy-image-scan.md#why-an-image-was-not-scanned). The error message is not copied |
 | Image scans | `requested_platform`: the platform the last attempt asked for, such as `linux/arm64` |
 | Image scans | Failed and refused images that the workflow named by tag, if their digest is known. Until now, only those named by digest were copied |
 
@@ -138,9 +138,9 @@ Before you upgrade, check whether you:
   `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.1` before you upgrade Seizu. The 0.146.0 worker
   refuses syncs from Seizu 6.1.0, and the new one also accepts them from 6.0.0;
 - want to scan container images: run the new worker, as in
-  [Container Image Scans](trivy-image-scan.html). Without it, nothing changes;
+  [Container Image Scans](trivy-image-scan.md). Without it, nothing changes;
 - want the new Image scans dataset, and graph sync has its own Neo4j user or creates no schema itself:
-  add the [new grants](graph-sync.html#a-dedicated-user-for-graph-sync-recommended-on-enterprise) and
+  add the [new grants](graph-sync.md#a-dedicated-user-for-graph-sync-recommended-on-enterprise) and
   run the schema command again before enabling it;
 - use this repository's `docker-compose.yml` and put your own Trivy reports in
   `.compose/cartography/reports/trivy`: the cartography worker now reads the `trivy_reports` volume
@@ -406,7 +406,7 @@ enable it twice.
 Migration `0014` adds the `chat_elicitations` table and applies automatically.
 Detached work — scheduled chats, workflow agent sessions, sandbox sub-agents —
 never advertises form capability and keeps the existing recovery flow. See
-[external-mcp.md](external-mcp.html#in-chat-input-requests) and
+[external-mcp.md](external-mcp.md#in-chat-input-requests) and
 [AGT-055](../dev/decisions/agt/agt-055.md).
 
 ### Denied action confirmations are budgeted rather than sticky
@@ -429,7 +429,7 @@ action for the rest of its confirmation window.
 
 Already approved grants remain consumable, and outstanding pending
 confirmations can still receive decisions. See
-[mcp-toolsets.md](mcp-toolsets.html) and
+[mcp-toolsets.md](mcp-toolsets.md) and
 [AGT-054](../dev/decisions/agt/agt-054.md).
 
 ## 5.4.0

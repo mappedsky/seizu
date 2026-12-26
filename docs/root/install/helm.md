@@ -15,13 +15,13 @@ point the chart at them:
 - **PostgreSQL** — application records via `seizu.reportStore.sqlDatabaseUrl`,
   with `secrets.data.sqlDatabaseUser` / `secrets.data.sqlDatabasePassword`. A
   second database (or instance) for LangGraph chat checkpoints is recommended;
-  see [Chat checkpoint storage](backend.html).
+  see [Chat checkpoint storage](backend.md).
 - **Temporal server** — required for workflows, scheduled chats, and interactive
   chat turns. Set `seizu.temporal.address` and `temporalWorker.enabled=true`.
 - **Authentication** — a `JWKS_URL` or full OIDC configuration plus
   `SESSION_TOKEN_ENCRYPTION_KEY` and `REPORT_QUERY_SIGNING_SECRET`. Auth is on by
   default; disabling it serves every request as a single development user. See
-  [Auth configuration](backend.html) and the [security guidance](security.html).
+  [Auth configuration](backend.md) and the [security guidance](security.md).
 
 ## Installing
 
@@ -43,7 +43,7 @@ secret manager or an externally-managed `Secret` rather than in plaintext values
 
 The workers and feature areas are toggled through the chart's values. The
 underlying settings are documented in [Backend Installation &
-Configuration](backend.html); the chart maps them to structured keys:
+Configuration](backend.md); the chart maps them to structured keys:
 
 | Component | Values |
 |-----------|--------|
@@ -60,7 +60,7 @@ Chat and scheduled chats require Temporal, so enable `temporalWorker` alongside
 
 ## Upgrading
 
-Follow the [upgrade guide](upgrading.html) for every release between the deployed
+Follow the [upgrade guide](upgrading.md) for every release between the deployed
 and target versions — the chart runs the same startup migrations as the Docker
 image and does not remove the need to read breaking-change procedures first. The
 chart's `README.md` calls out chart-specific notes (for example, the 5.0.0

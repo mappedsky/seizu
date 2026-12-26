@@ -9,11 +9,11 @@ space becomes a `SeizuSpace` node, and its sub-spaces become `SeizuSubspace` nod
 reports filed in them. Workflows, toolsets and their tools, agent plugins and their skills, and the
 pull requests CVE remediation opens can be synced too. A remediation is linked to the repository it
 changes and to the CVE findings it addresses, so open vulnerabilities can be checked against the
-fixes already in flight. [Workflow plugins](../dev/workflow-plugins.html) can offer datasets too, such
-as the last [Trivy scan](trivy-image-scan.html) of each container image.
+fixes already in flight. [Workflow plugins](../dev/workflow-plugins.md) can offer datasets too, such
+as the last [Trivy scan](trivy-image-scan.md) of each container image.
 
 Report contents (markdown, captions and Cypher) are never copied to the graph. To find reports by
-their contents, use [report search](dashboard.html#searching-reports), which applies each user's own
+their contents, use [report search](dashboard.md#searching-reports), which applies each user's own
 access to every report.
 
 ## What it exposes
@@ -36,7 +36,7 @@ and leaves out, and which roles can read the graph. Enabling a dataset requires 
 one of those roles may read its data. Seizu records who confirmed it and when.
 
 **An upgrade can add to what an enabled dataset copies,** without asking again. The
-[upgrade notes](upgrading.html) say what each release adds. Read them before you upgrade, and
+[upgrade notes](upgrading.md) say what each release adds. Read them before you upgrade, and
 disable a dataset first if you don't want the addition in the graph.
 
 | Dataset | Graph labels | Copies |
@@ -120,7 +120,7 @@ An image scan links to every `Image` in cartography's ontology whose `_ont_diges
 image found in several registries has one scan. `status` and `last_attempted_at` are of the last attempt
 to scan it: `completed`, `failed`, or `refused` by the Trivy worker's settings. The other times and the
 numbers of vulnerabilities are of the last completed scan, and an image that has none lacks them. `reason`
-is why the last attempt failed or was refused, as a [code](trivy-image-scan.html#why-an-image-was-not-scanned).
+is why the last attempt failed or was refused, as a [code](trivy-image-scan.md#why-an-image-was-not-scanned).
 The error message is in the workflow's result only.
 
 `digest` is the image's of one platform, and `image` is the name the workflow asked for, such as a
