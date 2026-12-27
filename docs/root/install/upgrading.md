@@ -25,7 +25,10 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
-## Unreleased
+## 8.0.0
+
+`oci_registry` syncs take their repositories from a query, and need an allowlist on the cartography worker. There
+are no database migrations.
 
 Before you upgrade, check whether you:
 

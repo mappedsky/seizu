@@ -6,35 +6,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-**If you run cartography syncs, upgrade the cartography worker to 0.146.0.4 first:** older workers refuse
-syncs from this release. If you sync `oci_registry`, its runs need changes too. See
-[the upgrade notes](docs/root/install/upgrading.md#unreleased).
+## [8.0.0] - 2026-12-27
+
+Cartography can now inventory several OCI registries in one run, limited to an
+allowlist that the operator sets on the worker. An expired session shows a
+banner instead of page errors, and a skill can use an external MCP server
+without declaring it in its package.
+
+**This is a major release, because `oci_registry` syncs configured by hand must
+be replaced.** If you run any cartography syncs, upgrade the cartography worker
+to 0.146.0.4 first: older workers refuse syncs from this release. Read
+[the upgrade steps](docs/root/install/upgrading.md#800) first. There are no
+database migrations.
 
 ### Changed
 
-- **Breaking: `oci_registry` syncs take their registries and repositories from a query**, and the cartography
+- **Breaking: `oci_registry` syncs take their registries and repositories from a query** (#469, #474), and the cartography
   worker reads only the registries in its `CARTOGRAPHY_OCI_REGISTRIES` allowlist. One run can cover several registries.
   Replace runs configured by hand. See
   [Configuring the OCI registry allowlist](docs/root/install/cartography-sync.md#configuring-the-oci-registry-allowlist).
-- **The cartography plugin is 0.146.0.2 and its worker 0.146.0.4.** The Trivy worker is 0.77.0.4. Both workers
+- **The cartography plugin is 0.146.0.2 and its worker 0.146.0.4** (#474). The Trivy worker is 0.77.0.4. Both workers
   now write their logs as JSON.
-- **A skill can use an external MCP server without an `mcp.json` entry.** In the default
+- **A skill can use an external MCP server without an `mcp.json` entry** (#470). In the default
   `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE=none`, `mcp__<server>__<tool>` in `allowed-tools` uses the proxy named
   `<server>`, and the skill editor no longer asks for the entry. A skill that was hidden only for want of
   one appears to users who have its tools, and its saved `undeclared_mcp_server` warning is no longer shown.
   `lax` and `strict` still need the entry.
-- **Chat no longer shows an empty response while the assistant is working.** The `...` placeholder, its
+- **Chat no longer shows an empty response while the assistant is working** (#472). The `...` placeholder, its
   timestamp and the copy button are gone; the response appears once it has text or details to show.
 
 ### Fixed
 
-- **An expired session shows a banner with a sign-in button instead of page errors** (#471). A request
+- **An expired session shows a banner with a sign-in button instead of page errors** (#473). A request
   refused for an expired token is renewed and sent again where possible, and an overdue renewal is made
   as soon as the computer wakes or reconnects. When the session is over, the page stays as it was until
   you choose to sign in again. If a different account signs in from another tab, the page asks for a reload
   rather than continuing as that account.
-- **Opening Seizu without a session shows a sign-in page** instead of going straight to the identity provider.
-- **A sign-in left waiting at the identity provider no longer ends in `Missing OAuth state cookie`.** It can be
+- **Opening Seizu without a session shows a sign-in page** (#473) instead of going straight to the identity provider.
+- **A sign-in left waiting at the identity provider no longer ends in `Missing OAuth state cookie`** (#473). It can be
   finished for up to an hour instead of five minutes, and after that you get a page with a sign-in button.
 
 ## [7.0.0] - 2026-12-24
