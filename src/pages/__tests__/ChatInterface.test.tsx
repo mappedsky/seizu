@@ -2902,6 +2902,88 @@ describe('ChatInterface', () => {
     expect(screen.getByText('Assistant is working...')).toBeInTheDocument();
   });
 
+  describe('before the answer has any text', () => {
+    const question = {
+      id: 'user-message',
+      role: 'user',
+      parts: [{ type: 'text', text: 'Run the overview' }],
+    };
+    const detail = {
+      type: 'data-detail',
+      data: { kind: 'tool', title: 'Tool: graph__query', status: 'running' },
+    };
+    const chatWith = (parts: unknown[], status: 'streaming' | 'ready') =>
+      ({
+        id: 'chat-id',
+        messages: [
+          question,
+          { id: 'assistant-message', role: 'assistant', parts },
+        ],
+        sendMessage: jest.fn(),
+        regenerate: jest.fn(),
+        stop: jest.fn(),
+        resumeStream: jest.fn(),
+        addToolResult: jest.fn(),
+        addToolOutput: jest.fn(),
+        addToolApprovalResponse: jest.fn(),
+        status,
+        error: undefined,
+        setMessages: jest.fn(),
+        clearError: jest.fn(),
+      }) as unknown as ReturnType<typeof useChat>;
+    const expectNoAnswer = () => {
+      expect(screen.queryByText('...')).not.toBeInTheDocument();
+      expect(
+        screen.queryByLabelText('Assistant response actions'),
+      ).not.toBeInTheDocument();
+    };
+
+    it.each([
+      ['no parts', []],
+      ['an empty text part', [{ type: 'text', text: '' }]],
+    ])('shows only the working indicator for %s', async (_name, parts) => {
+      mockUseChat.mockReturnValue(chatWith(parts, 'streaming'));
+      renderChat();
+      await act(async () => {});
+
+      expectNoAnswer();
+      expect(screen.queryByText('Assistant')).not.toBeInTheDocument();
+      expect(screen.getByText('Assistant is working...')).toBeInTheDocument();
+    });
+
+    it('shows details without an answer body or its actions', async () => {
+      mockUseChat.mockReturnValue(chatWith([detail], 'streaming'));
+      renderChat();
+      await act(async () => {});
+
+      expectNoAnswer();
+      expect(screen.getByText('Assistant')).toBeInTheDocument();
+      expect(screen.getByText('Details')).toBeInTheDocument();
+    });
+
+    it('shows the answer and its actions once text arrives', async () => {
+      mockUseChat.mockReturnValue(
+        chatWith([detail, { type: 'text', text: 'Four' }], 'streaming'),
+      );
+      renderChat();
+      await act(async () => {});
+
+      expect(screen.getByText('Four')).toBeInTheDocument();
+      expect(
+        screen.getByLabelText('Assistant response actions'),
+      ).toBeInTheDocument();
+    });
+
+    it('leaves no empty response when a turn is stopped first', async () => {
+      mockUseChat.mockReturnValue(chatWith([], 'ready'));
+      renderChat();
+      await act(async () => {});
+
+      expectNoAnswer();
+      expect(screen.queryByText('Assistant')).not.toBeInTheDocument();
+    });
+  });
+
   it('hides the bypass confirmations toggle without the permission', async () => {
     renderChat();
     await act(async () => {});

@@ -372,7 +372,7 @@ function StreamingMarkdown({ text }: { text: string }) {
   return (
     <>
       {renderedBlocks}
-      {tailText || blocks.length === 0 ? (
+      {tailText ? (
         <Typography
           component="div"
           sx={{
@@ -383,7 +383,7 @@ function StreamingMarkdown({ text }: { text: string }) {
             wordBreak: 'break-word',
           }}
         >
-          {tailText || '...'}
+          {tailText}
         </Typography>
       ) : null}
     </>
@@ -843,6 +843,12 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const details = messageDetails(message).map((detail) =>
     resolveDetail(detail, elicitationOutcomes),
   );
+  const answer = stripOutputLimitNotice(text);
+  const answerless = message.role === 'assistant' && answer.trim() === '';
+  // The transcript's working indicator stands for a turn with nothing to show.
+  if (answerless && details.length === 0 && !loadMore) return null;
+  // While streaming, the answer's body, copy action and time wait for its text.
+  const showBody = !(answerless && isStreaming);
   return (
     <Box>
       <Box
@@ -880,196 +886,195 @@ const ChatMessageRow = memo(function ChatMessageRow({
         {message.role === 'assistant' && details.length > 0 ? (
           <ChatMessageDetails details={details} isStreaming={isStreaming} />
         ) : null}
-        <Box
-          sx={
-            message.role === 'user'
-              ? (theme) => ({
-                  // A Starlight tint on the page, not a filled primary block:
-                  // the question stays distinct without shouting over the
-                  // answer it asked for.
-                  bgcolor: alpha(
-                    theme.palette.primary.main,
-                    theme.palette.mode === 'dark' ? 0.12 : 0.08,
-                  ),
-                  borderRadius: 2,
-                  borderTopRightRadius: 4,
-                  color: 'text.primary',
-                  maxWidth: { xs: '92%', md: '80%' },
-                  px: 1.75,
-                  py: 1.25,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                })
-              : {
-                  // An answer is read like a document, straight on the page.
-                  color: 'text.primary',
-                  width: '100%',
-                  wordBreak: 'break-word',
-                }
-          }
-        >
-          {message.role === 'user' ? (
-            <Typography variant="body1">
-              {text || (busy ? '...' : '')}
-            </Typography>
-          ) : (
-            <Box
-              sx={(theme) => ({
-                color: 'text.primary',
-                fontSize: theme.typography.body1.fontSize,
-                lineHeight: 1.65,
-                width: '100%',
-                '& > :first-child': { mt: 0 },
-                '& > :last-child': { mb: 0 },
-                '& p': {
-                  fontSize: 'inherit',
-                  lineHeight: 'inherit',
-                  mb: 1.5,
-                  mt: 0,
-                },
-                '& ul, & ol': {
-                  fontSize: 'inherit',
-                  lineHeight: 'inherit',
-                  my: 1,
-                  pl: 2.5,
-                },
-                '& li': { mb: 0.5, pl: 0.25 },
-                '& li > p': { mb: 0.5 },
-                '& h2, & h3': {
-                  fontSize: theme.typography.h5.fontSize,
-                  fontWeight: 600,
-                  letterSpacing: theme.typography.h5.letterSpacing,
-                  lineHeight: 1.4,
-                  mb: 0.75,
-                  mt: 2.5,
-                },
-                '& h4, & h5, & h6': {
-                  fontSize: theme.typography.subtitle2.fontSize,
-                  fontWeight: 600,
-                  lineHeight: 1.45,
-                  mb: 0.5,
-                  mt: 2,
-                },
-                '& hr': {
-                  border: 0,
-                  borderTop: 1,
-                  borderColor: 'divider',
-                  my: 2,
-                },
-                // Code takes the same Starlight tint as the user's turn, at
-                // one strength for inline spans and blocks alike.
-                '& pre': {
-                  bgcolor: alpha(
-                    theme.palette.primary.main,
-                    theme.palette.mode === 'dark' ? 0.08 : 0.05,
-                  ),
-                  borderRadius: 1,
-                  fontFamily: fontFamilyMono,
-                  fontSize: '0.8125rem',
-                  lineHeight: 1.6,
-                  my: 1.5,
-                  overflowX: 'auto',
-                  px: 1.5,
-                  py: 1.25,
-                  whiteSpace: 'pre',
-                },
-                '& code': {
-                  bgcolor: alpha(
-                    theme.palette.primary.main,
-                    theme.palette.mode === 'dark' ? 0.12 : 0.08,
-                  ),
-                  borderRadius: 0.5,
-                  fontFamily: fontFamilyMono,
-                  fontSize: '0.875em',
-                  px: 0.5,
-                  py: 0.125,
-                },
-                '& pre code': {
-                  bgcolor: 'transparent',
-                  borderRadius: 0,
-                  display: 'block',
-                  fontSize: 'inherit',
-                  lineHeight: 'inherit',
-                  p: 0,
-                  whiteSpace: 'inherit',
-                },
-                '& img': {
-                  height: 'auto',
-                  maxWidth: '100%',
-                },
-              })}
-            >
-              {isStreaming ? (
-                <StreamingMarkdown text={stripOutputLimitNotice(text)} />
-              ) : (
-                <MarkdocRenderer
-                  source={stripOutputLimitNotice(text) || (busy ? '...' : '')}
-                  untrustedUrls
-                />
-              )}
-              {loadMore && !isContinuationSource ? (
-                <Box sx={{ mt: 1 }}>
-                  <Button
-                    aria-label="Load more response"
-                    disabled={busy}
-                    fullWidth
-                    onClick={() => {
-                      onLoadMore(message);
-                    }}
-                    startIcon={<KeyboardDoubleArrowDown />}
-                    sx={{
-                      justifyContent: 'center',
-                    }}
-                    variant="outlined"
-                  >
-                    Continue response
-                  </Button>
-                </Box>
-              ) : null}
+        {showBody ? (
+          <Box
+            sx={
+              message.role === 'user'
+                ? (theme) => ({
+                    // A Starlight tint on the page, not a filled primary block:
+                    // the question stays distinct without shouting over the
+                    // answer it asked for.
+                    bgcolor: alpha(
+                      theme.palette.primary.main,
+                      theme.palette.mode === 'dark' ? 0.12 : 0.08,
+                    ),
+                    borderRadius: 2,
+                    borderTopRightRadius: 4,
+                    color: 'text.primary',
+                    maxWidth: { xs: '92%', md: '80%' },
+                    px: 1.75,
+                    py: 1.25,
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  })
+                : {
+                    // An answer is read like a document, straight on the page.
+                    color: 'text.primary',
+                    width: '100%',
+                    wordBreak: 'break-word',
+                  }
+            }
+          >
+            {message.role === 'user' ? (
+              <Typography variant="body1">
+                {text || (busy ? '...' : '')}
+              </Typography>
+            ) : (
               <Box
-                aria-label="Assistant response actions"
-                sx={{
-                  alignItems: 'center',
-                  display: 'flex',
-                  gap: 0.5,
-                  justifyContent: 'flex-start',
-                  mt: 1,
-                }}
+                sx={(theme) => ({
+                  color: 'text.primary',
+                  fontSize: theme.typography.body1.fontSize,
+                  lineHeight: 1.65,
+                  width: '100%',
+                  '& > :first-child': { mt: 0 },
+                  '& > :last-child': { mb: 0 },
+                  '& p': {
+                    fontSize: 'inherit',
+                    lineHeight: 'inherit',
+                    mb: 1.5,
+                    mt: 0,
+                  },
+                  '& ul, & ol': {
+                    fontSize: 'inherit',
+                    lineHeight: 'inherit',
+                    my: 1,
+                    pl: 2.5,
+                  },
+                  '& li': { mb: 0.5, pl: 0.25 },
+                  '& li > p': { mb: 0.5 },
+                  '& h2, & h3': {
+                    fontSize: theme.typography.h5.fontSize,
+                    fontWeight: 600,
+                    letterSpacing: theme.typography.h5.letterSpacing,
+                    lineHeight: 1.4,
+                    mb: 0.75,
+                    mt: 2.5,
+                  },
+                  '& h4, & h5, & h6': {
+                    fontSize: theme.typography.subtitle2.fontSize,
+                    fontWeight: 600,
+                    lineHeight: 1.45,
+                    mb: 0.5,
+                    mt: 2,
+                  },
+                  '& hr': {
+                    border: 0,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                    my: 2,
+                  },
+                  // Code takes the same Starlight tint as the user's turn, at
+                  // one strength for inline spans and blocks alike.
+                  '& pre': {
+                    bgcolor: alpha(
+                      theme.palette.primary.main,
+                      theme.palette.mode === 'dark' ? 0.08 : 0.05,
+                    ),
+                    borderRadius: 1,
+                    fontFamily: fontFamilyMono,
+                    fontSize: '0.8125rem',
+                    lineHeight: 1.6,
+                    my: 1.5,
+                    overflowX: 'auto',
+                    px: 1.5,
+                    py: 1.25,
+                    whiteSpace: 'pre',
+                  },
+                  '& code': {
+                    bgcolor: alpha(
+                      theme.palette.primary.main,
+                      theme.palette.mode === 'dark' ? 0.12 : 0.08,
+                    ),
+                    borderRadius: 0.5,
+                    fontFamily: fontFamilyMono,
+                    fontSize: '0.875em',
+                    px: 0.5,
+                    py: 0.125,
+                  },
+                  '& pre code': {
+                    bgcolor: 'transparent',
+                    borderRadius: 0,
+                    display: 'block',
+                    fontSize: 'inherit',
+                    lineHeight: 'inherit',
+                    p: 0,
+                    whiteSpace: 'inherit',
+                  },
+                  '& img': {
+                    height: 'auto',
+                    maxWidth: '100%',
+                  },
+                })}
               >
-                <Tooltip title={copied ? 'Copied' : 'Copy response'}>
-                  <span>
-                    <IconButton
-                      aria-label="Copy assistant response"
-                      disabled={!text}
+                {isStreaming ? (
+                  <StreamingMarkdown text={answer} />
+                ) : (
+                  <MarkdocRenderer source={answer} untrustedUrls />
+                )}
+                {loadMore && !isContinuationSource ? (
+                  <Box sx={{ mt: 1 }}>
+                    <Button
+                      aria-label="Load more response"
+                      disabled={busy}
+                      fullWidth
                       onClick={() => {
-                        void onCopy(message);
+                        onLoadMore(message);
                       }}
-                      size="small"
+                      startIcon={<KeyboardDoubleArrowDown />}
                       sx={{
-                        color: 'text.secondary',
-                        p: 0.25,
+                        justifyContent: 'center',
                       }}
+                      variant="outlined"
                     >
-                      {copied ? (
-                        <Check sx={{ fontSize: 16 }} />
-                      ) : (
-                        <ContentCopy sx={{ fontSize: 16 }} />
-                      )}
-                    </IconButton>
-                  </span>
-                </Tooltip>
-                {timestamp ? (
-                  <Typography
-                    variant="caption"
-                    sx={{ color: 'text.secondary' }}
-                  >
-                    {timestamp}
-                  </Typography>
+                      Continue response
+                    </Button>
+                  </Box>
                 ) : null}
+                <Box
+                  aria-label="Assistant response actions"
+                  sx={{
+                    alignItems: 'center',
+                    display: 'flex',
+                    gap: 0.5,
+                    justifyContent: 'flex-start',
+                    mt: 1,
+                  }}
+                >
+                  <Tooltip title={copied ? 'Copied' : 'Copy response'}>
+                    <span>
+                      <IconButton
+                        aria-label="Copy assistant response"
+                        disabled={!text}
+                        onClick={() => {
+                          void onCopy(message);
+                        }}
+                        size="small"
+                        sx={{
+                          color: 'text.secondary',
+                          p: 0.25,
+                        }}
+                      >
+                        {copied ? (
+                          <Check sx={{ fontSize: 16 }} />
+                        ) : (
+                          <ContentCopy sx={{ fontSize: 16 }} />
+                        )}
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  {timestamp ? (
+                    <Typography
+                      variant="caption"
+                      sx={{ color: 'text.secondary' }}
+                    >
+                      {timestamp}
+                    </Typography>
+                  ) : null}
+                </Box>
               </Box>
-            </Box>
-          )}
-        </Box>
+            )}
+          </Box>
+        ) : null}
         {message.role === 'user' ? (
           <Box
             aria-label="User message actions"
