@@ -6,8 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+**If you run cartography syncs, upgrade the cartography worker to 0.146.0.4 first:** older workers refuse
+syncs from this release. If you sync `oci_registry`, its runs need changes too. See
+[the upgrade notes](docs/root/install/upgrading.md#unreleased).
+
 ### Changed
 
+- **Breaking: `oci_registry` syncs take their registries and repositories from a query**, and the cartography
+  worker reads only the registries in its `CARTOGRAPHY_OCI_REGISTRIES` allowlist. One run can cover several registries.
+  Replace runs configured by hand. See
+  [Configuring the OCI registry allowlist](docs/root/install/cartography-sync.md#configuring-the-oci-registry-allowlist).
+- **The cartography plugin is 0.146.0.2 and its worker 0.146.0.4.** The Trivy worker is 0.77.0.4. Both workers
+  now write their logs as JSON.
 - **A skill can use an external MCP server without an `mcp.json` entry.** In the default
   `MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE=none`, `mcp__<server>__<tool>` in `allowed-tools` uses the proxy named
   `<server>`, and the skill editor no longer asks for the entry. A skill that was hidden only for want of

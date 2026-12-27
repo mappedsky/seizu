@@ -1,4 +1,4 @@
-"""Seizu ships one version of the cartography plugin and worker (WF-026)."""
+"""Seizu ships a cartography plugin and worker for the same cartography release (WF-026)."""
 
 import re
 import tomllib
@@ -16,7 +16,9 @@ def test_the_bundled_plugin_and_the_images_match():
     plugin = versions["seizu-cartography-worker-plugin"]
 
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
-    assert WORKER_IMAGE.findall(services["seizu-cartography-worker"]["image"]) == [plugin]
-    # A fourth number is a revision of ours, not a cartography release.
+    # A fourth number is a revision of ours, not a cartography release. The plugin's and the
+    # worker's are independent: the worker lists the plugin versions it accepts.
     release = ".".join(plugin.split(".")[:3])
+    (worker,) = WORKER_IMAGE.findall(services["seizu-cartography-worker"]["image"])
+    assert worker.split(".")[:3] == release.split(".")
     assert services["cartography"]["image"].startswith(f"ghcr.io/cartography-cncf/cartography:{release}@sha256:")
