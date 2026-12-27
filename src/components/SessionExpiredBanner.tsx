@@ -4,9 +4,12 @@ import { beginLogin } from 'src/api/authClient';
 import { DASHBOARD_NAVBAR_HEIGHT } from 'src/components/dashboardLayoutConstants';
 import { currentPath } from 'src/utils/currentPath';
 
-/** Says the session has expired, over a page that is left as it was, and
- *  offers a login that returns to it. */
-function SessionExpiredBanner() {
+export type SessionProblem = 'expired' | 'account-changed';
+
+/** Says why the page can no longer act for its user, over a page that is left
+ *  as it was, and offers the way on: a login that returns to it, or a reload
+ *  as the account another tab signed in with. */
+function SessionExpiredBanner({ problem }: { problem: SessionProblem }) {
   const [signingIn, setSigningIn] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -22,6 +25,16 @@ function SessionExpiredBanner() {
     }
   };
 
+  const accountChanged = problem === 'account-changed';
+  let message =
+    'Your session has expired. Copy any unsaved changes, then sign in again to continue.';
+  if (accountChanged) {
+    message =
+      'A different account signed in from another tab. Copy any unsaved changes, then reload to continue as that account.';
+  } else if (failed) {
+    message = 'Sign-in is unavailable right now. Try again in a moment.';
+  }
+
   return (
     <Snackbar
       open
@@ -36,16 +49,16 @@ function SessionExpiredBanner() {
             color="inherit"
             size="small"
             disabled={signingIn}
-            onClick={() => void signIn()}
+            onClick={() =>
+              accountChanged ? window.location.reload() : void signIn()
+            }
             sx={{ whiteSpace: 'nowrap' }}
           >
-            Sign in again
+            {accountChanged ? 'Reload' : 'Sign in again'}
           </Button>
         }
       >
-        {failed
-          ? 'Sign-in is unavailable right now. Try again in a moment.'
-          : 'Your session has expired. Copy any unsaved changes, then sign in again to continue.'}
+        {message}
       </Alert>
     </Snackbar>
   );

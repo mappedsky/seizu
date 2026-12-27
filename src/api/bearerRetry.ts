@@ -2,8 +2,8 @@
 export interface RejectedTokenHandler {
   /** A token to replay the request with, or null when there is none. */
   renew: (rejectedToken: string) => Promise<string | null>;
-  /** The replay was refused as well. */
-  onReplayRejected: () => void;
+  /** The replay was refused as well; `token` is the one it carried. */
+  onReplayRejected: (token: string) => void;
 }
 
 function sentBearer(
@@ -13,6 +13,26 @@ function sentBearer(
   if (typeof input !== 'string' || !input.startsWith('/api/')) return null;
   const value = new Headers(init?.headers).get('Authorization');
   return value?.startsWith('Bearer ') ? value.slice('Bearer '.length) : null;
+}
+
+/** Settle with `promise`, or reject as soon as `signal` aborts. The work behind
+ *  `promise` is shared and carries on for its other callers. */
+function untilAborted<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined,
+): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason as Error);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 /**
@@ -32,13 +52,13 @@ export function installBearerRetry(handler: RejectedTokenHandler): () => void {
     if (res.status !== 401) return res;
     const rejected = sentBearer(input, init);
     if (rejected === null) return res;
-    const token = await handler.renew(rejected);
+    const token = await untilAborted(handler.renew(rejected), init?.signal);
     if (token === null) return res;
 
     const headers = new Headers(init?.headers);
     headers.set('Authorization', `Bearer ${token}`);
     const replay = await original.call(window, input, { ...init, headers });
-    if (replay.status === 401) handler.onReplayRejected();
+    if (replay.status === 401) handler.onReplayRejected(token);
     return replay;
   };
 

@@ -238,6 +238,30 @@ describe('AuthProvider', () => {
     randomSpy.mockRestore();
   });
 
+  it('retries when the login request cannot reach the server', async () => {
+    const assignMock = withMockLocation('http://test/reports/abc');
+    refreshSpy.mockRejectedValue(new TypeError('Failed to fetch'));
+    beginLoginSpy
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue({ authorize_url: 'http://idp/authorize?state=1' });
+
+    render(
+      <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
+        <AuthProvider>
+          <ChildThatReadsAuth />
+        </AuthProvider>
+      </AuthConfigContext.Provider>,
+    );
+
+    await waitFor(
+      () => {
+        expect(assignMock).toHaveBeenCalledWith('http://idp/authorize?state=1');
+      },
+      { timeout: 10_000 },
+    );
+    expect(beginLoginSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('does not auto-start login on the logged-out page', async () => {
     withMockLocation('http://test/logged-out');
     render(
@@ -328,10 +352,11 @@ describe('AuthProvider', () => {
 
   describe('once a session is held', () => {
     const originalFetch = window.fetch;
-    const token = (value: string) => ({
+    const token = (value: string, account: string | null = 'alice') => ({
       access_token: value,
       expires_in: 300,
       token_type: 'Bearer',
+      account,
     });
     const callApi = (bearer: string) =>
       window.fetch('/api/v1/reports', {
@@ -347,9 +372,12 @@ describe('AuthProvider', () => {
       });
     const banner = () => screen.queryByText(/Your session has expired/);
 
-    async function renderSignedIn(fetchMock = serverAccepting('AT-1')) {
+    async function renderSignedIn(
+      fetchMock = serverAccepting('AT-1'),
+      account: string | null = 'alice',
+    ) {
       window.fetch = fetchMock as unknown as typeof window.fetch;
-      refreshSpy.mockResolvedValueOnce(token('AT-1'));
+      refreshSpy.mockResolvedValueOnce(token('AT-1', account));
       const view = render(
         <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
           <AuthProvider>
@@ -483,6 +511,110 @@ describe('AuthProvider', () => {
       nowSpy.mockRestore();
       expect(screen.getByTestId('token').textContent).toBe('AT-2');
       expect(banner()).toBeNull();
+    });
+
+    it('never replays or carries on as a different account', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting('AT-BOB'));
+      refreshSpy.mockResolvedValue(token('AT-BOB', 'bob'));
+
+      await act(async () => {
+        expect((await callApi('AT-1')).status).toBe(401);
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('token').textContent).toBe('AT-1');
+      expect(screen.getByText(/A different account signed in/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(screen.getByTestId('token').textContent).toBe('AT-1');
+
+      // The first account signing back in is what recovers the page.
+      refreshSpy.mockResolvedValue(token('AT-2'));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+      expect(screen.queryByText(/A different account signed in/)).toBeNull();
+    });
+
+    it('renews without replaying when the account is unknown', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting('AT-2'), null);
+      refreshSpy.mockResolvedValueOnce(token('AT-2', null));
+      await act(async () => {
+        expect((await callApi('AT-1')).status).toBe(401);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+      expect(banner()).toBeNull();
+    });
+
+    it('ignores a late refusal of a token it no longer holds', async () => {
+      let refuse = () => {};
+      const fetchMock = jest.fn((_input: unknown, init?: RequestInit) => {
+        const refused = new Response('{}', { status: 401 });
+        const sent = new Headers(init?.headers).get('Authorization');
+        if (sent === 'Bearer AT-1') return Promise.resolve(refused);
+        return new Promise<Response>((resolve) => {
+          refuse = () => resolve(refused);
+        });
+      });
+      await renderSignedIn(fetchMock);
+      refreshSpy.mockResolvedValueOnce(token('AT-2'));
+      const pending = callApi('AT-1');
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      const nowSpy = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.now() + 600_000);
+      refreshSpy.mockResolvedValueOnce(token('AT-3'));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      nowSpy.mockRestore();
+      expect(screen.getByTestId('token').textContent).toBe('AT-3');
+
+      await act(async () => {
+        refuse();
+        expect((await pending).status).toBe(401);
+      });
+      expect(banner()).toBeNull();
+    });
+
+    it('lets a caller abort while the renewal is pending', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting('AT-2'));
+      let finish = () => {};
+      refreshSpy.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(token('AT-2'));
+        }),
+      );
+      const controller = new AbortController();
+      const outcome = window
+        .fetch('/api/v1/reports', {
+          headers: { Authorization: 'Bearer AT-1' },
+          signal: controller.signal,
+        })
+        .then(
+          () => 'settled',
+          (error: Error) => error.name,
+        );
+      await waitFor(() => {
+        expect(refreshSpy).toHaveBeenCalledTimes(2);
+      });
+      controller.abort();
+      expect(await outcome).toBe('AbortError');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // The renewal itself still completes for everyone else.
+      await act(async () => {
+        finish();
+      });
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
     });
 
     it('leaves requests without a bearer token alone', async () => {

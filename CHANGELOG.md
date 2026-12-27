@@ -21,7 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An expired session shows a banner with a sign-in button instead of page errors** (#471). A request
   refused for an expired token is renewed and sent again where possible, and an overdue renewal is made
   as soon as the computer wakes or reconnects. When the session is over, the page stays as it was until
-  you choose to sign in again.
+  you choose to sign in again. If a different account signs in from another tab, the page asks for a reload
+  rather than continuing as that account.
 
 ## [7.0.0] - 2026-12-24
 

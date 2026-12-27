@@ -8,7 +8,9 @@ import {
 import { installBearerRetry } from 'src/api/bearerRetry';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
-import SessionExpiredBanner from 'src/components/SessionExpiredBanner';
+import SessionExpiredBanner, {
+  type SessionProblem,
+} from 'src/components/SessionExpiredBanner';
 import { currentPath } from 'src/utils/currentPath';
 
 // Module-level dedup of in-flight refreshes. React StrictMode double-mounts
@@ -87,8 +89,8 @@ interface AuthProviderProps {
 function AuthProvider({ children }: AuthProviderProps) {
   const { auth_required, loaded } = useContext(AuthConfigContext);
   const [session, setSession] = useState<{ accessToken: string } | null>(null);
-  // The held token no longer works and could not be renewed.
-  const [expired, setExpired] = useState(false);
+  // Why the held token can no longer be renewed, when it cannot.
+  const [problem, setProblem] = useState<SessionProblem | null>(null);
 
   // The logged-out page is a terminal state, not a session to bootstrap.
   const loggedOut = window.location.pathname === LOGGED_OUT_PATH;
@@ -109,16 +111,20 @@ function AuthProvider({ children }: AuthProviderProps) {
     let failedAttempts = 0;
     let running: Promise<string | null> | null = null;
     // The session as this effect sees it; the state above is for rendering.
-    let held: { token: string; expiresAt: number; refreshAt: number } | null =
-      null;
-    let isExpired = false;
+    let held: {
+      token: string;
+      account: string | null;
+      expiresAt: number;
+      refreshAt: number;
+    } | null = null;
+    let hasProblem = false;
     // The server's Retry-After: no attempt of any kind before this time.
     let notBefore = 0;
 
-    function markExpired(value: boolean): void {
+    function report(value: SessionProblem | null): void {
       if (cancelled) return;
-      isExpired = value;
-      setExpired(value);
+      hasProblem = value !== null;
+      setProblem(value);
     }
 
     function schedule(delay: number): void {
@@ -145,20 +151,34 @@ function AuthProvider({ children }: AuthProviderProps) {
         window.location.assign(authorize_url);
       } catch (loginError) {
         if (cancelled) return;
-        if (isUnavailable(loginError)) {
+        // Any other answer (OIDC not configured) leaves the user on the
+        // loading state; asking again would get the same one.
+        if (
+          isUnavailable(loginError) ||
+          !(loginError instanceof AuthRequestError)
+        ) {
           retryLater(loginError);
         }
-        // Anything else (OIDC not configured, network failure) leaves the
-        // user on the loading state; there is no programmatic recovery.
       }
     }
 
     async function refresh(): Promise<string | null> {
       try {
-        const { access_token, expires_in } = await refreshOnce();
+        const {
+          access_token,
+          expires_in,
+          account = null,
+        } = await refreshOnce();
         if (cancelled) return null;
         failedAttempts = 0;
         notBefore = 0;
+        if (held?.account && account && held.account !== account) {
+          // Another tab signed in as someone else. This page and any draft in
+          // it belong to the first account, so it never takes the new token
+          // (AUTH-005).
+          report('account-changed');
+          return null;
+        }
         const ttl = expires_in ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
         const delay = Math.max(
           REFRESH_LEAD_TIME_FLOOR_MS,
@@ -167,11 +187,12 @@ function AuthProvider({ children }: AuthProviderProps) {
         const now = Date.now();
         held = {
           token: access_token,
+          account,
           expiresAt: now + ttl * 1000,
           refreshAt: now + delay,
         };
         setSession({ accessToken: access_token });
-        markExpired(false);
+        report(null);
         schedule(delay);
         return access_token;
       } catch (error) {
@@ -183,9 +204,9 @@ function AuthProvider({ children }: AuthProviderProps) {
         } else if (error instanceof AuthRequestError && error.status === 401) {
           // The session is over. Leaving is the user's call: the page may
           // hold unsaved work (AUTH-005).
-          markExpired(true);
+          report('expired');
         } else {
-          if (Date.now() >= held.expiresAt) markExpired(true);
+          if (Date.now() >= held.expiresAt) report('expired');
           retryLater(error);
         }
         return null;
@@ -200,26 +221,36 @@ function AuthProvider({ children }: AuthProviderProps) {
     }
 
     // Timers do not run while a machine sleeps, and are throttled in a hidden
-    // tab, so an overdue refresh is made when the page comes back. An expired
-    // session is tried again too: another tab may have signed in.
+    // tab, so an overdue refresh is made when the page comes back. A session
+    // with a problem is tried again too: another tab may have signed in.
     function onWake(): void {
       if (document.visibilityState === 'hidden' || held === null) return;
       const now = Date.now();
-      if ((isExpired || now >= held.refreshAt) && now >= notBefore) {
+      if ((hasProblem || now >= held.refreshAt) && now >= notBefore) {
         void renew();
       }
     }
 
     const removeBearerRetry = installBearerRetry({
       renew: async (rejectedToken) => {
-        if (cancelled || held === null || isExpired) return null;
-        // Renewed since the request was sent.
-        if (rejectedToken !== held.token) return held.token;
-        const token = Date.now() >= notBefore ? await renew() : null;
-        if (token === null) markExpired(true);
-        return token;
+        if (cancelled || held === null || hasProblem) return null;
+        const { account } = held;
+        // Unless it was renewed since the request was sent.
+        if (rejectedToken === held.token) {
+          const token = Date.now() >= notBefore ? await renew() : null;
+          if (token === null) {
+            // renew() reports what it can tell; an outage is not one of those.
+            if (!hasProblem) report('expired');
+            return null;
+          }
+        }
+        // A request is only ever repeated as the account that made it, so not
+        // when the server cannot name the account.
+        return account !== null && account === held.account ? held.token : null;
       },
-      onReplayRejected: () => markExpired(true),
+      onReplayRejected: (token) => {
+        if (token === held?.token) report('expired');
+      },
     });
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
@@ -242,7 +273,7 @@ function AuthProvider({ children }: AuthProviderProps) {
   return (
     <AuthContext.Provider value={{ accessToken, isLoading }}>
       {isLoading ? null : children}
-      {needsSession && expired && <SessionExpiredBanner />}
+      {needsSession && problem && <SessionExpiredBanner problem={problem} />}
     </AuthContext.Provider>
   );
 }

@@ -15,11 +15,14 @@ short-lived access token in memory.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import logging
 import secrets
 import time
 from typing import Annotated
 
+import jwt
 from fastapi import APIRouter, Cookie, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
@@ -44,6 +47,9 @@ class RefreshResponse(BaseModel):
     access_token: str
     expires_in: int | None
     token_type: str
+    # Names the signed-in account: the same for every login by it, different for
+    # any other. None when the session holds no usable ID token.
+    account: str | None = None
 
 
 class LogoutResponse(BaseModel):
@@ -59,6 +65,25 @@ def _b64url(data: bytes) -> str:
 def _generate_pkce_verifier() -> str:
     """Return a high-entropy PKCE code verifier."""
     return _b64url(secrets.token_bytes(64))
+
+
+def _account_key(id_token: str | None) -> str | None:
+    """Return an opaque key for the account an ID token names, or None.
+
+    Only for telling two sessions' accounts apart, never for authorization: the
+    signature is not checked here. Pass tokens from the session cookie or the
+    IDP's own token response only.
+    """
+    if not id_token:
+        return None
+    try:
+        claims = jwt.decode(id_token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return None
+    iss, sub = claims.get("iss"), claims.get("sub")
+    if not isinstance(iss, str) or not isinstance(sub, str) or not iss or not sub:
+        return None
+    return hashlib.sha256(json.dumps([iss, sub]).encode("utf-8")).hexdigest()
 
 
 def _build_callback_url(request: Request) -> str:
@@ -343,6 +368,7 @@ async def auth_refresh(
         access_token=token_response.access_token,
         expires_in=token_response.expires_in,
         token_type=token_response.token_type,
+        account=_account_key(new_payload.id_token),
     )
 
 
