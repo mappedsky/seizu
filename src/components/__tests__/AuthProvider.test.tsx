@@ -1,4 +1,11 @@
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { useContext, type ReactElement } from 'react';
 import * as authClient from 'src/api/authClient';
 import { AuthContext } from 'src/auth.context';
@@ -317,6 +324,180 @@ describe('AuthProvider', () => {
     expect(scheduledDelays).toContain(270_000);
 
     setTimeoutSpy.mockRestore();
+  });
+
+  describe('once a session is held', () => {
+    const originalFetch = window.fetch;
+    const token = (value: string) => ({
+      access_token: value,
+      expires_in: 300,
+      token_type: 'Bearer',
+    });
+    const callApi = (bearer: string) =>
+      window.fetch('/api/v1/reports', {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+    // Answers 401 to every token but the accepted one.
+    const serverAccepting = (accepted: string | null) =>
+      jest.fn(async (_input: unknown, init?: RequestInit) => {
+        const sent = new Headers(init?.headers).get('Authorization');
+        return new Response('{}', {
+          status: sent === `Bearer ${accepted}` ? 200 : 401,
+        });
+      });
+    const banner = () => screen.queryByText(/Your session has expired/);
+
+    async function renderSignedIn(fetchMock = serverAccepting('AT-1')) {
+      window.fetch = fetchMock as unknown as typeof window.fetch;
+      refreshSpy.mockResolvedValueOnce(token('AT-1'));
+      const view = render(
+        <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
+          <AuthProvider>
+            <ChildThatReadsAuth />
+          </AuthProvider>
+        </AuthConfigContext.Provider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('token').textContent).toBe('AT-1');
+      });
+      return { ...view, fetchMock };
+    }
+
+    // `act(async)` never settles under the fake timers the other tests use.
+    beforeEach(() => {
+      jest.useRealTimers();
+    });
+
+    afterEach(() => {
+      cleanup();
+      window.fetch = originalFetch;
+    });
+
+    it('replays a rejected request with a renewed token', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting('AT-2'));
+      refreshSpy.mockResolvedValueOnce(token('AT-2'));
+
+      let res: Response | undefined;
+      await act(async () => {
+        res = await callApi('AT-1');
+      });
+
+      expect(res?.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+      expect(banner()).toBeNull();
+    });
+
+    it('shows the banner over the page when the session is gone', async () => {
+      const assignMock = withMockLocation('http://test/app/reports/abc?x=1');
+      await renderSignedIn(serverAccepting(null));
+      refreshSpy.mockRejectedValue(
+        new authClient.AuthRequestError(401, 'Session expired'),
+      );
+
+      await act(async () => {
+        expect((await callApi('AT-1')).status).toBe(401);
+      });
+
+      expect(banner()).not.toBeNull();
+      expect(screen.getByTestId('token')).toBeTruthy();
+      // Leaving the page is the user's decision.
+      expect(beginLoginSpy).not.toHaveBeenCalled();
+
+      beginLoginSpy.mockResolvedValue({ authorize_url: 'http://idp/a' });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+      await waitFor(() => {
+        expect(assignMock).toHaveBeenCalledWith('http://idp/a');
+      });
+      expect(beginLoginSpy).toHaveBeenCalledWith('/app/reports/abc?x=1');
+    });
+
+    it('says so when sign-in cannot start', async () => {
+      await renderSignedIn(serverAccepting(null));
+      refreshSpy.mockRejectedValue(
+        new authClient.AuthRequestError(401, 'Session expired'),
+      );
+      await act(async () => {
+        await callApi('AT-1');
+      });
+
+      beginLoginSpy.mockRejectedValue(new TypeError('Failed to fetch'));
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+      await waitFor(() => {
+        expect(screen.getByText(/Sign-in is unavailable/)).toBeTruthy();
+      });
+    });
+
+    it('shows the banner when a renewed token is rejected too', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting(null));
+      refreshSpy.mockResolvedValueOnce(token('AT-2'));
+
+      await act(async () => {
+        expect((await callApi('AT-1')).status).toBe(401);
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(banner()).not.toBeNull();
+    });
+
+    it('clears the banner when another tab has signed in', async () => {
+      await renderSignedIn(serverAccepting(null));
+      refreshSpy.mockRejectedValueOnce(
+        new authClient.AuthRequestError(401, 'Session expired'),
+      );
+      await act(async () => {
+        await callApi('AT-1');
+      });
+      expect(banner()).not.toBeNull();
+
+      refreshSpy.mockResolvedValueOnce(token('AT-3'));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      expect(screen.getByTestId('token').textContent).toBe('AT-3');
+      expect(banner()).toBeNull();
+    });
+
+    it('refreshes on wake only when overdue, and keeps retrying a network failure', async () => {
+      await renderSignedIn();
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+      // Asleep past the token's expiry, and awake before the network is.
+      const later = Date.now() + 600_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(later);
+      refreshSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(banner()).not.toBeNull();
+      expect(beginLoginSpy).not.toHaveBeenCalled();
+
+      refreshSpy.mockResolvedValueOnce(token('AT-2'));
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      nowSpy.mockRestore();
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+      expect(banner()).toBeNull();
+    });
+
+    it('leaves requests without a bearer token alone', async () => {
+      const { fetchMock } = await renderSignedIn(serverAccepting(null));
+      expect((await window.fetch('/api/v1/auth/x')).status).toBe(401);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('removes its fetch wrapper on unmount', async () => {
+      const { unmount, fetchMock } = await renderSignedIn();
+      expect(window.fetch).not.toBe(fetchMock);
+      unmount();
+      expect(window.fetch).toBe(fetchMock as unknown as typeof window.fetch);
+    });
   });
 });
 

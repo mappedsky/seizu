@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Chat no longer shows an empty response while the assistant is working.** The `...` placeholder, its
   timestamp and the copy button are gone; the response appears once it has text or details to show.
 
+### Fixed
+
+- **An expired session shows a banner with a sign-in button instead of page errors** (#471). A request
+  refused for an expired token is renewed and sent again where possible, and an overdue renewal is made
+  as soon as the computer wakes or reconnects. When the session is over, the page stays as it was until
+  you choose to sign in again.
+
 ## [7.0.0] - 2026-12-24
 
 Agent Plugins are now the only place skills are kept: skillsets are gone, and

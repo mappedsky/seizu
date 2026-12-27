@@ -5,8 +5,11 @@ import {
   refreshSession,
   type RefreshResponse,
 } from 'src/api/authClient';
+import { installBearerRetry } from 'src/api/bearerRetry';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
+import SessionExpiredBanner from 'src/components/SessionExpiredBanner';
+import { currentPath } from 'src/utils/currentPath';
 
 // Module-level dedup of in-flight refreshes. React StrictMode double-mounts
 // effects in dev, which would fire two /auth/refresh calls in parallel — and
@@ -61,7 +64,7 @@ function isUnavailable(error: unknown): error is AuthRequestError {
   return error instanceof AuthRequestError && error.status === 503;
 }
 
-// Delay before retrying after the nth consecutive 503: the client's own
+// Delay before retrying after the nth consecutive failure: the client's own
 // backoff, exponential from 2s to 60s with +/-20% jitter so clients that
 // failed together do not all retry together, and never sooner than the
 // server's Retry-After, however long that is.
@@ -84,6 +87,8 @@ interface AuthProviderProps {
 function AuthProvider({ children }: AuthProviderProps) {
   const { auth_required, loaded } = useContext(AuthConfigContext);
   const [session, setSession] = useState<{ accessToken: string } | null>(null);
+  // The held token no longer works and could not be renewed.
+  const [expired, setExpired] = useState(false);
 
   // The logged-out page is a terminal state, not a session to bootstrap.
   const loggedOut = window.location.pathname === LOGGED_OUT_PATH;
@@ -101,65 +106,134 @@ function AuthProvider({ children }: AuthProviderProps) {
 
     let cancelled = false;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    let unavailableAttempts = 0;
+    let failedAttempts = 0;
+    let running: Promise<string | null> | null = null;
+    // The session as this effect sees it; the state above is for rendering.
+    let held: { token: string; expiresAt: number; refreshAt: number } | null =
+      null;
+    let isExpired = false;
+    // The server's Retry-After: no attempt of any kind before this time.
+    let notBefore = 0;
 
-    // A 503 from /auth/refresh or /auth/login means the server could not
-    // reach a service it needs (the identity provider, the key service). The
-    // session cookie is kept, so retry rather than starting a login, and keep
-    // any access token already held meanwhile.
-    function retryLater(error: AuthRequestError): void {
-      unavailableAttempts += 1;
-      refreshTimer = setTimeout(
-        () => {
-          void tick();
-        },
-        unavailableRetryDelayMs(unavailableAttempts, error.retryAfterSeconds),
-      );
+    function markExpired(value: boolean): void {
+      if (cancelled) return;
+      isExpired = value;
+      setExpired(value);
     }
 
-    async function tick(): Promise<void> {
+    function schedule(delay: number): void {
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void renew();
+      }, delay);
+    }
+
+    // The session cookie may still be good (the server or a service it needs
+    // could not be reached), so keep trying, and keep any access token already
+    // held meanwhile.
+    function retryLater(error: unknown): void {
+      const retryAfterSeconds =
+        error instanceof AuthRequestError ? error.retryAfterSeconds : null;
+      failedAttempts += 1;
+      notBefore = Date.now() + (retryAfterSeconds ?? 0) * 1000;
+      schedule(unavailableRetryDelayMs(failedAttempts, retryAfterSeconds));
+    }
+
+    async function startLogin(): Promise<void> {
+      try {
+        const { authorize_url } = await beginLogin(currentPath());
+        window.location.assign(authorize_url);
+      } catch (loginError) {
+        if (cancelled) return;
+        if (isUnavailable(loginError)) {
+          retryLater(loginError);
+        }
+        // Anything else (OIDC not configured, network failure) leaves the
+        // user on the loading state; there is no programmatic recovery.
+      }
+    }
+
+    async function refresh(): Promise<string | null> {
       try {
         const { access_token, expires_in } = await refreshOnce();
-        if (cancelled) return;
-        unavailableAttempts = 0;
-        setSession({ accessToken: access_token });
+        if (cancelled) return null;
+        failedAttempts = 0;
+        notBefore = 0;
         const ttl = expires_in ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
         const delay = Math.max(
           REFRESH_LEAD_TIME_FLOOR_MS,
           (ttl - REFRESH_LEAD_TIME_SECONDS) * 1000,
         );
-        refreshTimer = setTimeout(() => {
-          void tick();
-        }, delay);
+        const now = Date.now();
+        held = {
+          token: access_token,
+          expiresAt: now + ttl * 1000,
+          refreshAt: now + delay,
+        };
+        setSession({ accessToken: access_token });
+        markExpired(false);
+        schedule(delay);
+        return access_token;
       } catch (error) {
-        if (cancelled) return;
-        if (isUnavailable(error)) {
+        if (cancelled) return null;
+        if (held === null) {
+          // Nothing is on screen yet, so there is nothing to lose by leaving.
+          if (isUnavailable(error)) retryLater(error);
+          else await startLogin();
+        } else if (error instanceof AuthRequestError && error.status === 401) {
+          // The session is over. Leaving is the user's call: the page may
+          // hold unsaved work (AUTH-005).
+          markExpired(true);
+        } else {
+          if (Date.now() >= held.expiresAt) markExpired(true);
           retryLater(error);
-          return;
         }
-        const returnTo =
-          window.location.pathname +
-          window.location.search +
-          window.location.hash;
-        try {
-          const { authorize_url } = await beginLogin(returnTo);
-          window.location.assign(authorize_url);
-        } catch (loginError) {
-          if (cancelled) return;
-          if (isUnavailable(loginError)) {
-            retryLater(loginError);
-          }
-          // Anything else (OIDC not configured, network failure) leaves the
-          // user on the loading state; there is no programmatic recovery.
-        }
+        return null;
       }
     }
 
-    void tick();
+    function renew(): Promise<string | null> {
+      running ??= refresh().finally(() => {
+        running = null;
+      });
+      return running;
+    }
+
+    // Timers do not run while a machine sleeps, and are throttled in a hidden
+    // tab, so an overdue refresh is made when the page comes back. An expired
+    // session is tried again too: another tab may have signed in.
+    function onWake(): void {
+      if (document.visibilityState === 'hidden' || held === null) return;
+      const now = Date.now();
+      if ((isExpired || now >= held.refreshAt) && now >= notBefore) {
+        void renew();
+      }
+    }
+
+    const removeBearerRetry = installBearerRetry({
+      renew: async (rejectedToken) => {
+        if (cancelled || held === null || isExpired) return null;
+        // Renewed since the request was sent.
+        if (rejectedToken !== held.token) return held.token;
+        const token = Date.now() >= notBefore ? await renew() : null;
+        if (token === null) markExpired(true);
+        return token;
+      },
+      onReplayRejected: () => markExpired(true),
+    });
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+
+    void renew();
 
     return () => {
       cancelled = true;
       if (refreshTimer !== null) clearTimeout(refreshTimer);
+      removeBearerRetry();
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
     };
   }, [needsSession]);
 
@@ -168,6 +242,7 @@ function AuthProvider({ children }: AuthProviderProps) {
   return (
     <AuthContext.Provider value={{ accessToken, isLoading }}>
       {isLoading ? null : children}
+      {needsSession && expired && <SessionExpiredBanner />}
     </AuthContext.Provider>
   );
 }
