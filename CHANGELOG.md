@@ -23,6 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as soon as the computer wakes or reconnects. When the session is over, the page stays as it was until
   you choose to sign in again. If a different account signs in from another tab, the page asks for a reload
   rather than continuing as that account.
+- **Opening Seizu without a session shows a sign-in page** instead of going straight to the identity provider.
+- **A sign-in left waiting at the identity provider no longer ends in `Missing OAuth state cookie`.** It can be
+  finished for up to an hour instead of five minutes, and after that you get a page with a sign-in button.
 
 ## [7.0.0] - 2026-12-24
 

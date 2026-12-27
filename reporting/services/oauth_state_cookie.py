@@ -35,7 +35,8 @@ _GCM_TAG_BYTES = encryption.TAG_BYTES
 _AAD = b"seizu-oauth-state-v1"
 
 STATE_COOKIE_NAME = "seizu_oauth_state"
-STATE_COOKIE_MAX_AGE_SECONDS = 5 * 60
+# How long a user may take at the IDP's login page and still complete the login.
+STATE_COOKIE_MAX_AGE_SECONDS = 60 * 60
 
 
 class OAuthStateCookieError(ValueError):

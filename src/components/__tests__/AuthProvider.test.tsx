@@ -139,14 +139,16 @@ describe('AuthProvider', () => {
     expect(beginLoginSpy).not.toHaveBeenCalled();
   });
 
-  it('redirects to the IDP authorize URL when refresh fails', async () => {
+  it('offers a login on the first load rather than leaving for it', async () => {
     const assignMock = withMockLocation('http://test/reports/abc?x=1');
     refreshSpy.mockRejectedValue(
       new authClient.AuthRequestError(401, 'Session expired'),
     );
-    beginLoginSpy.mockResolvedValue({
-      authorize_url: 'http://idp/authorize?state=xyz',
-    });
+    beginLoginSpy
+      .mockRejectedValueOnce(
+        new authClient.AuthRequestError(503, 'OIDC provider unavailable'),
+      )
+      .mockResolvedValue({ authorize_url: 'http://idp/authorize?state=xyz' });
 
     render(
       <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
@@ -156,12 +158,44 @@ describe('AuthProvider', () => {
       </AuthConfigContext.Provider>,
     );
 
-    await waitFor(() => {
-      expect(beginLoginSpy).toHaveBeenCalledWith('/reports/abc?x=1');
-    });
+    const button = await screen.findByRole('button', { name: 'Sign in' });
+    expect(screen.queryByTestId('token')).toBeNull();
+    expect(beginLoginSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    await screen.findByText(/Sign-in is unavailable/);
+    expect(assignMock).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
     await waitFor(() => {
       expect(assignMock).toHaveBeenCalledWith('http://idp/authorize?state=xyz');
     });
+    expect(beginLoginSpy).toHaveBeenLastCalledWith('/reports/abc?x=1');
+  });
+
+  it('leaves the sign-in page when another tab has signed in', async () => {
+    refreshSpy.mockRejectedValueOnce(
+      new authClient.AuthRequestError(401, 'No session'),
+    );
+    render(
+      <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
+        <AuthProvider>
+          <ChildThatReadsAuth />
+        </AuthProvider>
+      </AuthConfigContext.Provider>,
+    );
+    await screen.findByRole('button', { name: 'Sign in' });
+
+    refreshSpy.mockResolvedValueOnce({
+      access_token: 'AT-1',
+      expires_in: 300,
+      token_type: 'Bearer',
+    });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(screen.getByTestId('token').textContent).toBe('AT-1');
+    });
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
   });
 
   it('retries a 503 refresh instead of starting a login', async () => {
@@ -207,44 +241,14 @@ describe('AuthProvider', () => {
     randomSpy.mockRestore();
   });
 
-  it('retries when the login endpoint answers 503', async () => {
-    const randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0.5);
-    const assignMock = withMockLocation('http://test/reports/abc');
-    refreshSpy.mockRejectedValue(
-      new authClient.AuthRequestError(401, 'No session'),
-    );
-    beginLoginSpy
-      .mockRejectedValueOnce(
-        new authClient.AuthRequestError(503, 'OIDC provider unavailable'),
-      )
-      .mockResolvedValue({ authorize_url: 'http://idp/authorize?state=1' });
-
-    render(
-      <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
-        <AuthProvider>
-          <ChildThatReadsAuth />
-        </AuthProvider>
-      </AuthConfigContext.Provider>,
-    );
-
-    await waitFor(
-      () => {
-        expect(assignMock).toHaveBeenCalledWith('http://idp/authorize?state=1');
-      },
-      { timeout: 10_000 },
-    );
-    expect(beginLoginSpy).toHaveBeenCalledTimes(2);
-
-    randomSpy.mockRestore();
-  });
-
-  it('retries when the login request cannot reach the server', async () => {
-    const assignMock = withMockLocation('http://test/reports/abc');
-    refreshSpy.mockRejectedValue(new TypeError('Failed to fetch'));
-    beginLoginSpy
+  it('retries a first load that cannot reach the server', async () => {
+    refreshSpy
       .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockResolvedValue({ authorize_url: 'http://idp/authorize?state=1' });
-
+      .mockResolvedValue({
+        access_token: 'AT-1',
+        expires_in: 300,
+        token_type: 'Bearer',
+      });
     render(
       <AuthConfigContext.Provider value={AUTH_CONFIG_REQUIRED}>
         <AuthProvider>
@@ -252,14 +256,13 @@ describe('AuthProvider', () => {
         </AuthProvider>
       </AuthConfigContext.Provider>,
     );
-
     await waitFor(
       () => {
-        expect(assignMock).toHaveBeenCalledWith('http://idp/authorize?state=1');
+        expect(screen.getByTestId('token').textContent).toBe('AT-1');
       },
       { timeout: 10_000 },
     );
-    expect(beginLoginSpy).toHaveBeenCalledTimes(2);
+    expect(beginLoginSpy).not.toHaveBeenCalled();
   });
 
   it('does not auto-start login on the logged-out page', async () => {

@@ -1,7 +1,6 @@
-import { useState } from 'react';
 import { Alert, Button, Snackbar } from '@mui/material';
-import { beginLogin } from 'src/api/authClient';
 import { DASHBOARD_NAVBAR_HEIGHT } from 'src/components/dashboardLayoutConstants';
+import { SIGN_IN_UNAVAILABLE, useSignIn } from 'src/hooks/useSignIn';
 import { currentPath } from 'src/utils/currentPath';
 
 export type SessionProblem = 'expired' | 'account-changed';
@@ -10,21 +9,7 @@ export type SessionProblem = 'expired' | 'account-changed';
  *  as it was, and offers the way on: a login that returns to it, or a reload
  *  as the account another tab signed in with. */
 function SessionExpiredBanner({ problem }: { problem: SessionProblem }) {
-  const [signingIn, setSigningIn] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  const signIn = async () => {
-    setSigningIn(true);
-    setFailed(false);
-    try {
-      const { authorize_url } = await beginLogin(currentPath());
-      window.location.assign(authorize_url);
-    } catch {
-      setFailed(true);
-      setSigningIn(false);
-    }
-  };
-
+  const { signIn, signingIn, failed } = useSignIn();
   const accountChanged = problem === 'account-changed';
   let message =
     'Your session has expired. Copy any unsaved changes, then sign in again to continue.';
@@ -32,7 +17,7 @@ function SessionExpiredBanner({ problem }: { problem: SessionProblem }) {
     message =
       'A different account signed in from another tab. Copy any unsaved changes, then reload to continue as that account.';
   } else if (failed) {
-    message = 'Sign-in is unavailable right now. Try again in a moment.';
+    message = SIGN_IN_UNAVAILABLE;
   }
 
   return (
@@ -50,7 +35,9 @@ function SessionExpiredBanner({ problem }: { problem: SessionProblem }) {
             size="small"
             disabled={signingIn}
             onClick={() =>
-              accountChanged ? window.location.reload() : void signIn()
+              accountChanged
+                ? window.location.reload()
+                : void signIn(currentPath())
             }
             sx={{ whiteSpace: 'nowrap' }}
           >

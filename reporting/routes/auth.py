@@ -241,17 +241,18 @@ async def auth_callback(
         return _callback_error_response("Missing code or state")
 
     if not seizu_oauth_state:
-        return _callback_error_response("Missing OAuth state cookie")
+        logger.info("OAuth callback without a state cookie")
+        return _login_interrupted_response()
 
     try:
         state_payload = await oauth_state_cookie.decrypt(seizu_oauth_state)
     except oauth_state_cookie.OAuthStateCookieError as exc:
         logger.warning("Invalid state cookie on callback: %s", exc)
-        return _callback_error_response("Invalid OAuth state")
+        return _login_interrupted_response()
 
     if not secrets.compare_digest(state_payload.state, state):
         logger.warning("State mismatch on OAuth callback")
-        return _callback_error_response("OAuth state mismatch")
+        return _login_interrupted_response()
 
     try:
         token_response = await oauth_client.exchange_code(
@@ -310,6 +311,18 @@ def _unauthenticated_response(detail: str, *, clear_cookie: bool) -> JSONRespons
     response = JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"error": detail})
     if clear_cookie:
         _clear_session_cookie(response)
+    return response
+
+
+def _login_interrupted_response() -> RedirectResponse:
+    """Send the browser to a page that offers a new login.
+
+    For a callback that matches no login in progress: it expired, or another
+    tab's replaced it. The page must not start the login itself, or a browser
+    that refuses the state cookie would loop through the IDP (AUTH-006).
+    """
+    response = RedirectResponse(url="/logged-out?login=interrupted", status_code=status.HTTP_302_FOUND)
+    _clear_state_cookie(response)
     return response
 
 

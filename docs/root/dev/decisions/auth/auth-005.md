@@ -3,15 +3,17 @@
 **Applies to:** `src/components/AuthProvider.tsx`, `src/api/bearerRetry.ts`,
 `src/components/SessionExpiredBanner.tsx`, `reporting/routes/auth.py`
 
-Once the app holds a session, losing it shows a banner whose button starts the
-login. Only the first load, with nothing on screen yet, redirects by itself.
+The app never leaves for the identity provider by itself. Losing a session
+shows a banner whose button starts the login; a first load without one shows
+`src/components/SignInPage.tsx`, as there is no page to put a banner over.
 An API request answered 401 is replayed once with a renewed token, and the
 banner appears when that is not possible. Any refresh failure other than a 401
 is retried, because the session cookie may still be good.
 
 **Why not redirect automatically:** the refresh runs on a timer, so the
 redirect would land while someone is editing a report or writing a message, and
-take the unsaved work with it.
+take the unsaved work with it. On a first load there is no work to lose, but the
+redirect left a login open in tabs nobody was looking at (AUTH-006).
 
 **Why a wrapper around `window.fetch`:** the API is called with plain `fetch`
 from around thirty modules, each reading its own errors. A shared helper would

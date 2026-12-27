@@ -1,7 +1,6 @@
 import { ReactNode, useState, useEffect, useContext } from 'react';
 import {
   AuthRequestError,
-  beginLogin,
   refreshSession,
   type RefreshResponse,
 } from 'src/api/authClient';
@@ -11,6 +10,7 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import SessionExpiredBanner, {
   type SessionProblem,
 } from 'src/components/SessionExpiredBanner';
+import SignInPage from 'src/components/SignInPage';
 import { currentPath } from 'src/utils/currentPath';
 
 // Module-level dedup of in-flight refreshes. React StrictMode double-mounts
@@ -61,10 +61,6 @@ const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 300;
 const LOGGED_OUT_PATH = '/logged-out';
 const UNAVAILABLE_RETRY_BASE_MS = 2_000;
 const UNAVAILABLE_RETRY_MAX_MS = 60_000;
-
-function isUnavailable(error: unknown): error is AuthRequestError {
-  return error instanceof AuthRequestError && error.status === 503;
-}
 
 // Delay before retrying after the nth consecutive failure: the client's own
 // backoff, exponential from 2s to 60s with +/-20% jitter so clients that
@@ -145,23 +141,6 @@ function AuthProvider({ children }: AuthProviderProps) {
       schedule(unavailableRetryDelayMs(failedAttempts, retryAfterSeconds));
     }
 
-    async function startLogin(): Promise<void> {
-      try {
-        const { authorize_url } = await beginLogin(currentPath());
-        window.location.assign(authorize_url);
-      } catch (loginError) {
-        if (cancelled) return;
-        // Any other answer (OIDC not configured) leaves the user on the
-        // loading state; asking again would get the same one.
-        if (
-          isUnavailable(loginError) ||
-          !(loginError instanceof AuthRequestError)
-        ) {
-          retryLater(loginError);
-        }
-      }
-    }
-
     async function refresh(): Promise<string | null> {
       try {
         const {
@@ -197,16 +176,12 @@ function AuthProvider({ children }: AuthProviderProps) {
         return access_token;
       } catch (error) {
         if (cancelled) return null;
-        if (held === null) {
-          // Nothing is on screen yet, so there is nothing to lose by leaving.
-          if (isUnavailable(error)) retryLater(error);
-          else await startLogin();
-        } else if (error instanceof AuthRequestError && error.status === 401) {
-          // The session is over. Leaving is the user's call: the page may
-          // hold unsaved work (AUTH-005).
+        if (error instanceof AuthRequestError && error.status === 401) {
+          // There is no session. Leaving for the login is the user's call
+          // (AUTH-005).
           report('expired');
         } else {
-          if (Date.now() >= held.expiresAt) report('expired');
+          if (held !== null && Date.now() >= held.expiresAt) report('expired');
           retryLater(error);
         }
         return null;
@@ -224,9 +199,10 @@ function AuthProvider({ children }: AuthProviderProps) {
     // tab, so an overdue refresh is made when the page comes back. A session
     // with a problem is tried again too: another tab may have signed in.
     function onWake(): void {
-      if (document.visibilityState === 'hidden' || held === null) return;
+      if (document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if ((hasProblem || now >= held.refreshAt) && now >= notBefore) {
+      const due = hasProblem || (held !== null && now >= held.refreshAt);
+      if (due && now >= notBefore) {
         void renew();
       }
     }
@@ -273,7 +249,17 @@ function AuthProvider({ children }: AuthProviderProps) {
   return (
     <AuthContext.Provider value={{ accessToken, isLoading }}>
       {isLoading ? null : children}
-      {needsSession && problem && <SessionExpiredBanner problem={problem} />}
+      {needsSession && session && problem && (
+        <SessionExpiredBanner problem={problem} />
+      )}
+      {needsSession && !session && problem && (
+        <SignInPage
+          documentTitle="Sign in | Seizu"
+          title="Sign in to Seizu"
+          message="You are not signed in, or your session has expired."
+          returnTo={currentPath}
+        />
+      )}
     </AuthContext.Provider>
   );
 }

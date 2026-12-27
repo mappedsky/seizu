@@ -133,7 +133,21 @@ async def test_callback_rejects_missing_state_cookie(mocker):
     app = cached_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "s"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
+
+
+async def test_callback_treats_an_expired_state_cookie_as_interrupted(mocker):
+    state_payload = oauth_state_cookie.OAuthStatePayload(
+        state="s", verifier="v", return_to="/", exp=int(time.time()) - 1, nonce="nonce-1"
+    )
+    async with AsyncClient(transport=ASGITransport(app=cached_app()), base_url="http://test") as client:
+        client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
+        resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "s"})
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
 
 
 async def test_callback_clears_state_cookie_on_error(mocker):
@@ -149,7 +163,9 @@ async def test_callback_clears_state_cookie_on_error(mocker):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "wrong-state"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
     set_cookie = resp.headers.get("set-cookie", "")
     assert f"{oauth_state_cookie.STATE_COOKIE_NAME}=" in set_cookie
     assert "Max-Age=0" in set_cookie or "expires=" in set_cookie.lower()
@@ -194,7 +210,9 @@ async def test_callback_rejects_state_mismatch(mocker):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "wrong-state"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
 
 
 async def test_callback_exchanges_code_sets_session_cookie_and_redirects(mocker):

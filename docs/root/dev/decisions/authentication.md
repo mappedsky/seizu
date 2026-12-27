@@ -15,6 +15,7 @@ Primary code: `reporting/authnz/__init__.py`, `reporting/services/oauth_client.p
 | [AUTH-003](auth/auth-003.md) | Optional local services reuse Authentik without reusing Seizu's client — superseded by AUTH-004 |
 | [AUTH-004](auth/auth-004.md) | The local MCP gateway is Pomerium, with its own Authentik clients |
 | [AUTH-005](auth/auth-005.md) | An expired session is announced over the page, not navigated away from |
+| [AUTH-006](auth/auth-006.md) | A login the callback cannot match ends on a page, not in a retry |
 <!-- /decision-index -->
 
 ```{toctree}
