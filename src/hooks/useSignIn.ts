@@ -24,6 +24,8 @@ export function useSignIn(): {
         ? (await beginLogin(returnTo)).authorize_url
         : returnTo;
       window.location.assign(target);
+      // Still here if the user cancels leaving a page with unsaved changes.
+      setSigningIn(false);
     } catch {
       setFailed(true);
       setSigningIn(false);

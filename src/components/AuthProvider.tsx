@@ -113,6 +113,9 @@ function AuthProvider({ children }: AuthProviderProps) {
       expiresAt: number;
       refreshAt: number;
     } | null = null;
+    // The account this page was opened as, fixed by its first token: null when
+    // the server could not name it, undefined before there is one.
+    let pageAccount: string | null | undefined;
     let hasProblem = false;
     // The server's Retry-After: no attempt of any kind before this time.
     let notBefore = 0;
@@ -151,13 +154,14 @@ function AuthProvider({ children }: AuthProviderProps) {
         if (cancelled) return null;
         failedAttempts = 0;
         notBefore = 0;
-        if (held?.account && account && held.account !== account) {
+        if (pageAccount && account && pageAccount !== account) {
           // Another tab signed in as someone else. This page and any draft in
           // it belong to the first account, so it never takes the new token
           // (AUTH-005).
           report('account-changed');
           return null;
         }
+        if (pageAccount === undefined) pageAccount = account;
         const ttl = expires_in ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
         const delay = Math.max(
           REFRESH_LEAD_TIME_FLOOR_MS,
@@ -210,7 +214,6 @@ function AuthProvider({ children }: AuthProviderProps) {
     const removeBearerRetry = installBearerRetry({
       renew: async (rejectedToken) => {
         if (cancelled || held === null || hasProblem) return null;
-        const { account } = held;
         // Unless it was renewed since the request was sent.
         if (rejectedToken === held.token) {
           const token = Date.now() >= notBefore ? await renew() : null;
@@ -221,8 +224,8 @@ function AuthProvider({ children }: AuthProviderProps) {
           }
         }
         // A request is only ever repeated as the account that made it, so not
-        // when the server cannot name the account.
-        return account !== null && account === held.account ? held.token : null;
+        // when the server could not name that one or this one.
+        return pageAccount && pageAccount === held.account ? held.token : null;
       },
       onReplayRejected: (token) => {
         if (token === held?.token) report('expired');

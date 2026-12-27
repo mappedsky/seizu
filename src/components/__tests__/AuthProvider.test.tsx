@@ -441,6 +441,14 @@ describe('AuthProvider', () => {
         expect(assignMock).toHaveBeenCalledWith('http://idp/a');
       });
       expect(beginLoginSpy).toHaveBeenCalledWith('/app/reports/abc?x=1');
+      // Usable again, as leaving the page can be cancelled.
+      await waitFor(() => {
+        expect(
+          screen
+            .getByRole('button', { name: 'Sign in again' })
+            .hasAttribute('disabled'),
+        ).toBe(false);
+      });
     });
 
     it('says so when sign-in cannot start', async () => {
@@ -552,6 +560,49 @@ describe('AuthProvider', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('token').textContent).toBe('AT-2');
       expect(banner()).toBeNull();
+    });
+
+    const wakeOverdue = async (aheadMs = 600_000) => {
+      const nowSpy = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.now() + aheadMs);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      nowSpy.mockRestore();
+    };
+
+    it('does not replay a request made before the account was known', async () => {
+      let refuse = () => {};
+      const fetchMock = jest.fn(
+        (_input: unknown, _init?: RequestInit) =>
+          new Promise<Response>((resolve) => {
+            refuse = () => resolve(new Response('{}', { status: 401 }));
+          }),
+      );
+      await renderSignedIn(fetchMock, null);
+      const pending = callApi('AT-1');
+      refreshSpy.mockResolvedValueOnce(token('AT-BOB', 'bob'));
+      await wakeOverdue();
+      expect(screen.getByTestId('token').textContent).toBe('AT-BOB');
+
+      await act(async () => {
+        refuse();
+        expect((await pending).status).toBe(401);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('remembers its account across a refresh that does not name one', async () => {
+      await renderSignedIn();
+      refreshSpy.mockResolvedValueOnce(token('AT-2', null));
+      await wakeOverdue();
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+
+      refreshSpy.mockResolvedValueOnce(token('AT-BOB', 'bob'));
+      await wakeOverdue(1_200_000);
+      expect(screen.getByTestId('token').textContent).toBe('AT-2');
+      expect(screen.getByText(/A different account signed in/)).toBeTruthy();
     });
 
     it('ignores a late refusal of a token it no longer holds', async () => {
