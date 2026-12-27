@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<server>`, and the skill editor no longer asks for the entry. A skill that was hidden only for want of
   one appears to users who have its tools, and its saved `undeclared_mcp_server` warning is no longer shown.
   `lax` and `strict` still need the entry.
+- **Chat no longer shows an empty response while the assistant is working.** The `...` placeholder, its
+  timestamp and the copy button are gone; the response appears once it has text or details to show.
 
 ## [7.0.0] - 2026-12-24
 
