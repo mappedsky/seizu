@@ -14,6 +14,8 @@ export interface RefreshResponse {
   access_token: string;
   expires_in: number | null;
   token_type: string;
+  // The same for every login by one account; null when the server cannot tell.
+  account?: string | null;
 }
 
 export interface LogoutResponse {

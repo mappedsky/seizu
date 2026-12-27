@@ -1,12 +1,17 @@
 import { ReactNode, useState, useEffect, useContext } from 'react';
 import {
   AuthRequestError,
-  beginLogin,
   refreshSession,
   type RefreshResponse,
 } from 'src/api/authClient';
+import { installBearerRetry } from 'src/api/bearerRetry';
 import { AuthContext } from 'src/auth.context';
 import { AuthConfigContext } from 'src/authConfig.context';
+import SessionExpiredBanner, {
+  type SessionProblem,
+} from 'src/components/SessionExpiredBanner';
+import SignInPage from 'src/components/SignInPage';
+import { currentPath } from 'src/utils/currentPath';
 
 // Module-level dedup of in-flight refreshes. React StrictMode double-mounts
 // effects in dev, which would fire two /auth/refresh calls in parallel — and
@@ -57,11 +62,7 @@ const LOGGED_OUT_PATH = '/logged-out';
 const UNAVAILABLE_RETRY_BASE_MS = 2_000;
 const UNAVAILABLE_RETRY_MAX_MS = 60_000;
 
-function isUnavailable(error: unknown): error is AuthRequestError {
-  return error instanceof AuthRequestError && error.status === 503;
-}
-
-// Delay before retrying after the nth consecutive 503: the client's own
+// Delay before retrying after the nth consecutive failure: the client's own
 // backoff, exponential from 2s to 60s with +/-20% jitter so clients that
 // failed together do not all retry together, and never sooner than the
 // server's Retry-After, however long that is.
@@ -84,6 +85,8 @@ interface AuthProviderProps {
 function AuthProvider({ children }: AuthProviderProps) {
   const { auth_required, loaded } = useContext(AuthConfigContext);
   const [session, setSession] = useState<{ accessToken: string } | null>(null);
+  // Why the held token can no longer be renewed, when it cannot.
+  const [problem, setProblem] = useState<SessionProblem | null>(null);
 
   // The logged-out page is a terminal state, not a session to bootstrap.
   const loggedOut = window.location.pathname === LOGGED_OUT_PATH;
@@ -101,65 +104,146 @@ function AuthProvider({ children }: AuthProviderProps) {
 
     let cancelled = false;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    let unavailableAttempts = 0;
+    let failedAttempts = 0;
+    let running: Promise<string | null> | null = null;
+    // The session as this effect sees it; the state above is for rendering.
+    let held: {
+      token: string;
+      account: string | null;
+      expiresAt: number;
+      refreshAt: number;
+    } | null = null;
+    // The account this page was opened as, fixed by its first token: null when
+    // the server could not name it, undefined before there is one.
+    let pageAccount: string | null | undefined;
+    let hasProblem = false;
+    // The server's Retry-After: no attempt of any kind before this time.
+    let notBefore = 0;
 
-    // A 503 from /auth/refresh or /auth/login means the server could not
-    // reach a service it needs (the identity provider, the key service). The
-    // session cookie is kept, so retry rather than starting a login, and keep
-    // any access token already held meanwhile.
-    function retryLater(error: AuthRequestError): void {
-      unavailableAttempts += 1;
-      refreshTimer = setTimeout(
-        () => {
-          void tick();
-        },
-        unavailableRetryDelayMs(unavailableAttempts, error.retryAfterSeconds),
-      );
+    function report(value: SessionProblem | null): void {
+      if (cancelled) return;
+      hasProblem = value !== null;
+      setProblem(value);
     }
 
-    async function tick(): Promise<void> {
+    function schedule(delay: number): void {
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void renew();
+      }, delay);
+    }
+
+    // The session cookie may still be good (the server or a service it needs
+    // could not be reached), so keep trying, and keep any access token already
+    // held meanwhile.
+    function retryLater(error: unknown): void {
+      const retryAfterSeconds =
+        error instanceof AuthRequestError ? error.retryAfterSeconds : null;
+      failedAttempts += 1;
+      notBefore = Date.now() + (retryAfterSeconds ?? 0) * 1000;
+      schedule(unavailableRetryDelayMs(failedAttempts, retryAfterSeconds));
+    }
+
+    async function refresh(): Promise<string | null> {
       try {
-        const { access_token, expires_in } = await refreshOnce();
-        if (cancelled) return;
-        unavailableAttempts = 0;
-        setSession({ accessToken: access_token });
+        const {
+          access_token,
+          expires_in,
+          account = null,
+        } = await refreshOnce();
+        if (cancelled) return null;
+        failedAttempts = 0;
+        notBefore = 0;
+        if (pageAccount && account && pageAccount !== account) {
+          // Another tab signed in as someone else. This page and any draft in
+          // it belong to the first account, so it never takes the new token
+          // (AUTH-005).
+          report('account-changed');
+          return null;
+        }
+        if (pageAccount === undefined) pageAccount = account;
         const ttl = expires_in ?? DEFAULT_ACCESS_TOKEN_TTL_SECONDS;
         const delay = Math.max(
           REFRESH_LEAD_TIME_FLOOR_MS,
           (ttl - REFRESH_LEAD_TIME_SECONDS) * 1000,
         );
-        refreshTimer = setTimeout(() => {
-          void tick();
-        }, delay);
+        const now = Date.now();
+        held = {
+          token: access_token,
+          account,
+          expiresAt: now + ttl * 1000,
+          refreshAt: now + delay,
+        };
+        setSession({ accessToken: access_token });
+        report(null);
+        schedule(delay);
+        return access_token;
       } catch (error) {
-        if (cancelled) return;
-        if (isUnavailable(error)) {
+        if (cancelled) return null;
+        if (error instanceof AuthRequestError && error.status === 401) {
+          // There is no session. Leaving for the login is the user's call
+          // (AUTH-005).
+          report('expired');
+        } else {
+          if (held !== null && Date.now() >= held.expiresAt) report('expired');
           retryLater(error);
-          return;
         }
-        const returnTo =
-          window.location.pathname +
-          window.location.search +
-          window.location.hash;
-        try {
-          const { authorize_url } = await beginLogin(returnTo);
-          window.location.assign(authorize_url);
-        } catch (loginError) {
-          if (cancelled) return;
-          if (isUnavailable(loginError)) {
-            retryLater(loginError);
-          }
-          // Anything else (OIDC not configured, network failure) leaves the
-          // user on the loading state; there is no programmatic recovery.
-        }
+        return null;
       }
     }
 
-    void tick();
+    function renew(): Promise<string | null> {
+      running ??= refresh().finally(() => {
+        running = null;
+      });
+      return running;
+    }
+
+    // Timers do not run while a machine sleeps, and are throttled in a hidden
+    // tab, so an overdue refresh is made when the page comes back. A session
+    // with a problem is tried again too: another tab may have signed in.
+    function onWake(): void {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const due = hasProblem || (held !== null && now >= held.refreshAt);
+      if (due && now >= notBefore) {
+        void renew();
+      }
+    }
+
+    const removeBearerRetry = installBearerRetry({
+      renew: async (rejectedToken) => {
+        if (cancelled || held === null || hasProblem) return null;
+        // Unless it was renewed since the request was sent.
+        if (rejectedToken === held.token) {
+          const token = Date.now() >= notBefore ? await renew() : null;
+          if (token === null) {
+            // renew() reports what it can tell; an outage is not one of those.
+            if (!hasProblem) report('expired');
+            return null;
+          }
+        }
+        // A request is only ever repeated as the account that made it, so not
+        // when the server could not name that one or this one.
+        return pageAccount && pageAccount === held.account ? held.token : null;
+      },
+      onReplayRejected: (token) => {
+        if (token === held?.token) report('expired');
+      },
+    });
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+
+    void renew();
 
     return () => {
       cancelled = true;
       if (refreshTimer !== null) clearTimeout(refreshTimer);
+      removeBearerRetry();
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
     };
   }, [needsSession]);
 
@@ -168,6 +252,17 @@ function AuthProvider({ children }: AuthProviderProps) {
   return (
     <AuthContext.Provider value={{ accessToken, isLoading }}>
       {isLoading ? null : children}
+      {needsSession && session && problem && (
+        <SessionExpiredBanner problem={problem} />
+      )}
+      {needsSession && !session && problem && (
+        <SignInPage
+          documentTitle="Sign in | Seizu"
+          title="Sign in to Seizu"
+          message="You are not signed in, or your session has expired."
+          returnTo={currentPath}
+        />
+      )}
     </AuthContext.Provider>
   );
 }

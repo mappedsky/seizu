@@ -3773,6 +3773,8 @@ export interface components {
             expires_in: number | null;
             /** Token Type */
             token_type: string;
+            /** Account */
+            account?: string | null;
         };
         /**
          * RemediationEvent

@@ -3,6 +3,7 @@ import os
 import time
 from unittest.mock import AsyncMock
 
+import jwt
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -132,7 +133,21 @@ async def test_callback_rejects_missing_state_cookie(mocker):
     app = cached_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "s"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
+
+
+async def test_callback_treats_an_expired_state_cookie_as_interrupted(mocker):
+    state_payload = oauth_state_cookie.OAuthStatePayload(
+        state="s", verifier="v", return_to="/", exp=int(time.time()) - 1, nonce="nonce-1"
+    )
+    async with AsyncClient(transport=ASGITransport(app=cached_app()), base_url="http://test") as client:
+        client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
+        resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "s"})
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
 
 
 async def test_callback_clears_state_cookie_on_error(mocker):
@@ -148,7 +163,9 @@ async def test_callback_clears_state_cookie_on_error(mocker):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "wrong-state"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
     set_cookie = resp.headers.get("set-cookie", "")
     assert f"{oauth_state_cookie.STATE_COOKIE_NAME}=" in set_cookie
     assert "Max-Age=0" in set_cookie or "expires=" in set_cookie.lower()
@@ -193,7 +210,9 @@ async def test_callback_rejects_state_mismatch(mocker):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         client.cookies.set(oauth_state_cookie.STATE_COOKIE_NAME, await oauth_state_cookie.encrypt(state_payload))
         resp = await client.get("/api/v1/auth/callback", params={"code": "c", "state": "wrong-state"})
-    assert resp.status_code == 400
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/logged-out?login=interrupted"
+    assert "seizu_session" not in resp.cookies
 
 
 async def test_callback_exchanges_code_sets_session_cookie_and_redirects(mocker):
@@ -330,6 +349,38 @@ async def test_refresh_returns_new_access_token_and_rolls_cookie(mocker):
     new_payload = await session_cookie.decrypt(resp.cookies["seizu_session"])
     assert new_payload.refresh_token == "rt-rotated"
     assert new_payload.id_token == "id-token-1"
+
+
+async def _refreshed_account(mocker, *, stored: str | None, returned: str | None) -> str | None:
+    mocker.patch(
+        "reporting.services.oauth_client.refresh_tokens",
+        AsyncMock(return_value=_mock_token_response(id_token=returned)),
+    )
+    now = int(time.time())
+    payload = session_cookie.SessionPayload(refresh_token="rt", iat=now, abs_exp=now + 600, id_token=stored)
+    async with AsyncClient(transport=ASGITransport(app=cached_app()), base_url="http://test") as client:
+        client.cookies.set("seizu_session", await session_cookie.encrypt(payload))
+        resp = await client.post("/api/v1/auth/refresh", headers={"X-Seizu-Csrf": "1"})
+    assert resp.status_code == 200
+    return resp.json()["account"]
+
+
+async def test_refresh_names_the_account(mocker):
+    def id_token(sub: str, iss: str = "http://idp.test", **claims: str) -> str:
+        return jwt.encode({"iss": iss, "sub": sub, **claims}, "k" * 32, algorithm="HS256")
+
+    alice = await _refreshed_account(mocker, stored=id_token("alice"), returned=None)
+    assert alice is not None
+    assert "alice" not in alice
+    # Another login by the same account, and the IDP's newer token wins.
+    assert await _refreshed_account(mocker, stored=None, returned=id_token("alice", nonce="2")) == alice
+    assert await _refreshed_account(mocker, stored=id_token("alice"), returned=id_token("bob")) != alice
+    assert await _refreshed_account(mocker, stored=id_token("alice", "http://other"), returned=None) != alice
+
+
+async def test_refresh_leaves_the_account_unnamed_without_a_usable_id_token(mocker):
+    assert await _refreshed_account(mocker, stored=None, returned=None) is None
+    assert await _refreshed_account(mocker, stored="not-a-jwt", returned=None) is None
 
 
 async def test_refresh_extends_abs_exp_when_idp_advertises_fresh_lifetime(mocker):
