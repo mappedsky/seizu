@@ -113,7 +113,9 @@ async def test_keyring_binds_associated_data():
 async def test_keyring_rejects_input_not_in_its_format():
     keyring = AESGCMKeyring([("k1", os.urandom(32))])
     with pytest.raises(DecryptionError, match="keyring format"):
-        await keyring.decrypt(await AESGCMCipher(os.urandom(32)).encrypt(b"x", b""), b"")
+        # Any first byte but the keyring's version. A real single-key ciphertext
+        # starts with a random nonce, which is that version once in 256 runs.
+        await keyring.decrypt(b"\x02" + os.urandom(40), b"")
     with pytest.raises(DecryptionError, match="too short"):
         await keyring.decrypt(b"\x01\x02k1", b"")
 
