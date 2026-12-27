@@ -25,6 +25,19 @@ For every production upgrade:
    database written by a newer one unless its upgrade procedure explicitly says
    that downgrade is supported.
 
+## Unreleased
+
+Before you upgrade, check whether you:
+
+- run cartography syncs: upgrade the cartography worker to
+  `ghcr.io/mappedsky/seizu-cartography-worker:0.146.0.4` before you upgrade Seizu. Older workers refuse syncs
+  from this release;
+- sync `oci_registry`: list the registries in `CARTOGRAPHY_OCI_REGISTRIES` on the cartography worker, and
+  replace runs configured by hand with ones that take their repositories from a query.
+  [Configure the allowlist](cartography-sync.md#configuring-the-oci-registry-allowlist);
+- parse the logs of the cartography or Trivy worker: cartography worker `0.146.0.4` and Trivy worker `0.77.0.4`
+  write them as JSON.
+
 ## 7.0.0
 
 Skillsets are removed; [Agent Plugins](agent-plugins.md) hold every skill. One data-only migration (`0023`)
