@@ -10,6 +10,11 @@ on:
 # Deny all permissions by default; grant only what each job needs.
 permissions: {}
 
+env:
+  # From GitHub rather than setup-bun's default, bun.sh, whose outages stall the
+  # job. Keep the version the same as packageManager in package.json.
+  BUN_DOWNLOAD_URL: https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip
+
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -56,6 +61,8 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1
+        with:
+          bun-download-url: ${{ env.BUN_DOWNLOAD_URL }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: '**/node_modules'
@@ -123,6 +130,8 @@ jobs:
           python-version-file: .python-version
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
       - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1
+        with:
+          bun-download-url: ${{ env.BUN_DOWNLOAD_URL }}
       - name: Build frontend
         run: |
           bun install
@@ -154,6 +163,8 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1
+        with:
+          bun-download-url: ${{ env.BUN_DOWNLOAD_URL }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: '**/node_modules'
