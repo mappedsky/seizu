@@ -73,7 +73,7 @@ async def test_check_bypasses_cache_and_returns_recovered_status(setup, mocker):
         response = await client.post("/api/v1/chat/connections/gateway/check")
     assert response.json()["status"] == "connected"
     discovery.assert_awaited_once_with(config, current)
-    invalidate.assert_called_once_with(current)
+    invalidate.assert_awaited_once_with(current, "gateway")
     call.assert_not_called()
 
 
@@ -280,7 +280,7 @@ async def test_callback_success_returns_to_connections_and_clears_the_cookie(oau
     assert complete.await_args.args[0] == "sealed"
     assert complete.await_args.kwargs["state"] == "s"
     assert complete.await_args.kwargs["iss"] == "https://deps.gateway.test"
-    invalidate.assert_called_once_with("owner")
+    invalidate.assert_awaited_once_with("owner", "deps")
     record.assert_awaited_once_with(proxy, "owner", "connected")
 
 

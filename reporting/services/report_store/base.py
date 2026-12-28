@@ -226,6 +226,49 @@ class ReportStore(ABC):
         """Delete a user's delegated grant rows, narrowed by proxy and resource; return how many."""
 
     @abstractmethod
+    async def get_external_mcp_tool_listing(
+        self, user_id: str, proxy_name: str, fingerprint: str
+    ) -> dict[str, Any] | None:
+        """Return one stored tool listing row, or None. Its listing is null until a refresh has finished."""
+
+    @abstractmethod
+    async def claim_external_mcp_tool_listing(
+        self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, expires_at: int, now: int
+    ) -> bool:
+        """Claim the refresh of one listing until ``expires_at``, creating its row if needed.
+
+        False while another claim is live. An expired claim can be taken over.
+        """
+
+    @abstractmethod
+    async def store_external_mcp_tool_listing(
+        self,
+        user_id: str,
+        proxy_name: str,
+        fingerprint: str,
+        *,
+        claimant: str,
+        listing_json: str,
+        fetched_at: int,
+        prune_before: int,
+    ) -> bool:
+        """Store a listing and end its claim, only if ``claimant`` still holds it; return whether it did.
+
+        A row deleted since the claim is not recreated. Rows of any user not
+        touched since ``prune_before`` are deleted.
+        """
+
+    @abstractmethod
+    async def release_external_mcp_tool_listing(
+        self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
+    ) -> None:
+        """End a claim without a new listing, if ``claimant`` still holds it, noting when it failed."""
+
+    @abstractmethod
+    async def delete_external_mcp_tool_listings(self, user_id: str, proxy_name: str | None = None) -> None:
+        """Delete a user's stored listings, for one proxy or all of them."""
+
+    @abstractmethod
     async def get_oauth_client(self, issuer: str, client_id: str) -> dict[str, Any] | None:
         """Return one stored client registration row, ciphertext included, or None."""
 

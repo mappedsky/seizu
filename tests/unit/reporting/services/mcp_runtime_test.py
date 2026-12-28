@@ -257,7 +257,29 @@ async def test_external_read_only_tool_executes_with_current_user(mocker):
     )
 
     assert result == mcp_runtime.ChatActionOutcome(text="files found")
-    call.assert_awaited_once_with(proxy, "search", {"query": "budget"}, current, max_bytes=500, interactive=False)
+    call.assert_awaited_once_with(
+        proxy, "search", {"query": "budget"}, current, max_bytes=500, interactive=False, confirmation_skipped=True
+    )
+
+
+@pytest.mark.parametrize("waiver", ["bypass_confirmations", "confirmation_pre_approved"])
+async def test_a_waived_confirmation_is_not_reported_as_skipped(mocker, waiver):
+    """The live re-check is for a gate the listing said was not needed, not one the user settled (AGT-065)."""
+    current = _user(frozenset({Permission.CHAT_TOOLS_CALL.value, Permission.CHAT_BYPASS_PERMISSIONS.value}))
+    proxy = _external_proxy(require_confirmation=False)
+    mocker.patch.object(external_mcp, "parse_namespaced_tool_name", return_value=(proxy, "search"))
+    call = mocker.patch.object(external_mcp, "call_tool", return_value=external_mcp.ExternalToolResult("done"))
+
+    await mcp_runtime.call_tool_for_chat(
+        current,
+        "ext__drive__search",
+        {},
+        gate_permission=Permission.CHAT_TOOLS_CALL,
+        chat_safe_only=True,
+        **{waiver: True},
+    )
+
+    assert call.await_args.kwargs["confirmation_skipped"] is False
 
 
 async def test_external_read_only_annotation_overrides_confirmation_fallback(mocker):

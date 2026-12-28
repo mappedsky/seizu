@@ -96,8 +96,10 @@ Temporal worker.
 MCP_EXTERNAL_ENABLED=true
 MCP_EXTERNAL_PROXIES=[{"name":"drive","url":"https://mcp-proxy.example/mcp/drive","transport":"streamable_http","auth_mode":"m2m_jwt","token_env":"MCP_EXTERNAL_PROXY_TOKEN","header_mappings":{"subject":"X-Target-User-ID","issuer":"X-Target-User-Issuer","email":"X-Target-Email"}}]
 MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE=none
-# Reuse a proxy's discovered tool listing across turns, per user (0 = off).
-MCP_EXTERNAL_DISCOVERY_TTL_SECONDS=0
+# Refresh a user's stored tool listings after this long (0 = store nothing).
+MCP_EXTERNAL_DISCOVERY_TTL_SECONDS=60
+# Never use a listing older than this.
+MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS=3600
 MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS=ext__drive__delete_file,ext__drive__share_file
 MCP_EXTERNAL_PROXY_TOKEN=<short-lived-service-jwt>
 ```
@@ -604,21 +606,30 @@ slowest one. A proxy that is down or refuses the user is not asked again within
 the same stage, and does not affect the others. Nothing to configure; it is
 always on.
 
-`MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` adds a second layer that survives *between*
-turns and between the stages of one turn. It is off by default. Until an entry expires, a tool a user has just been granted can stay
-invisible, one they have just lost can stay listed, and a change to a tool's
-annotations is not seen. **Annotations can decide whether a tool needs
-confirmation, so a tool that comes to need it can run without asking until the
-entry expires**; name tools that must always ask in
-`MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS`. Access itself does not depend on the
-listing — every call is still checked by
-Seizu's RBAC and by the upstream. A cached listing is dropped for that user and
-proxy when the upstream refuses their identity.
+Listings are also stored in PostgreSQL, per user, and shared by the web service
+and every Temporal worker:
 
-Each process keeps this layer in its own memory. With several Temporal worker
-hosts, each host lists a user's tools once before it can reuse them, and
-dropping an entry on one host leaves the others' until they expire. Restart the
-web service and the workers to clear it everywhere.
+| Age of the stored listing | What happens |
+|---|---|
+| Under `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` (60) | It is used. |
+| Up to `MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS` (3600) | It is used, and refreshed in the background. |
+| Older, or none stored | The turn waits for a new one. |
+
+Opening chat, returning to its tab and starting a turn each refresh the listings
+that are due, so a turn rarely waits. Set the first value to `0` to store nothing.
+
+Until it is refreshed, a listing can omit a tool the user has gained, show one
+they have lost, or miss a change to a tool's annotations. Neither changes what a
+call may do: every call is still checked by Seizu's RBAC and by the upstream. If
+a tool has come to need confirmation, a server on the current MCP protocol has
+the call refused, and the user is asked to send the request again. Servers on
+older protocols cannot be checked this way: lower the maximum age, or name the
+tool in `MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS`.
+
+A gateway that cannot be reached keeps its stored listing and is left alone for
+30 seconds. One that refuses the user has their listing deleted, as does
+connecting, disconnecting or checking it on Chat Connections. A gateway that takes more
+than 25 seconds to list its tools is treated as unreachable.
 
 Both layers are keyed per user, because a proxy's listing reflects the delegated
 identity it was fetched with.

@@ -51,12 +51,10 @@ def credentials_proxy(**updates):
 @pytest.fixture(autouse=True)
 def clean_state(mocker, monkeypatch):
     external_mcp_tokens._credentials.clear()
-    external_mcp.invalidate_discovery_cache()
     monkeypatch.setenv("GATEWAY_SECRET", "private-secret")
     mocker.patch.object(external_mcp_connections.report_store, "record_external_mcp_connection")
     yield
     external_mcp_tokens._credentials.clear()
-    external_mcp.invalidate_discovery_cache()
 
 
 def token_server(mocker, handler):

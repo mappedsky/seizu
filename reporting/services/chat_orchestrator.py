@@ -646,6 +646,9 @@ async def router_node(state: ChatState, config: RunnableConfig) -> dict[str, Any
             "chat router: discarded %d step(s) of an unfinished plan from an earlier turn",
             len(state.get("plan") or []),
         )
+    if _chat_provider() != "mock":
+        # Runs beside the routing call, so the next stage finds fresh listings.
+        external_mcp.start_warming(_current_user_from_config(config))
     forced = _forced_route(state, config)
     if forced is not None:
         logger.info("chat router: forced route=%s", forced)

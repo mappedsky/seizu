@@ -620,6 +620,9 @@ async def _call_tool_core(
             remote_name,
             external_tool_annotations,
         )
+        confirmation_waived = confirmation_pre_approved or (
+            bypass_confirmations and Permission.CHAT_BYPASS_PERMISSIONS.value in perms
+        )
         if needs_confirmation and bypass_confirmations:
             if Permission.CHAT_BYPASS_PERMISSIONS.value not in perms:
                 return text_response(
@@ -684,6 +687,7 @@ async def _call_tool_core(
                 current_user,
                 max_bytes=_effective_limits(result_max_rows, result_max_bytes).max_bytes,
                 interactive=include_chat_only,
+                confirmation_skipped=not needs_confirmation and not confirmation_waived,
             )
         except chat_elicitations.InputRequired as exc:
             return text_response(

@@ -15,6 +15,7 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import { FeaturesContext, DEFAULT_FEATURES } from 'src/features.context';
 import * as usePermissionsModule from 'src/hooks/usePermissions';
 import * as useChatHistoryModule from 'src/hooks/useChatHistory';
+import * as useChatPrepareModule from 'src/hooks/useChatPrepare';
 import * as useChatSessionsModule from 'src/hooks/useChatSessions';
 import * as useModelProfilesApiModule from 'src/hooks/useModelProfilesApi';
 import * as useConfirmationsApiModule from 'src/hooks/useConfirmationsApi';
@@ -312,6 +313,10 @@ describe('ChatInterface', () => {
       loading: false,
       currentUser: null,
     });
+    // Its request would otherwise be the first call every fetch stub sees.
+    jest
+      .spyOn(useChatPrepareModule, 'useChatPrepare')
+      .mockImplementation(() => undefined);
     mockUseChat.mockReturnValue({
       id: 'chat-id',
       messages: [],

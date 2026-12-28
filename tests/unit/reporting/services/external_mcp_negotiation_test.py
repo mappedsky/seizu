@@ -248,3 +248,13 @@ async def test_a_refused_call_logs_its_code_but_not_the_server_message(wire, moc
     logged = [record.getMessage() for record in caplog.records if "request failed" in record.getMessage()]
     assert logged and "code -32020" in logged[0]
     assert "header mismatch" not in logged[0] and "octo" not in logged[0]
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_a_tool_that_now_needs_confirmation_is_not_called_on_an_old_listing(wire, skipped):
+    """The proxy asks for confirmation of a tool that says nothing about itself (AGT-065)."""
+    _, requests = wire
+    result = await external_mcp.call_tool(proxy(), "read", {}, user(), confirmation_skipped=skipped)
+    assert result.is_error is skipped
+    called = "tools/call" in [body["method"] for body, _ in requests]
+    assert called is not skipped

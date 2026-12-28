@@ -10,6 +10,7 @@ import json
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlmodel import SQLModel
 
 from reporting.services.report_store.migrations import run_schema_migrations
 
@@ -33,6 +34,7 @@ async def test_migrations_run_on_a_fresh_database(tmp_path):
             "chat_elicitations",
             "delegated_tokens",
             "oauth_clients",
+            "external_mcp_tool_listings",
             "remediation_forks",
             "remediation_pull_requests",
             "remediation_events",
@@ -343,6 +345,23 @@ async def test_delegated_token_migration_upgrades_previous_head(tmp_path):
         }
         primary_key = await _inspect(engine, lambda i: i.get_pk_constraint("delegated_tokens")["constrained_columns"])
         assert set(primary_key) == {"user_id", "proxy_name", "resource"}
+        await run_schema_migrations(engine)
+    finally:
+        await engine.dispose()
+
+
+async def test_external_mcp_tool_listing_migration_upgrades_previous_head(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'listings-upgrade.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(sa.text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+            await conn.execute(sa.text("INSERT INTO alembic_version VALUES ('0023_plugin_permissions')"))
+        await run_schema_migrations(engine)
+        table = "external_mcp_tool_listings"
+        columns = await _inspect(engine, lambda i: {c["name"] for c in i.get_columns(table)})
+        assert columns == {c.name for c in SQLModel.metadata.tables[table].columns}
+        primary_key = await _inspect(engine, lambda i: i.get_pk_constraint(table)["constrained_columns"])
+        assert set(primary_key) == {"user_id", "proxy_name", "fingerprint"}
         await run_schema_migrations(engine)
     finally:
         await engine.dispose()

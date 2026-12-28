@@ -2243,3 +2243,16 @@ async def test_warm_chat_dispatch_is_a_warm_up_not_a_precondition(mocker):
 
     # The second half is attempted even though the first failed.
     warm_models.assert_called_once_with()
+
+
+async def test_prepare_starts_warming_for_the_caller(mocker):
+    from reporting.services import external_mcp
+
+    warm = mocker.patch.object(external_mcp, "start_warming")
+    app = cached_app()
+    current = _current_user()
+    app.dependency_overrides[get_current_user] = lambda: current
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/v1/chat/prepare")
+    assert response.status_code == 202
+    warm.assert_called_once_with(current)

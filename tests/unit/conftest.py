@@ -27,8 +27,8 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 # ``external_mcp.settings.MCP_EXTERNAL_PROXIES`` directly.
 os.environ["MCP_EXTERNAL_PROXIES"] = "[]"
 
-# The cross-turn discovery cache lives as long as the process, so a listing one
-# test discovered could answer another's. Tests of it patch the setting.
+# Stored tool listings need a report store, which most tests that list tools do
+# not have. Tests of them patch the setting.
 os.environ["MCP_EXTERNAL_DISCOVERY_TTL_SECONDS"] = "0"
 
 # Unit tests enable telemetry explicitly when they exercise it. A developer's

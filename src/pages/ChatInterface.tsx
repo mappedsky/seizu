@@ -43,6 +43,7 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import { usePermissionState } from 'src/hooks/usePermissions';
 import { useChatHistory } from 'src/hooks/useChatHistory';
 import { useChatLocalStorage } from 'src/hooks/useChatLocalStorage';
+import { useChatPrepare } from 'src/hooks/useChatPrepare';
 import { useSidePanel } from 'src/hooks/useSidePanel';
 import { useChatSessions } from 'src/hooks/useChatSessions';
 import {
@@ -1406,6 +1407,7 @@ export default function ChatInterface() {
   const waitingForToken = auth_required && !accessToken;
   const sessionsFeedEnabled =
     chatEnabled && !permissionsLoading && !waitingForToken && canUseChat;
+  useChatPrepare(sessionsFeedEnabled);
 
   const {
     sessions,

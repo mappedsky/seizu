@@ -1462,19 +1462,17 @@ MCP_EXTERNAL_PROXIES = _MCP_EXTERNAL_CONFIGURED_PROXIES if MCP_EXTERNAL_ENABLED 
 # configuration and a name collision between proxies would be a real risk.
 MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE = _external_plugin_url_match_mode_from_env()
 
-# How long a proxy's discovered tool listing may be reused across turns, per
-# user. Discovery costs a transport, an initialize and a paginated tools/list
-# per proxy, and one turn asks for the same answer several times -- that
-# duplication is always removed, within the turn, regardless of this setting.
-# This is the cross-turn layer, which can be stale: a tool the user has just
-# lost stays listed, and one they have just gained stays hidden, until it
-# expires. Neither is an authorization decision (the call is still checked). A
-# proxy that refuses a user's identity has that user's listing for it dropped.
-# Held in memory by each process, so every worker host fills its own. Keep it
-# longer than the gap between a turn's stages, which can be minutes. A listing
-# also carries the annotations that can waive confirmation, so a tool that comes
-# to need it can run without asking until the entry expires. 0 = off.
-MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 0)
+# External MCP tool listings are stored per user in PostgreSQL and shared by every
+# process (AGT-065). A listing older than this many seconds is still used, but
+# refreshed in the background, so this sets how often an active user's listings
+# are refreshed, and adds no wait. 0 = store nothing and list live, once for each
+# stage of a turn.
+MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 60)
+# The oldest listing that may be used at all, in seconds. A user who comes back
+# after longer waits for a new one, unless opening chat already fetched it.
+# Until it is refreshed, a listing can show a tool the user has lost or omit one
+# they have gained; calls are always checked. Never less than the value above.
+MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS", 3600)
 
 # PEM file of additional certificate authorities trusted for external MCP
 # proxies and their OAuth endpoints, on top of the system trust store (which
