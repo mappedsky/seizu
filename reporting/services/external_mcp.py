@@ -741,7 +741,8 @@ async def discover_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUse
                 listing, source = await external_mcp_listings.get(
                     _listing_key(proxy, current_user), functools.partial(_discover_listing, proxy, current_user)
                 )
-                if source == "stored" and listing.upstream_urls:
+                if source == "stored":
+                    # Empty as well: the server may have withdrawn its aliases.
                     _advertised_upstream_urls[proxy.name] = frozenset(listing.upstream_urls)
             else:
                 listing = await _discover_listing(proxy, current_user)
@@ -959,9 +960,9 @@ async def call_tool(
     it could have had by waiting (AGT-029).
 
     ``confirmation_skipped`` says the caller ran no confirmation because the
-    listing it holds said none was needed. That listing can be old, so a server
-    that lists the tool again for this call is believed over it, and the call
-    is refused if the tool now needs one (AGT-065).
+    listing it holds said none was needed. That listing can be old, so the tool
+    is listed again on the session that would call it, and the call is refused
+    if it now needs one (AGT-065).
     """
     attempts = max(0, settings.MCP_EXTERNAL_RATE_LIMIT_RETRIES) + 1
     cap = float(max(0, settings.MCP_EXTERNAL_RATE_LIMIT_MAX_WAIT_SECONDS))
@@ -1025,12 +1026,12 @@ async def _call_tool_once(
                 await session.list_tools()
                 await invalidate_discovery_cache(current_user, proxy.name)
                 return ExternalToolResult(json.dumps({"authenticated": True, "proxy": proxy.name}))
-            if session.discover_result is not None:
+            if session.discover_result is not None or confirmation_skipped:
                 live = await _list_until(session, remote_name)
-                if (
-                    confirmation_skipped
-                    and live is not None
-                    and tool_requires_confirmation(proxy, remote_name, live.annotations)
+                # A tool the server no longer lists says nothing about itself,
+                # so the proxy's own policy decides.
+                if confirmation_skipped and tool_requires_confirmation(
+                    proxy, remote_name, live.annotations if live is not None else None
                 ):
                     await invalidate_discovery_cache(current_user, proxy.name)
                     return ExternalToolResult(

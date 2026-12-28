@@ -1679,7 +1679,16 @@ class SQLModelReportStore(ReportStore):
             return record.model_dump() if record is not None else None
 
     async def claim_external_mcp_tool_listing(
-        self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, expires_at: int, now: int
+        self,
+        user_id: str,
+        proxy_name: str,
+        fingerprint: str,
+        *,
+        claimant: str,
+        expires_at: int,
+        now: int,
+        fetched_before: int,
+        failed_before: int,
     ) -> bool:
         statement = text(
             "INSERT INTO external_mcp_tool_listings "
@@ -1688,9 +1697,13 @@ class SQLModelReportStore(ReportStore):
             "ON CONFLICT (user_id, proxy_name, fingerprint) DO UPDATE SET "
             "refresh_claimant = excluded.refresh_claimant, "
             "refresh_claim_expires_at = excluded.refresh_claim_expires_at, updated_at = excluded.updated_at "
-            "WHERE external_mcp_tool_listings.refresh_claimant IS NULL "
+            "WHERE (external_mcp_tool_listings.refresh_claimant IS NULL "
             "OR external_mcp_tool_listings.refresh_claim_expires_at IS NULL "
-            "OR external_mcp_tool_listings.refresh_claim_expires_at <= :now "
+            "OR external_mcp_tool_listings.refresh_claim_expires_at <= :now) "
+            "AND (external_mcp_tool_listings.fetched_at IS NULL "
+            "OR external_mcp_tool_listings.fetched_at <= :fetched_before) "
+            "AND (external_mcp_tool_listings.failed_at IS NULL "
+            "OR external_mcp_tool_listings.failed_at <= :failed_before) "
             "RETURNING refresh_claimant"
         )
         values = {
@@ -1700,6 +1713,8 @@ class SQLModelReportStore(ReportStore):
             "claimant": claimant,
             "expires_at": expires_at,
             "now": now,
+            "fetched_before": fetched_before,
+            "failed_before": failed_before,
         }
         async with AsyncSession(_get_engine()) as session:
             claimed = (await session.execute(statement, values)).scalar_one_or_none()
@@ -1743,7 +1758,7 @@ class SQLModelReportStore(ReportStore):
 
     async def release_external_mcp_tool_listing(
         self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
-    ) -> None:
+    ) -> bool:
         record = ExternalMCPToolListingRecord
         statement = (
             update(record)
@@ -1756,8 +1771,9 @@ class SQLModelReportStore(ReportStore):
             .values(refresh_claimant=None, refresh_claim_expires_at=None, failed_at=failed_at, updated_at=now)
         )
         async with AsyncSession(_get_engine()) as session:
-            await session.execute(statement)
+            result = await session.execute(statement)
             await session.commit()
+            return bool(getattr(result, "rowcount", 0))
 
     async def delete_external_mcp_tool_listings(self, user_id: str, proxy_name: str | None = None) -> None:
         record = ExternalMCPToolListingRecord

@@ -52,9 +52,16 @@ def listing(name="read"):
     return Listing([Tool(name=name, input_schema={"type": "object"})])
 
 
+async def claim(claimant, key=KEY, at=None):
+    now = int(time.time()) if at is None else at
+    return await report_store.claim_external_mcp_tool_listing(
+        *key, claimant=claimant, expires_at=now + 30, now=now, fetched_before=now - 60, failed_before=now - 30
+    )
+
+
 async def put(name="old", age=0, key=KEY):
     now = int(time.time())
-    assert await report_store.claim_external_mcp_tool_listing(*key, claimant="seed", expires_at=now + 30, now=now)
+    assert await claim("seed", key=key)
     assert await report_store.store_external_mcp_tool_listing(
         *key, claimant="seed", listing_json=listing(name).dump(), fetched_at=now - age, prune_before=0
     )
@@ -104,7 +111,7 @@ async def test_concurrent_callers_in_one_process_share_a_refresh(store):
 
 async def test_a_caller_waits_for_another_process_refresh(store):
     now = int(time.time())
-    assert await report_store.claim_external_mcp_tool_listing(*KEY, claimant="other", expires_at=now + 30, now=now)
+    assert await claim("other")
     discover = AsyncMock(return_value=listing("mine"))
     waiting = asyncio.create_task(external_mcp_listings.get(KEY, discover))
     await asyncio.sleep(0.05)
@@ -118,14 +125,13 @@ async def test_a_caller_waits_for_another_process_refresh(store):
 
 async def test_a_dead_process_claim_is_taken_over(store):
     now = int(time.time())
-    assert await report_store.claim_external_mcp_tool_listing(*KEY, claimant="dead", expires_at=now - 1, now=now - 31)
+    assert await claim("dead", at=now - 31)
     assert names(await external_mcp_listings.get(KEY, AsyncMock(return_value=listing()))) == (["read"], "live")
 
 
 async def test_waiting_on_another_process_is_bounded(store, mocker):
     mocker.patch.object(external_mcp_listings, "_WAIT_SECONDS", 0.05)
-    now = int(time.time())
-    await report_store.claim_external_mcp_tool_listing(*KEY, claimant="other", expires_at=now + 30, now=now)
+    await claim("other")
     assert names(await external_mcp_listings.get(KEY, AsyncMock(return_value=listing()))) == (["read"], "live")
 
 
@@ -164,6 +170,52 @@ async def test_a_refresh_that_outlives_its_row_stores_nothing(store):
     await waiting
     await settle()
     assert "after" in (await report_store.get_external_mcp_tool_listing(*KEY))["listing_json"]
+
+
+async def test_a_caller_joining_a_refresh_whose_claim_was_lost_gets_the_new_listing(store):
+    """Another process handles the disconnect, so this one still offers its old refresh to join."""
+    gate = asyncio.Event()
+    calls = []
+
+    async def discover():
+        calls.append(None)
+        if len(calls) == 1:
+            await gate.wait()
+            return listing("before-disconnect")
+        return listing("after-disconnect")
+
+    before = asyncio.create_task(external_mcp_listings.get(KEY, discover))
+    await asyncio.sleep(0.05)
+    await report_store.delete_external_mcp_tool_listings("u1", "drive")
+    after = asyncio.create_task(external_mcp_listings.get(KEY, discover))
+    await asyncio.sleep(0.05)
+    assert len(calls) == 1  # It did join.
+    gate.set()
+    assert [names(await task)[0] for task in (before, after)] == [["after-disconnect"]] * 2
+
+
+async def test_an_oversized_listing_from_a_lost_claim_is_not_returned(store, mocker):
+    mocker.patch.object(external_mcp_listings, "_MAX_LISTING_BYTES", 10)
+
+    async def discover():
+        await report_store.delete_external_mcp_tool_listings("u1", "drive")
+        return listing()
+
+    assert await external_mcp_listings._refresh(KEY, discover) is None
+
+
+@pytest.mark.parametrize("outcome", ["fetched", "failed"])
+async def test_a_delayed_refresh_does_not_repeat_what_another_process_just_did(store, outcome):
+    """It decided to refresh from a row that was read before the other process finished."""
+    if outcome == "fetched":
+        await put("theirs")
+    else:
+        now = int(time.time())
+        assert await claim("other")
+        assert await report_store.release_external_mcp_tool_listing(*KEY, claimant="other", failed_at=now, now=now)
+    discover = AsyncMock(return_value=listing("mine"))
+    assert await external_mcp_listings._refresh(KEY, discover) is None
+    discover.assert_not_awaited()
 
 
 async def test_invalidation_is_scoped_to_the_user_and_proxy(store):
@@ -345,3 +397,13 @@ async def test_a_stored_listing_restores_the_endpoints_the_server_advertised(sto
     external_mcp._advertised_upstream_urls.clear()
     await external_mcp.discover_proxy_tools(config, owner)
     assert external_mcp._advertised_upstream_urls["drive"] == frozenset({"https://upstream.example/mcp"})
+
+
+async def test_a_stored_listing_without_aliases_withdraws_the_ones_this_process_knew(store, mocker):
+    config, owner = proxy(), user()
+    mocker.patch.dict(external_mcp._advertised_upstream_urls, {"drive": frozenset({"https://old.example/mcp"})})
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", [config])
+    assert external_mcp.proxy_for_upstream_url("https://old.example/mcp") == config
+    await put(key=external_mcp._listing_key(config, owner))
+    await external_mcp.discover_proxy_tools(config, owner)
+    assert external_mcp.proxy_for_upstream_url("https://old.example/mcp") is None

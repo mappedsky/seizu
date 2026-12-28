@@ -131,10 +131,25 @@ async def get_external_mcp_tool_listing(user_id: str, proxy_name: str, fingerpri
 
 
 async def claim_external_mcp_tool_listing(
-    user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, expires_at: int, now: int
+    user_id: str,
+    proxy_name: str,
+    fingerprint: str,
+    *,
+    claimant: str,
+    expires_at: int,
+    now: int,
+    fetched_before: int,
+    failed_before: int,
 ) -> bool:
     return await get_store().claim_external_mcp_tool_listing(
-        user_id, proxy_name, fingerprint, claimant=claimant, expires_at=expires_at, now=now
+        user_id,
+        proxy_name,
+        fingerprint,
+        claimant=claimant,
+        expires_at=expires_at,
+        now=now,
+        fetched_before=fetched_before,
+        failed_before=failed_before,
     )
 
 
@@ -161,8 +176,8 @@ async def store_external_mcp_tool_listing(
 
 async def release_external_mcp_tool_listing(
     user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
-) -> None:
-    await get_store().release_external_mcp_tool_listing(
+) -> bool:
+    return await get_store().release_external_mcp_tool_listing(
         user_id, proxy_name, fingerprint, claimant=claimant, failed_at=failed_at, now=now
     )
 

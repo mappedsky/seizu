@@ -188,12 +188,23 @@ def _start_refresh(key: ListingKey, discover: Discover) -> asyncio.Task[Listing 
 
 
 async def _refresh(key: ListingKey, discover: Discover) -> Listing | None:
-    """Discover and store one listing; None when another process is already doing it."""
+    """Discover and store one listing.
+
+    None when there is nothing to hand on and the row must be read again:
+    another process holds the claim or has just refreshed or failed, or this
+    claim was lost while discovering. What was discovered under a lost claim
+    may describe access that has since been withdrawn.
+    """
     claimant = uuid.uuid4().hex
     now = int(time.time())
     try:
         claimed = await report_store.claim_external_mcp_tool_listing(
-            *key, claimant=claimant, expires_at=now + _CLAIM_SECONDS, now=now
+            *key,
+            claimant=claimant,
+            expires_at=now + _CLAIM_SECONDS,
+            now=now,
+            fetched_before=now - settings.MCP_EXTERNAL_DISCOVERY_TTL_SECONDS,
+            failed_before=now - _FAILURE_BACKOFF_SECONDS,
         )
     except Exception:
         logger.warning("Could not claim the tool listing of proxy %s", key.proxy_name, exc_info=True)
@@ -210,11 +221,10 @@ async def _refresh(key: ListingKey, discover: Discover) -> Listing | None:
     listing_json = listing.dump()
     if len(listing_json.encode()) > _MAX_LISTING_BYTES:
         logger.warning("The tool listing of proxy %s is too large to store", key.proxy_name)
-        await _release(key, claimant, failed=False)
-        return listing
+        return listing if await _release(key, claimant, failed=False) else None
     try:
         fetched_at = int(time.time())
-        await report_store.store_external_mcp_tool_listing(
+        stored = await report_store.store_external_mcp_tool_listing(
             *key,
             claimant=claimant,
             listing_json=listing_json,
@@ -223,14 +233,17 @@ async def _refresh(key: ListingKey, discover: Discover) -> Listing | None:
         )
     except Exception:
         logger.warning("Could not store the tool listing of proxy %s", key.proxy_name, exc_info=True)
-    return listing
+        return listing
+    return listing if stored else None
 
 
-async def _release(key: ListingKey, claimant: str, *, failed: bool) -> None:
+async def _release(key: ListingKey, claimant: str, *, failed: bool) -> bool:
+    """End a claim without storing a listing; False when it had already been lost."""
     now = int(time.time())
     try:
-        await report_store.release_external_mcp_tool_listing(
+        return await report_store.release_external_mcp_tool_listing(
             *key, claimant=claimant, failed_at=now if failed else None, now=now
         )
     except Exception:
         logger.warning("Could not release the tool listing of proxy %s", key.proxy_name, exc_info=True)
+        return True

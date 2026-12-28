@@ -233,11 +233,22 @@ class ReportStore(ABC):
 
     @abstractmethod
     async def claim_external_mcp_tool_listing(
-        self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, expires_at: int, now: int
+        self,
+        user_id: str,
+        proxy_name: str,
+        fingerprint: str,
+        *,
+        claimant: str,
+        expires_at: int,
+        now: int,
+        fetched_before: int,
+        failed_before: int,
     ) -> bool:
         """Claim the refresh of one listing until ``expires_at``, creating its row if needed.
 
-        False while another claim is live. An expired claim can be taken over.
+        False while another claim is live, or when the row shows the refresh is no
+        longer needed: fetched after ``fetched_before`` or failed after
+        ``failed_before``. An expired claim can be taken over.
         """
 
     @abstractmethod
@@ -261,8 +272,8 @@ class ReportStore(ABC):
     @abstractmethod
     async def release_external_mcp_tool_listing(
         self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
-    ) -> None:
-        """End a claim without a new listing, if ``claimant`` still holds it, noting when it failed."""
+    ) -> bool:
+        """End a claim without a new listing, noting when it failed; return whether ``claimant`` still held it."""
 
     @abstractmethod
     async def delete_external_mcp_tool_listings(self, user_id: str, proxy_name: str | None = None) -> None:

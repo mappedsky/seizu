@@ -621,10 +621,9 @@ that are due, so a turn rarely waits. Set the first value to `0` to store nothin
 Until it is refreshed, a listing can omit a tool the user has gained, show one
 they have lost, or miss a change to a tool's annotations. Neither changes what a
 call may do: every call is still checked by Seizu's RBAC and by the upstream. If
-a tool has come to need confirmation, a server on the current MCP protocol has
-the call refused, and the user is asked to send the request again. Servers on
-older protocols cannot be checked this way: lower the maximum age, or name the
-tool in `MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS`.
+a tool has come to need confirmation, the call is refused and the user is asked
+to send the request again: Seizu lists a tool again before calling it without
+confirmation.
 
 A gateway that cannot be reached keeps its stored listing and is left alone for
 30 seconds. One that refuses the user has their listing deleted, as does

@@ -250,11 +250,23 @@ async def test_a_refused_call_logs_its_code_but_not_the_server_message(wire, moc
     assert "header mismatch" not in logged[0] and "octo" not in logged[0]
 
 
+@pytest.mark.parametrize("probe", ["modern", "legacy"])
 @pytest.mark.parametrize("skipped", [True, False])
-async def test_a_tool_that_now_needs_confirmation_is_not_called_on_an_old_listing(wire, skipped):
+async def test_a_tool_that_now_needs_confirmation_is_not_called_on_an_old_listing(wire, probe, skipped):
     """The proxy asks for confirmation of a tool that says nothing about itself (AGT-065)."""
-    _, requests = wire
+    behavior, requests = wire
+    behavior["probe"] = probe
     result = await external_mcp.call_tool(proxy(), "read", {}, user(), confirmation_skipped=skipped)
     assert result.is_error is skipped
     called = "tools/call" in [body["method"] for body, _ in requests]
     assert called is not skipped
+
+
+@pytest.mark.parametrize("probe", ["modern", "legacy"])
+@pytest.mark.parametrize("trusted", [True, False])
+async def test_a_tool_the_server_no_longer_lists_follows_the_proxy_policy(wire, probe, trusted):
+    behavior, requests = wire
+    behavior["probe"] = probe
+    config = proxy(require_confirmation=not trusted)
+    await external_mcp.call_tool(config, "vanished", {}, user(), confirmation_skipped=True)
+    assert ("tools/call" in [body["method"] for body, _ in requests]) is trusted
