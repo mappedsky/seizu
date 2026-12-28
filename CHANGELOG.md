@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **External MCP tool lists are stored in PostgreSQL and refreshed in the background.** Every worker shares them, and
+  opening chat refreshes them ahead of the first message, so turns rarely wait for a gateway to list its tools.
+  `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` (now 60, was 0) sets how often an active user's lists are refreshed, and the new
+  `MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS` (3600) the oldest that may be used. A tool a user gains or loses can take
+  that long to show up; calls are still checked every time. Set the first to `0` for the old behavior. Adds a table
+  (migration `0024`).
+
 ### Fixed
 
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the

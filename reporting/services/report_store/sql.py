@@ -169,6 +169,23 @@ class DelegatedTokenRecord(SQLModel, table=True):  # type: ignore[call-arg]
     updated_at: str
 
 
+class ExternalMCPToolListingRecord(SQLModel, table=True):  # type: ignore[call-arg]
+    """One user's tool listing from one external MCP proxy (AGT-065). Times are Unix seconds."""
+
+    __tablename__ = "external_mcp_tool_listings"
+
+    user_id: str = Field(primary_key=True)
+    proxy_name: str = Field(primary_key=True)
+    fingerprint: str = Field(primary_key=True)
+    # Null until the first refresh finishes.
+    listing_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    fetched_at: int | None = None
+    failed_at: int | None = None
+    refresh_claimant: str | None = None
+    refresh_claim_expires_at: int | None = None
+    updated_at: int
+
+
 class OAuthClientRecord(SQLModel, table=True):  # type: ignore[call-arg]
     """One encrypted dynamic client registration per authorization server (STO-016)."""
 
@@ -1653,6 +1670,128 @@ class SQLModelReportStore(ReportStore):
             result = await session.execute(statement)
             await session.commit()
             return int(getattr(result, "rowcount", 0) or 0)
+
+    async def get_external_mcp_tool_listing(
+        self, user_id: str, proxy_name: str, fingerprint: str
+    ) -> dict[str, Any] | None:
+        async with AsyncSession(_get_engine()) as session:
+            record = await session.get(ExternalMCPToolListingRecord, (user_id, proxy_name, fingerprint))
+            return record.model_dump() if record is not None else None
+
+    async def claim_external_mcp_tool_listing(
+        self,
+        user_id: str,
+        proxy_name: str,
+        fingerprint: str,
+        *,
+        claimant: str,
+        expires_at: int,
+        now: int,
+        fetched_before: int,
+        failed_before: int,
+    ) -> bool:
+        statement = text(
+            "INSERT INTO external_mcp_tool_listings "
+            "(user_id, proxy_name, fingerprint, refresh_claimant, refresh_claim_expires_at, updated_at) "
+            "VALUES (:user_id, :proxy_name, :fingerprint, :claimant, :expires_at, :now) "
+            "ON CONFLICT (user_id, proxy_name, fingerprint) DO UPDATE SET "
+            "refresh_claimant = excluded.refresh_claimant, "
+            "refresh_claim_expires_at = excluded.refresh_claim_expires_at, updated_at = excluded.updated_at "
+            "WHERE (external_mcp_tool_listings.refresh_claimant IS NULL "
+            "OR external_mcp_tool_listings.refresh_claim_expires_at IS NULL "
+            "OR external_mcp_tool_listings.refresh_claim_expires_at <= :now) "
+            "AND (external_mcp_tool_listings.fetched_at IS NULL "
+            "OR external_mcp_tool_listings.fetched_at <= :fetched_before) "
+            "AND (external_mcp_tool_listings.failed_at IS NULL "
+            "OR external_mcp_tool_listings.failed_at <= :failed_before) "
+            "RETURNING refresh_claimant"
+        )
+        values = {
+            "user_id": user_id,
+            "proxy_name": proxy_name,
+            "fingerprint": fingerprint,
+            "claimant": claimant,
+            "expires_at": expires_at,
+            "now": now,
+            "fetched_before": fetched_before,
+            "failed_before": failed_before,
+        }
+        async with AsyncSession(_get_engine()) as session:
+            claimed = (await session.execute(statement, values)).scalar_one_or_none()
+            await session.commit()
+            return claimed is not None
+
+    async def store_external_mcp_tool_listing(
+        self,
+        user_id: str,
+        proxy_name: str,
+        fingerprint: str,
+        *,
+        claimant: str,
+        listing_json: str,
+        fetched_at: int,
+        prune_before: int,
+    ) -> bool:
+        record = ExternalMCPToolListingRecord
+        statement = (
+            update(record)
+            .where(
+                col(record.user_id) == user_id,
+                col(record.proxy_name) == proxy_name,
+                col(record.fingerprint) == fingerprint,
+                col(record.refresh_claimant) == claimant,
+            )
+            .values(
+                listing_json=listing_json,
+                fetched_at=fetched_at,
+                failed_at=None,
+                refresh_claimant=None,
+                refresh_claim_expires_at=None,
+                updated_at=fetched_at,
+            )
+        )
+        async with AsyncSession(_get_engine()) as session:
+            result = await session.execute(statement)
+            await session.execute(
+                delete(record).where(
+                    col(record.updated_at) < prune_before,
+                    or_(
+                        col(record.refresh_claimant).is_(None),
+                        col(record.refresh_claim_expires_at).is_(None),
+                        col(record.refresh_claim_expires_at) <= fetched_at,
+                    ),
+                )
+            )
+            await session.commit()
+            return bool(getattr(result, "rowcount", 0))
+
+    async def release_external_mcp_tool_listing(
+        self, user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
+    ) -> bool:
+        record = ExternalMCPToolListingRecord
+        statement = (
+            update(record)
+            .where(
+                col(record.user_id) == user_id,
+                col(record.proxy_name) == proxy_name,
+                col(record.fingerprint) == fingerprint,
+                col(record.refresh_claimant) == claimant,
+            )
+            .values(refresh_claimant=None, refresh_claim_expires_at=None, failed_at=failed_at, updated_at=now)
+        )
+        async with AsyncSession(_get_engine()) as session:
+            result = await session.execute(statement)
+            await session.commit()
+            return bool(getattr(result, "rowcount", 0))
+
+    async def delete_external_mcp_tool_listings(self, user_id: str, proxy_name: str | None = None) -> None:
+        record = ExternalMCPToolListingRecord
+        statement = delete(record).where(col(record.user_id) == user_id)
+        if proxy_name is not None:
+            statement = statement.where(col(record.proxy_name) == proxy_name)
+        async with AsyncSession(_get_engine()) as session:
+            await session.execute(statement)
+            await session.commit()
 
     async def get_oauth_client(self, issuer: str, client_id: str) -> dict[str, Any] | None:
         async with AsyncSession(_get_engine()) as session:

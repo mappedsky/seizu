@@ -2088,6 +2088,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare Chat
+         * @description Start refreshing the user's external tool listings, ahead of a turn that will need them.
+         *
+         *     Returns at once. Listings that are recent or already being refreshed are
+         *     left alone, so it is safe to call on every visit to chat.
+         */
+        post: operations["prepare_chat_api_v1_chat_prepare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/sessions": {
         parameters: {
             query?: never;
@@ -9647,6 +9670,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    prepare_chat_api_v1_chat_prepare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

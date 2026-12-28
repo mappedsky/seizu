@@ -162,13 +162,14 @@ Primary code: `reporting/services/external_mcp.py`,
 |----|----------|
 | [AGT-010](agt/agt-010.md) | External MCP confirmation uses annotations with a local override |
 | [AGT-036](agt/agt-036.md) | Package metadata comes from an external MCP, because nothing else can supply it |
-| [AGT-038](agt/agt-038.md) | External discovery is memoized per turn, cached across turns only on request |
+| [AGT-038](agt/agt-038.md) | External discovery is memoized per stage of a turn |
 | [AGT-048](agt/agt-048.md) | Gateways own upstream user grants; service tokens renew automatically — superseded by AGT-059 |
 | [AGT-049](agt/agt-049.md) | External Streamable HTTP negotiates modern-first |
 | [AGT-059](agt/agt-059.md) | Users delegate to Seizu through the gateway's OAuth; Seizu holds that grant |
 | [AGT-060](agt/agt-060.md) | The connect callback trusts only its own browser and issuer, and one process refreshes a grant at a time |
 | [AGT-063](agt/agt-063.md) | Keep HTTP connections alive between MCP requests |
 | [AGT-064](agt/agt-064.md) | External tools can be looked up over MCP, but not called there |
+| [AGT-065](agt/agt-065.md) | Tool listings are stored in PostgreSQL and refreshed behind use |
 <!-- /decision-index -->
 
 ```{toctree}

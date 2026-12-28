@@ -487,13 +487,6 @@ def _cache_user(user_id: str) -> CurrentUser:
     )
 
 
-@pytest.fixture(autouse=True)
-def _clear_discovery_cache():
-    external_mcp.invalidate_discovery_cache()
-    yield
-    external_mcp.invalidate_discovery_cache()
-
-
 async def test_a_scope_discovers_each_proxy_once(mocker):
     """AGT-038: a turn asks several times for one unchanging answer."""
     proxy = _proxy()
@@ -532,80 +525,20 @@ async def test_without_a_scope_or_a_ttl_discovery_stays_live(mocker):
     assert discover.await_count == 2
 
 
-async def test_the_ttl_cache_survives_between_scopes(mocker):
-    proxy = _proxy()
-    discover = mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
-    user = _cache_user("u1")
-
-    with external_mcp.discovery_scope():
-        await external_mcp.discover_proxy_tools(proxy, user)
-    with external_mcp.discovery_scope():
-        await external_mcp.discover_proxy_tools(proxy, user)
-
-    assert discover.await_count == 1
-
-
-async def test_an_expired_ttl_entry_is_rediscovered(mocker):
-    proxy = _proxy()
-    discover = mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
-    clock = mocker.patch.object(external_mcp.time, "monotonic", return_value=1000.0)
-    user = _cache_user("u1")
-
-    await external_mcp.discover_proxy_tools(proxy, user)
-    clock.return_value = 1000.0 + 301
-    await external_mcp.discover_proxy_tools(proxy, user)
-
-    assert discover.await_count == 2
-
-
-async def test_the_ttl_cache_is_bounded(mocker):
-    proxy = _proxy()
-    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
-
-    for index in range(external_mcp._DISCOVERY_TTL_MAX_ENTRIES + 25):
-        await external_mcp.discover_proxy_tools(proxy, _cache_user(f"u{index}"))
-
-    assert len(external_mcp._discovery_ttl_cache) == external_mcp._DISCOVERY_TTL_MAX_ENTRIES
-
-
-async def test_a_refused_identity_drops_that_user_s_cached_inventory(mocker):
-    """A cached listing describes access the upstream just refused."""
-    proxy = _proxy()
-    mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
-    kept = _cache_user("keeper")
-    refused = _cache_user("refused")
-
-    await external_mcp.discover_proxy_tools(proxy, kept)
-    await external_mcp.discover_proxy_tools(proxy, refused)
-    external_mcp.invalidate_discovery_cache(refused)
-
-    assert ("keeper", proxy.name) in external_mcp._discovery_ttl_cache
-    assert ("refused", proxy.name) not in external_mcp._discovery_ttl_cache
-
-
 async def test_discovery_traces_which_layer_answered(mocker):
     """A served call and a live one look identical to every caller above this."""
     proxy = _proxy()
     mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
     recorded: list[dict] = []
     mocker.patch.object(external_mcp.telemetry, "set_attributes", side_effect=lambda _span, **kw: recorded.append(kw))
-    user = _cache_user("u1")
 
     with external_mcp.discovery_scope():
-        await external_mcp.discover_proxy_tools(proxy, user)  # live
-        await external_mcp.discover_proxy_tools(proxy, user)  # scope
-    with external_mcp.discovery_scope():
-        await external_mcp.discover_proxy_tools(proxy, user)  # ttl, not scope
+        await external_mcp.discover_proxy_tools(proxy, _cache_user("u1"))
+        await external_mcp.discover_proxy_tools(proxy, _cache_user("u1"))
 
     # Only the attribution calls: `telemetry.span` sets attributes through the
     # same function, so this must not assume it owns every recorded call.
-    sources = [item["discovery_source"] for item in recorded if "discovery_source" in item]
-    assert sources == ["live", "scope", "ttl"]
+    assert [item["discovery_source"] for item in recorded if "discovery_source" in item] == ["live", "scope"]
 
 
 def _three_proxies(mocker):
@@ -619,12 +552,10 @@ def _listing(proxy):
     return [external_mcp.Tool(name=name, input_schema={"type": "object"})]
 
 
-@pytest.mark.parametrize("ttl", [0, 300])
 @pytest.mark.parametrize("refusing", ["one", "two", "three"])
-async def test_one_refusing_proxy_does_not_rediscover_the_others(mocker, ttl, refusing):
+async def test_one_refusing_proxy_does_not_rediscover_the_others(mocker, refusing):
     """AGT-038: a refusal says nothing about the user's other proxies."""
     _three_proxies(mocker)
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", ttl)
     calls: list[str] = []
 
     async def discover(proxy, _user):
@@ -642,12 +573,6 @@ async def test_one_refusing_proxy_does_not_rediscover_the_others(mocker, ttl, re
     assert sorted(calls) == ["one", "three", "two"]
     assert external_mcp.namespaced_tool_name(refusing, external_mcp.AUTHENTICATE_TOOL_NAME) in {t.name for t in first}
 
-    calls.clear()
-    with external_mcp.discovery_scope():
-        await external_mcp.list_tools_for_user(user)
-    # The next turn asks the refusing proxy again; the TTL still serves the rest.
-    assert sorted(calls) == ([refusing] if ttl else ["one", "three", "two"])
-
 
 async def test_a_failure_is_remembered_only_within_its_scope(mocker):
     proxy = _proxy()
@@ -663,7 +588,7 @@ async def test_a_failure_is_remembered_only_within_its_scope(mocker):
                 await external_mcp.discover_proxy_tools(proxy, user)
         assert discover.await_count == 1
         # What a successful authenticate call does.
-        external_mcp.invalidate_discovery_cache(user, proxy.name)
+        await external_mcp.invalidate_discovery_cache(user, proxy.name)
         discover.side_effect = None
         discover.return_value = []
         assert await external_mcp.discover_proxy_tools(proxy, user) == []

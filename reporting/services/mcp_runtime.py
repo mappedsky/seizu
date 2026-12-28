@@ -620,11 +620,9 @@ async def _call_tool_core(
             remote_name,
             external_tool_annotations,
         )
-        if needs_confirmation and bypass_confirmations:
-            if Permission.CHAT_BYPASS_PERMISSIONS.value not in perms:
-                return text_response(
-                    {"error": f"Permission denied: {Permission.CHAT_BYPASS_PERMISSIONS.value}"}
-                ), ChatBlockReason.PERMISSION_DENIED
+        bypass_allowed = bypass_confirmations and Permission.CHAT_BYPASS_PERMISSIONS.value in perms
+
+        def audit_bypass() -> None:
             logger.info(
                 "External MCP action confirmation bypassed",
                 extra={
@@ -635,6 +633,13 @@ async def _call_tool_core(
                     "source": "bypass",
                 },
             )
+
+        if needs_confirmation and bypass_confirmations:
+            if Permission.CHAT_BYPASS_PERMISSIONS.value not in perms:
+                return text_response(
+                    {"error": f"Permission denied: {Permission.CHAT_BYPASS_PERMISSIONS.value}"}
+                ), ChatBlockReason.PERMISSION_DENIED
+            audit_bypass()
         elif needs_confirmation and confirmation_pre_approved:
             pass
         elif needs_confirmation and confirmation_source is None:
@@ -684,6 +689,8 @@ async def _call_tool_core(
                 current_user,
                 max_bytes=_effective_limits(result_max_rows, result_max_bytes).max_bytes,
                 interactive=include_chat_only,
+                confirmation_skipped=not (needs_confirmation or confirmation_pre_approved or bypass_allowed),
+                on_confirmation_bypassed=audit_bypass if bypass_allowed and not needs_confirmation else None,
             )
         except chat_elicitations.InputRequired as exc:
             return text_response(

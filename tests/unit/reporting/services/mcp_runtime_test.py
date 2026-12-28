@@ -257,7 +257,65 @@ async def test_external_read_only_tool_executes_with_current_user(mocker):
     )
 
     assert result == mcp_runtime.ChatActionOutcome(text="files found")
-    call.assert_awaited_once_with(proxy, "search", {"query": "budget"}, current, max_bytes=500, interactive=False)
+    call.assert_awaited_once_with(
+        proxy,
+        "search",
+        {"query": "budget"},
+        current,
+        max_bytes=500,
+        interactive=False,
+        confirmation_skipped=True,
+        on_confirmation_bypassed=None,
+    )
+
+
+@pytest.mark.parametrize("waiver", ["bypass_confirmations", "confirmation_pre_approved"])
+async def test_a_waived_confirmation_is_not_reported_as_skipped(mocker, waiver):
+    """The live re-check is for a gate the listing said was not needed, not one the user settled (AGT-065)."""
+    current = _user(frozenset({Permission.CHAT_TOOLS_CALL.value, Permission.CHAT_BYPASS_PERMISSIONS.value}))
+    proxy = _external_proxy(require_confirmation=False)
+    mocker.patch.object(external_mcp, "parse_namespaced_tool_name", return_value=(proxy, "search"))
+    call = mocker.patch.object(external_mcp, "call_tool", return_value=external_mcp.ExternalToolResult("done"))
+
+    await mcp_runtime.call_tool_for_chat(
+        current,
+        "ext__drive__search",
+        {},
+        gate_permission=Permission.CHAT_TOOLS_CALL,
+        chat_safe_only=True,
+        **{waiver: True},
+    )
+
+    assert call.await_args.kwargs["confirmation_skipped"] is False
+    # Only a bypass has to be audited if the live listing disagrees (AGT-010).
+    on_bypassed = call.await_args.kwargs["on_confirmation_bypassed"]
+    assert (on_bypassed is not None) is (waiver == "bypass_confirmations")
+
+
+@pytest.mark.parametrize("listed_read_only", [True, False])
+async def test_a_bypass_is_audited_once_whichever_listing_asked_for_confirmation(mocker, caplog, listed_read_only):
+    current = _user(frozenset({Permission.CHAT_TOOLS_CALL.value, Permission.CHAT_BYPASS_PERMISSIONS.value}))
+    proxy = _external_proxy(require_confirmation=True)
+    mocker.patch.object(external_mcp, "parse_namespaced_tool_name", return_value=(proxy, "search"))
+    mocker.patch.object(external_mcp, "tool_requires_confirmation", return_value=not listed_read_only)
+
+    async def call_tool(*args, on_confirmation_bypassed=None, **kwargs):
+        if on_confirmation_bypassed is not None:  # What a live listing that disagrees leads to.
+            on_confirmation_bypassed()
+        return external_mcp.ExternalToolResult("done")
+
+    mocker.patch.object(external_mcp, "call_tool", call_tool)
+    with caplog.at_level("INFO", logger=mcp_runtime.logger.name):
+        await mcp_runtime.call_tool_for_chat(
+            current,
+            "ext__drive__search",
+            {},
+            gate_permission=Permission.CHAT_TOOLS_CALL,
+            chat_safe_only=True,
+            bypass_confirmations=True,
+        )
+    (record,) = [r for r in caplog.records if r.message == "External MCP action confirmation bypassed"]
+    assert (record.type, record.tool, record.source) == ("AUDIT", "ext__drive__search", "bypass")
 
 
 async def test_external_read_only_annotation_overrides_confirmation_fallback(mocker):

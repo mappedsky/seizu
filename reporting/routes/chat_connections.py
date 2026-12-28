@@ -111,7 +111,7 @@ async def check_connection(
     response.headers["Cache-Control"] = "private, no-store"
     proxy = _per_user_proxy(proxy_name)
     started_at = datetime.now(UTC).isoformat()
-    external_mcp.invalidate_discovery_cache(current)
+    await external_mcp.invalidate_discovery_cache(current, proxy.name)
     try:
         await external_mcp.list_proxy_tools(proxy, current)
     except external_mcp.ExternalMCPError:
@@ -197,7 +197,7 @@ async def oauth_callback(
             logger.warning("Connecting a gateway failed: %s", exc)
             query = {"connect_error": "unavailable"}
         else:
-            external_mcp.invalidate_user_discovery_cache(result.user_id)
+            await external_mcp.invalidate_user_discovery_cache(result.user_id, result.proxy_name)
             # A new grant supersedes whatever was observed without one; the next
             # call through the gateway records what actually happens.
             proxy = next(p for p in settings.MCP_EXTERNAL_PROXIES if p.name == result.proxy_name)
@@ -230,6 +230,6 @@ async def disconnect(
     except RuntimeError as exc:
         logger.error("Cannot disconnect proxy %s: %s", proxy.name, exc)
         raise HTTPException(status_code=503, detail="Connections are not configured. Ask an administrator.") from None
-    external_mcp.invalidate_discovery_cache(current)
+    await external_mcp.invalidate_discovery_cache(current, proxy.name)
     await external_mcp_connections.observe(proxy, current, "authorization_required")
     return Response(status_code=204, headers={"Cache-Control": "private, no-store"})

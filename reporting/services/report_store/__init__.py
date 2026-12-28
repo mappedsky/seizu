@@ -126,6 +126,66 @@ async def delete_delegated_tokens(user_id: str, proxy_name: str | None = None, r
     return await get_store().delete_delegated_tokens(user_id, proxy_name, resource)
 
 
+async def get_external_mcp_tool_listing(user_id: str, proxy_name: str, fingerprint: str) -> dict[str, Any] | None:
+    return await get_store().get_external_mcp_tool_listing(user_id, proxy_name, fingerprint)
+
+
+async def claim_external_mcp_tool_listing(
+    user_id: str,
+    proxy_name: str,
+    fingerprint: str,
+    *,
+    claimant: str,
+    expires_at: int,
+    now: int,
+    fetched_before: int,
+    failed_before: int,
+) -> bool:
+    return await get_store().claim_external_mcp_tool_listing(
+        user_id,
+        proxy_name,
+        fingerprint,
+        claimant=claimant,
+        expires_at=expires_at,
+        now=now,
+        fetched_before=fetched_before,
+        failed_before=failed_before,
+    )
+
+
+async def store_external_mcp_tool_listing(
+    user_id: str,
+    proxy_name: str,
+    fingerprint: str,
+    *,
+    claimant: str,
+    listing_json: str,
+    fetched_at: int,
+    prune_before: int,
+) -> bool:
+    return await get_store().store_external_mcp_tool_listing(
+        user_id,
+        proxy_name,
+        fingerprint,
+        claimant=claimant,
+        listing_json=listing_json,
+        fetched_at=fetched_at,
+        prune_before=prune_before,
+    )
+
+
+async def release_external_mcp_tool_listing(
+    user_id: str, proxy_name: str, fingerprint: str, *, claimant: str, failed_at: int | None, now: int
+) -> bool:
+    return await get_store().release_external_mcp_tool_listing(
+        user_id, proxy_name, fingerprint, claimant=claimant, failed_at=failed_at, now=now
+    )
+
+
+async def delete_external_mcp_tool_listings(user_id: str, proxy_name: str | None = None) -> None:
+    await get_store().delete_external_mcp_tool_listings(user_id, proxy_name)
+
+
 async def get_oauth_client(issuer: str, client_id: str) -> dict[str, Any] | None:
     return await get_store().get_oauth_client(issuer, client_id)
 

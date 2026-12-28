@@ -253,6 +253,7 @@ from Seizu's own endpoint. The web service and Temporal worker need the same
 config and secrets.
 
 - **Per-user isolation:** every discovery/call builds a new transport for exactly one `CurrentUser`. Never pool transports or delegated identity headers across users; discovery caches key on the user (AGT-038).
+- **Tool listings** (`services/external_mcp_listings.py`) are stored per user and refreshed behind use ([AGT-065](docs/root/dev/decisions/agt/agt-065.md)).
 - **Per-user auth** is `auth_mode: user_oauth`: each user connects a gateway once from Chat Connections and Seizu stores that grant in the vault ([AGT-059](docs/root/dev/decisions/agt/agt-059.md), [AGT-060](docs/root/dev/decisions/agt/agt-060.md)). No failure ever falls back to another credential. Never delegate Seizu's local user id.
 - **Confirmation** is per tool: local override list, then MCP annotations, then the proxy's `require_confirmation` (AGT-010).
 - **The vault** encrypts grants under `DELEGATED_TOKEN_ENCRYPTION_KEYS` or KMS. Ciphers come only from the factories in `services/encryption.py` (STO-015, STO-017). A KMS outage is `CipherUnavailable` (503), never `DecryptionError`, and must not clear a cookie or mark a grant for reconnection.

@@ -22,7 +22,7 @@ from reporting.schema.chat import (
     UpdateChatSessionRequest,
 )
 from reporting.schema.chat_elicitations import ChatElicitation, ChatElicitationsResponse, ElicitationResponse
-from reporting.services import chat_turns, model_profiles, report_store, session_reaper
+from reporting.services import chat_turns, external_mcp, model_profiles, report_store, session_reaper
 from reporting.services.chat_graph import load_thread_messages
 from reporting.services.chat_messages import created_at, message_text
 from reporting.services.report_store import elicitations as elicitation_store
@@ -422,6 +422,19 @@ def _safe_history_detail(detail: object, *, allow_children: bool = True) -> dict
             if safe_children:
                 safe["children"] = safe_children
     return safe
+
+
+@router.post("/api/v1/chat/prepare", status_code=202, response_class=Response)
+async def prepare_chat(
+    current: CurrentUser = Depends(require_permission(Permission.CHAT_USE)),
+) -> Response:
+    """Start refreshing the user's external tool listings, ahead of a turn that will need them.
+
+    Returns at once. Listings that are recent or already being refreshed are
+    left alone, so it is safe to call on every visit to chat.
+    """
+    external_mcp.start_warming(current)
+    return Response(status_code=202)
 
 
 @router.get("/api/v1/chat/sessions", response_model=ChatSessionsResponse)

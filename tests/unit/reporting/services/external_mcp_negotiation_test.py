@@ -248,3 +248,58 @@ async def test_a_refused_call_logs_its_code_but_not_the_server_message(wire, moc
     logged = [record.getMessage() for record in caplog.records if "request failed" in record.getMessage()]
     assert logged and "code -32020" in logged[0]
     assert "header mismatch" not in logged[0] and "octo" not in logged[0]
+
+
+@pytest.mark.parametrize("probe", ["modern", "legacy"])
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_a_tool_that_now_needs_confirmation_is_not_called_on_an_old_listing(wire, probe, skipped):
+    """The proxy asks for confirmation of a tool that says nothing about itself (AGT-065)."""
+    behavior, requests = wire
+    behavior["probe"] = probe
+    result = await external_mcp.call_tool(proxy(), "read", {}, user(), confirmation_skipped=skipped)
+    assert result.is_error is skipped
+    called = "tools/call" in [body["method"] for body, _ in requests]
+    assert called is not skipped
+
+
+@pytest.mark.parametrize("probe", ["modern", "legacy"])
+@pytest.mark.parametrize("trusted", [True, False])
+async def test_a_tool_the_server_no_longer_lists_follows_the_proxy_policy(wire, probe, trusted):
+    behavior, requests = wire
+    behavior["probe"] = probe
+    config = proxy(require_confirmation=not trusted)
+    await external_mcp.call_tool(config, "vanished", {}, user(), confirmation_skipped=True)
+    assert ("tools/call" in [body["method"] for body, _ in requests]) is trusted
+
+
+@pytest.mark.parametrize("probe", ["modern", "legacy"])
+@pytest.mark.parametrize("trusted", [True, False])
+async def test_a_bypass_is_reported_only_when_the_live_listing_needs_confirmation(wire, probe, trusted):
+    behavior, requests = wire
+    behavior["probe"] = probe
+    calls_when_reported = []
+
+    def report():
+        calls_when_reported.append([body["method"] for body, _ in requests].count("tools/call"))
+
+    result = await external_mcp.call_tool(
+        proxy(require_confirmation=not trusted), "read", {}, user(), on_confirmation_bypassed=report
+    )
+    assert not result.is_error
+    assert "tools/call" in [body["method"] for body, _ in requests]
+    # Reported before the call, so a call that never returns is still audited.
+    assert calls_when_reported == ([] if trusted else [0])
+
+
+async def test_a_bypass_is_reported_once_across_rate_limit_retries(mocker):
+    async def attempt(*args, on_confirmation_bypassed, **kwargs):
+        on_confirmation_bypassed()
+        return external_mcp.ExternalToolResult("slow down", is_error=True)
+
+    once = mocker.patch.object(external_mcp, "_call_tool_once", side_effect=attempt)
+    mocker.patch.object(external_mcp, "_rate_limit_delay", return_value=0)
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_RATE_LIMIT_RETRIES", 2)
+    report = mocker.Mock()
+    await external_mcp.call_tool(proxy(), "read", {}, user(), on_confirmation_bypassed=report)
+    assert once.call_count == 3
+    report.assert_called_once_with()

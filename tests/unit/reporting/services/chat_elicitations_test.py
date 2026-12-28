@@ -8,7 +8,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from mcp.types import CallToolResult, ElicitResult, InputRequiredResult, TextContent, Tool, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ElicitResult,
+    InputRequiredResult,
+    ListToolsResult,
+    TextContent,
+    Tool,
+    ToolAnnotations,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from reporting.authnz.permissions import Permission
@@ -190,6 +198,11 @@ async def test_resumed_step_keeps_one_entry_per_parked_call(database, mocker):
     assert detail["arguments"] == "{}"
 
 
+async def _lists_read_only(_session, params=None):
+    tool = Tool(name="read", input_schema={"type": "object"}, annotations=ToolAnnotations(read_only_hint=True))
+    return ListToolsResult(tools=[tool])
+
+
 async def test_exact_continuation_preserves_upstream_result(database, mocker):
     p = proxy(require_confirmation=False, elicitation={"form": True})
     owner = user()
@@ -213,7 +226,7 @@ async def test_exact_continuation_preserves_upstream_result(database, mocker):
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call, "discover_result": None})()
+        yield type("Session", (), {"call_tool": call, "list_tools": _lists_read_only, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     kind, output = await service.resume(ids[0], owner, "123")
@@ -549,7 +562,7 @@ async def test_form_echo_preserves_the_complete_result(database, mocker):
 
     @asynccontextmanager
     async def session(*args):
-        yield type("Session", (), {"call_tool": call, "discover_result": None})()
+        yield type("Session", (), {"call_tool": call, "list_tools": _lists_read_only, "discover_result": None})()
 
     mocker.patch.object(external_mcp, "_session", session)
     kind, output = await service.resume(ids[0], owner, "123")
