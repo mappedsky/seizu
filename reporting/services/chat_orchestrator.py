@@ -708,6 +708,8 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     if _has_pending_plan(state):
         return {}
 
+    # The skill and tool listings below ask for the same external inventory (AGT-038).
+    external_mcp.begin_discovery_scope()
     current_user = _current_user_from_config(config)
     user_text = _last_user_request(state["messages"])
     writer = get_stream_writer()

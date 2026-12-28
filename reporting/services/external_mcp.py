@@ -465,17 +465,17 @@ async def _session(proxy: ExternalMCPProxy, current_user: CurrentUser) -> AsyncI
                 if interaction_requested:
                     raise ExternalMCPGatewayBlocked(proxy, "interaction_required", pending)
     except ExternalMCPGatewayBlocked as exc:
-        invalidate_discovery_cache(current_user)
+        invalidate_discovery_cache(current_user, proxy.name)
         await external_mcp_connections.observe(proxy, current_user, exc.status, elicitations=exc.elicitations)
         raise
     except ExternalMCPAuthenticationRequired:
-        invalidate_discovery_cache(current_user)
+        invalidate_discovery_cache(current_user, proxy.name)
         await external_mcp_connections.observe(proxy, current_user, "authorization_required")
         raise
     except BaseException as exc:
         blocked = _gateway_blocked(exc)
         if blocked is not None:
-            invalidate_discovery_cache(current_user)
+            invalidate_discovery_cache(current_user, proxy.name)
             await external_mcp_connections.observe(
                 proxy, current_user, blocked.status, elicitations=blocked.elicitations
             )
@@ -488,7 +488,7 @@ async def _session(proxy: ExternalMCPProxy, current_user: CurrentUser) -> AsyncI
                 item = safe_elicitation(proxy, params)
                 if item is not None and item not in pending and len(pending) < MAX_ELICITATIONS:
                     pending.append(item)
-            invalidate_discovery_cache(current_user)
+            invalidate_discovery_cache(current_user, proxy.name)
             await external_mcp_connections.observe(proxy, current_user, "interaction_required", elicitations=pending)
             if not isinstance(exc, Exception):
                 raise
@@ -498,7 +498,7 @@ async def _session(proxy: ExternalMCPProxy, current_user: CurrentUser) -> AsyncI
         # the challenge captured by the underlying HTTP client's response hook.
         challenge = oauth_challenges[-1] if oauth_challenges else _oauth_challenge(exc, proxy.name)
         if challenge is not None:
-            invalidate_discovery_cache(current_user)
+            invalidate_discovery_cache(current_user, proxy.name)
             if proxy.auth_mode == ExternalMCPAuthMode.USER_OAUTH:
                 if acquired_token:
                     await external_mcp_oauth.forget_access_token(proxy, current_user, acquired_token)
@@ -623,7 +623,8 @@ def _oauth_challenge(exc: BaseException, proxy_name: str) -> OAuthChallenge | No
 #
 # Two layers, because they carry different risk. The scope memo is valid by
 # construction: one identity, one turn, seconds wide, and it only ever removes
-# duplicate work. The TTL cache is what makes a *cold* turn cheap, and it can
+# duplicate work. It remembers a failed discovery too, so a proxy that is down
+# or refuses the user is asked once a turn. The TTL cache is what makes a *cold* turn cheap, and it can
 # be stale, so it is opt-in and off by default.
 #
 # Both key on the user. A proxy's tool listing is what *that* identity is
@@ -631,7 +632,7 @@ def _oauth_challenge(exc: BaseException, proxy_name: str) -> OAuthChallenge | No
 # proxy alone would hand one user another's view. This is the same rule that
 # forbids pooling the transport itself, applied to what the transport returned.
 
-_discovery_scope: ContextVar[dict[tuple[str, str], list[Tool]] | None] = ContextVar(
+_discovery_scope: ContextVar[dict[tuple[str, str], list[Tool] | Exception] | None] = ContextVar(
     "_external_mcp_discovery_scope", default=None
 )
 
@@ -669,9 +670,14 @@ def _cache_key(proxy: ExternalMCPProxy, current_user: CurrentUser) -> tuple[str,
 
 
 def _cached_proxy_tools(key: tuple[str, str]) -> list[Tool] | None:
+    """The cached listing, or None to discover live. Raises a failure this scope remembers."""
     scope = _discovery_scope.get()
     if scope is not None and key in scope:
-        return scope[key]
+        remembered = scope[key]
+        if isinstance(remembered, Exception):
+            # The same instance is raised each time; don't let its traceback grow.
+            raise remembered.with_traceback(None)
+        return remembered
     ttl = settings.MCP_EXTERNAL_DISCOVERY_TTL_SECONDS
     if ttl <= 0:
         return None
@@ -701,12 +707,14 @@ def _store_proxy_tools(key: tuple[str, str], tools: list[Tool]) -> None:
         _discovery_ttl_cache.popitem(last=False)
 
 
-def invalidate_discovery_cache(current_user: CurrentUser | None = None) -> None:
-    """Drop cached discovery, for one user or entirely.
+def invalidate_discovery_cache(current_user: CurrentUser | None = None, proxy_name: str | None = None) -> None:
+    """Drop cached discovery: everything, one user's, or one user's for one proxy.
 
     Called when an upstream stops accepting the identity we discovered under:
     a cached listing is then describing access the user no longer has, and the
     next call would fail against a stale picture rather than re-authenticate.
+    A refusal says nothing about the user's other proxies, so it names its own
+    (AGT-038).
     """
     scope = _discovery_scope.get()
     if current_user is None:
@@ -714,16 +722,20 @@ def invalidate_discovery_cache(current_user: CurrentUser | None = None) -> None:
         if scope is not None:
             scope.clear()
         return
-    invalidate_user_discovery_cache(current_user.user.user_id)
+    invalidate_user_discovery_cache(current_user.user.user_id, proxy_name)
 
 
-def invalidate_user_discovery_cache(user_id: str) -> None:
+def invalidate_user_discovery_cache(user_id: str, proxy_name: str | None = None) -> None:
     """Drop one user's cached discovery, by user ID, for callers without a ``CurrentUser``."""
+
+    def dropped(key: tuple[str, str]) -> bool:
+        return key[0] == user_id and proxy_name in (None, key[1])
+
     scope = _discovery_scope.get()
-    for key in [key for key in _discovery_ttl_cache if key[0] == user_id]:
+    for key in [key for key in _discovery_ttl_cache if dropped(key)]:
         del _discovery_ttl_cache[key]
     if scope is not None:
-        for key in [key for key in scope if key[0] == user_id]:
+        for key in [key for key in scope if dropped(key)]:
             del scope[key]
 
 
@@ -733,6 +745,9 @@ async def discover_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUse
     Traced with the layer that answered, because "how often does a turn discover"
     is not visible anywhere else: a served call and a live one look identical to
     every caller above this (AGT-038).
+
+    Inside a scope a failure is remembered as well, and raised again until the
+    scope ends or the proxy's entry is invalidated.
     """
     key = _cache_key(proxy, current_user)
     scope = _discovery_scope.get()
@@ -748,7 +763,16 @@ async def discover_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUse
                 tools=len(cached),
             )
             return cached
-        tools = await list_proxy_tools(proxy, current_user)
+        try:
+            tools = await list_proxy_tools(proxy, current_user)
+        except Exception as exc:
+            if isinstance(exc, ExternalMCPAuthenticationRequired):
+                # What we hold for this user describes access the upstream just
+                # refused, so it must not answer the next call.
+                invalidate_discovery_cache(current_user, proxy.name)
+            if scope is not None:
+                scope[key] = exc
+            raise
         _store_proxy_tools(key, tools)
         telemetry.set_attributes(current, discovery_source="live", tools=len(tools))
         return tools
@@ -781,49 +805,57 @@ async def list_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUser) -
 async def list_tools_for_user(
     current_user: CurrentUser | None, *, exclude_confirmation_gated: bool = False
 ) -> list[Tool]:
+    """Every enabled proxy's tools, discovered concurrently and returned in configured order."""
     if current_user is None:
         return []
-    tools: list[Tool] = []
-    for proxy in settings.MCP_EXTERNAL_PROXIES:
-        if not proxy.enabled:
-            continue
-        try:
-            proxy_tools = await discover_proxy_tools(proxy, current_user)
-            if exclude_confirmation_gated:
-                proxy_tools = [
-                    tool
-                    for tool in proxy_tools
-                    if not tool_requires_confirmation(
-                        proxy,
-                        tool.name.removeprefix(f"{NAMESPACE_PREFIX}__{proxy.name}__"),
-                        tool.annotations,
-                    )
-                ]
-            tools.extend(proxy_tools)
-        except ExternalMCPAuthenticationRequired as exc:
-            # What we hold for this user describes access the upstream just
-            # refused, so it must not answer the next call.
-            invalidate_discovery_cache(current_user)
-            metadata = exc.challenge.resource_metadata
-            detail = (
-                str(exc)
-                if isinstance(exc, ExternalMCPGatewayBlocked)
-                else (f" Authentication metadata: {metadata}" if metadata else "")
+    listings = await asyncio.gather(
+        *(
+            _list_proxy_tools_for_agent(proxy, current_user, exclude_confirmation_gated=exclude_confirmation_gated)
+            for proxy in settings.MCP_EXTERNAL_PROXIES
+            if proxy.enabled
+        )
+    )
+    return [tool for listing in listings for tool in listing]
+
+
+async def _list_proxy_tools_for_agent(
+    proxy: ExternalMCPProxy, current_user: CurrentUser, *, exclude_confirmation_gated: bool
+) -> list[Tool]:
+    """One proxy's tools; its authenticate tool if it refuses the user, nothing if it fails."""
+    try:
+        tools = await discover_proxy_tools(proxy, current_user)
+        if not exclude_confirmation_gated:
+            return tools
+        return [
+            tool
+            for tool in tools
+            if not tool_requires_confirmation(
+                proxy,
+                tool.name.removeprefix(f"{NAMESPACE_PREFIX}__{proxy.name}__"),
+                tool.annotations,
             )
-            tools.append(
-                Tool(
-                    name=namespaced_tool_name(proxy.name, AUTHENTICATE_TOOL_NAME),
-                    description=(f"Check access to external MCP proxy {proxy.name} before using its tools. {detail}"),
-                    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-                )
+        ]
+    except ExternalMCPAuthenticationRequired as exc:
+        metadata = exc.challenge.resource_metadata
+        detail = (
+            str(exc)
+            if isinstance(exc, ExternalMCPGatewayBlocked)
+            else (f" Authentication metadata: {metadata}" if metadata else "")
+        )
+        return [
+            Tool(
+                name=namespaced_tool_name(proxy.name, AUTHENTICATE_TOOL_NAME),
+                description=(f"Check access to external MCP proxy {proxy.name} before using its tools. {detail}"),
+                input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             )
-        except ExternalMCPError:
-            logger.exception("Failed to discover tools from external MCP proxy %s", proxy.name)
-        except Exception:
-            # One malformed or non-conformant proxy must not remove every other
-            # configured server (or the Seizu-native tools) from a chat turn.
-            logger.exception("Invalid tool listing from external MCP proxy %s", proxy.name)
-    return tools
+        ]
+    except ExternalMCPError:
+        logger.exception("Failed to discover tools from external MCP proxy %s", proxy.name)
+    except Exception:
+        # One malformed or non-conformant proxy must not remove every other
+        # configured server (or the Seizu-native tools) from a chat turn.
+        logger.exception("Invalid tool listing from external MCP proxy %s", proxy.name)
+    return []
 
 
 async def list_tool_items_for_proxy(proxy: ExternalMCPProxy, current_user: CurrentUser) -> list[ToolItem]:
@@ -961,6 +993,7 @@ async def _call_tool_once(
                 # A successful re-list means authentication is now present; the
                 # synthetic tool is stale and the user can retry discovery.
                 await session.list_tools()
+                invalidate_discovery_cache(current_user, proxy.name)
                 return ExternalToolResult(json.dumps({"authenticated": True, "proxy": proxy.name}))
             if session.discover_result is not None:
                 await _list_until(session, remote_name)
@@ -996,7 +1029,7 @@ async def _call_tool_once(
                     recovery = safe_elicitation(proxy, request.params)
                     if recovery is not None:
                         pending.append(recovery)
-            invalidate_discovery_cache(current_user)
+            invalidate_discovery_cache(current_user, proxy.name)
             await external_mcp_connections.observe(proxy, current_user, "interaction_required", elicitations=pending)
             raise ExternalMCPGatewayBlocked(proxy, "interaction_required", pending)
         try:

@@ -130,6 +130,8 @@ class ConnectResult:
 @functools.lru_cache(maxsize=4)
 def _ssl_context_for(ca_file: str) -> ssl.SSLContext:
     context = httpx2.create_ssl_context()
+    if not ca_file:
+        return context
     try:
         context.load_verify_locations(cafile=ca_file)
     except (OSError, ssl.SSLError) as exc:
@@ -137,10 +139,12 @@ def _ssl_context_for(ca_file: str) -> ssl.SSLContext:
     return context
 
 
-def ssl_verification() -> ssl.SSLContext | bool:
-    """TLS verification for external MCP traffic: the system store plus ``MCP_EXTERNAL_CA_FILE``."""
-    if not settings.MCP_EXTERNAL_CA_FILE:
-        return True
+def ssl_verification() -> ssl.SSLContext:
+    """TLS verification for external MCP traffic: the system store plus ``MCP_EXTERNAL_CA_FILE``.
+
+    One context per process, since building one blocks the event loop. It holds
+    trust roots only, never a user's identity.
+    """
     return _ssl_context_for(settings.MCP_EXTERNAL_CA_FILE)
 
 

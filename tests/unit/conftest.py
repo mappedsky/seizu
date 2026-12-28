@@ -27,6 +27,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 # ``external_mcp.settings.MCP_EXTERNAL_PROXIES`` directly.
 os.environ["MCP_EXTERNAL_PROXIES"] = "[]"
 
+# The cross-turn discovery cache lives as long as the process, so a listing one
+# test discovered could answer another's. Tests of it patch the setting.
+os.environ["MCP_EXTERNAL_DISCOVERY_TTL_SECONDS"] = "0"
+
 # Unit tests enable telemetry explicitly when they exercise it. A developer's
 # Compose environment must not start an exporter thread in an unrelated test.
 os.environ["TELEMETRY_ENABLED"] = "false"

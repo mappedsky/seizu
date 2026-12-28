@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **External MCP tool lists are reused for five minutes by default.** `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` is now 300
+  instead of 0, so a tool a user gains or loses can take that long to show up in chat. Calls are still checked every
+  time. Set it to `0` for the old behavior.
+
+### Fixed
+
+- **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
+  tools of every gateway again each time a turn needed them. Gateways are now asked at the same time, a failing one is
+  asked once per stage of a turn, and planning no longer lists everything twice.
+- **`MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` reaches the containers** when it is set in `.env` for the Compose stack.
+
 ## [8.0.0] - 2026-12-27
 
 Cartography can now inventory several OCI registries in one run, limited to an
