@@ -1471,8 +1471,10 @@ MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE = _external_plugin_url_match_mode_from_env()
 # expires. Neither is an authorization decision (the call is still checked). A
 # proxy that refuses a user's identity has that user's listing for it dropped.
 # Held in memory by each process, so every worker host fills its own. Keep it
-# longer than the gap between a turn's stages, which can be minutes. 0 = off.
-MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 300)
+# longer than the gap between a turn's stages, which can be minutes. A listing
+# also carries the annotations that can waive confirmation, so a tool that comes
+# to need it can run without asking until the entry expires. 0 = off.
+MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 0)
 
 # PEM file of additional certificate authorities trusted for external MCP
 # proxies and their OAuth endpoints, on top of the system trust store (which

@@ -97,7 +97,7 @@ MCP_EXTERNAL_ENABLED=true
 MCP_EXTERNAL_PROXIES=[{"name":"drive","url":"https://mcp-proxy.example/mcp/drive","transport":"streamable_http","auth_mode":"m2m_jwt","token_env":"MCP_EXTERNAL_PROXY_TOKEN","header_mappings":{"subject":"X-Target-User-ID","issuer":"X-Target-User-Issuer","email":"X-Target-Email"}}]
 MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE=none
 # Reuse a proxy's discovered tool listing across turns, per user (0 = off).
-MCP_EXTERNAL_DISCOVERY_TTL_SECONDS=300
+MCP_EXTERNAL_DISCOVERY_TTL_SECONDS=0
 MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS=ext__drive__delete_file,ext__drive__share_file
 MCP_EXTERNAL_PROXY_TOKEN=<short-lived-service-jwt>
 ```
@@ -605,11 +605,13 @@ the same stage, and does not affect the others. Nothing to configure; it is
 always on.
 
 `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` adds a second layer that survives *between*
-turns and between the stages of one turn. It defaults to 300 seconds; `0` turns
-it off. Until an entry expires, a tool a user has just been granted can stay
+turns and between the stages of one turn. It is off by default. Until an entry expires, a tool a user has just been granted can stay
 invisible, one they have just lost can stay listed, and a change to a tool's
-annotations (which can decide whether it needs confirmation) is not seen.
-Neither changes what a call is allowed to do — every call is still checked by
+annotations is not seen. **Annotations can decide whether a tool needs
+confirmation, so a tool that comes to need it can run without asking until the
+entry expires**; name tools that must always ask in
+`MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS`. Access itself does not depend on the
+listing — every call is still checked by
 Seizu's RBAC and by the upstream. A cached listing is dropped for that user and
 proxy when the upstream refuses their identity.
 

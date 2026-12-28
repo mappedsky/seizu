@@ -6,12 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **External MCP tool lists are reused for five minutes by default.** `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` is now 300
-  instead of 0, so a tool a user gains or loses can take that long to show up in chat. Calls are still checked every
-  time. Set it to `0` for the old behavior.
-
 ### Fixed
 
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
