@@ -266,7 +266,8 @@ class ReportStore(ABC):
         """Store a listing and end its claim, only if ``claimant`` still holds it; return whether it did.
 
         A row deleted since the claim is not recreated. Rows of any user not
-        touched since ``prune_before`` are deleted.
+        touched since ``prune_before`` are deleted, unless a claim on them was
+        still live at ``fetched_at``.
         """
 
     @abstractmethod

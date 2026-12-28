@@ -1752,7 +1752,16 @@ class SQLModelReportStore(ReportStore):
         )
         async with AsyncSession(_get_engine()) as session:
             result = await session.execute(statement)
-            await session.execute(delete(record).where(col(record.updated_at) < prune_before))
+            await session.execute(
+                delete(record).where(
+                    col(record.updated_at) < prune_before,
+                    or_(
+                        col(record.refresh_claimant).is_(None),
+                        col(record.refresh_claim_expires_at).is_(None),
+                        col(record.refresh_claim_expires_at) <= fetched_at,
+                    ),
+                )
+            )
             await session.commit()
             return bool(getattr(result, "rowcount", 0))
 

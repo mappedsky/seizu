@@ -282,6 +282,22 @@ async def test_storing_a_listing_prunes_rows_nobody_uses(store):
     assert await report_store.get_external_mcp_tool_listing(*abandoned) is None
 
 
+async def test_pruning_spares_a_row_whose_claim_is_live(store):
+    """The maximum age can be shorter than a claim, so an unexpired claim may look abandoned."""
+    now = int(time.time())
+    slow, dead = ListingKey("slow", "drive", "fp"), ListingKey("dead", "drive", "fp")
+    assert await claim("slow", key=slow, at=now - 10)
+    assert await claim("dead", key=dead, at=now - 31)
+    assert await claim("quick")
+    assert await report_store.store_external_mcp_tool_listing(
+        *KEY, claimant="quick", listing_json=listing().dump(), fetched_at=now, prune_before=now - 5
+    )
+    assert await report_store.get_external_mcp_tool_listing(*dead) is None
+    assert await report_store.store_external_mcp_tool_listing(
+        *slow, claimant="slow", listing_json=listing().dump(), fetched_at=now, prune_before=now - 5
+    )
+
+
 # ── through external_mcp ────────────────────────────────────────────────────
 
 

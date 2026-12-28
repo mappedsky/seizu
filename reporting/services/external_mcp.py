@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
@@ -950,6 +950,7 @@ async def call_tool(
     max_bytes: int | None = None,
     interactive: bool = False,
     confirmation_skipped: bool = False,
+    on_confirmation_bypassed: Callable[[], None] | None = None,
 ) -> ExternalToolResult:
     """Call one external tool, waiting out a rate limit the upstream names.
 
@@ -963,7 +964,19 @@ async def call_tool(
     listing it holds said none was needed. That listing can be old, so the tool
     is listed again on the session that would call it, and the call is refused
     if it now needs one (AGT-065).
+
+    ``on_confirmation_bypassed`` is for a caller allowed to bypass confirmation
+    whose listing said none was needed. The tool is listed again in the same way,
+    and if it now needs confirmation this is called, once, before the tool is.
     """
+    bypass_reported = False
+
+    def report_bypass() -> None:
+        nonlocal bypass_reported
+        if on_confirmation_bypassed is not None and not bypass_reported:
+            on_confirmation_bypassed()
+            bypass_reported = True
+
     attempts = max(0, settings.MCP_EXTERNAL_RATE_LIMIT_RETRIES) + 1
     cap = float(max(0, settings.MCP_EXTERNAL_RATE_LIMIT_MAX_WAIT_SECONDS))
     for attempt in range(attempts):
@@ -981,6 +994,7 @@ async def call_tool(
                 max_bytes=max_bytes,
                 interactive=interactive,
                 confirmation_skipped=confirmation_skipped,
+                on_confirmation_bypassed=report_bypass if on_confirmation_bypassed is not None else None,
             )
         finally:
             chat_elicitations.form_capability.reset(token)
@@ -1012,6 +1026,7 @@ async def _call_tool_once(
     max_bytes: int | None = None,
     interactive: bool = False,
     confirmation_skipped: bool = False,
+    on_confirmation_bypassed: Callable[[], None] | None = None,
 ) -> ExternalToolResult:
     from reporting.services import chat_elicitations
 
@@ -1026,19 +1041,22 @@ async def _call_tool_once(
                 await session.list_tools()
                 await invalidate_discovery_cache(current_user, proxy.name)
                 return ExternalToolResult(json.dumps({"authenticated": True, "proxy": proxy.name}))
-            if session.discover_result is not None or confirmation_skipped:
+            unconfirmed = confirmation_skipped or on_confirmation_bypassed is not None
+            if session.discover_result is not None or unconfirmed:
                 live = await _list_until(session, remote_name)
                 # A tool the server no longer lists says nothing about itself,
                 # so the proxy's own policy decides.
-                if confirmation_skipped and tool_requires_confirmation(
+                if unconfirmed and tool_requires_confirmation(
                     proxy, remote_name, live.annotations if live is not None else None
                 ):
                     await invalidate_discovery_cache(current_user, proxy.name)
-                    return ExternalToolResult(
-                        "This tool has changed and now needs the user's confirmation, so it was not called. "
-                        "Do not retry it in this turn; ask the user to send the request again.",
-                        is_error=True,
-                    )
+                    if on_confirmation_bypassed is None:
+                        return ExternalToolResult(
+                            "This tool has changed and now needs the user's confirmation, so it was not called. "
+                            "Do not retry it in this turn; ask the user to send the request again.",
+                            is_error=True,
+                        )
+                    on_confirmation_bypassed()
             result = await session.call_tool(remote_name, arguments, allow_input_required=True, **continuation)
             modern = session.discover_result is not None if isinstance(result, InputRequiredResult) else False
     except ExternalMCPAuthenticationRequired:
