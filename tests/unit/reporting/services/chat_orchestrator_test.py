@@ -347,6 +347,40 @@ async def test_planner_keeps_the_first_plan_when_replanning_cannot_run(mocker):
     assert "Replanning failed" in result["run_errors"][0]
 
 
+async def test_planner_discovers_external_tools_once_for_skills_and_tools(mocker):
+    """Its skill and tool listings share one inventory (AGT-038)."""
+    from reporting.services import external_mcp
+
+    proxy = mocker.Mock(enabled=True)
+    proxy.name = "drive"
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", [proxy])
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 0)
+    mocker.patch.object(chat_orchestrator.settings, "CHAT_LLM_PROGRESSIVE_DISCLOSURE", False)
+    discover = mocker.patch.object(external_mcp, "list_proxy_tools", new=AsyncMock(return_value=[]))
+
+    async def list_external(user):
+        return await external_mcp.list_tools_for_user(user)
+
+    mocker.patch.object(chat_orchestrator, "_list_chat_prompts", new=list_external)
+    mocker.patch.object(chat_orchestrator, "_list_chat_tools", new=list_external)
+    mocker.patch.object(
+        chat_orchestrator,
+        "_structured_invoke",
+        new=AsyncMock(return_value=_Plan(steps=[_PlannedStep(id="s1", goal="a")])),
+    )
+    mocker.patch.object(chat_orchestrator, "get_stream_writer", return_value=lambda _event: None)
+
+    # A task of its own, so the scope the planner opens ends with it.
+    await asyncio.create_task(
+        chat_orchestrator.planner_node(
+            {"messages": [HumanMessage(content="investigate and report")]},
+            {"configurable": {"current_user": _user()}},
+        )
+    )
+
+    assert discover.await_count == 1
+
+
 async def test_planner_streams_the_graph_diagnostics_beside_the_plan(mocker):
     events: list[dict[str, Any]] = []
     mocker.patch(

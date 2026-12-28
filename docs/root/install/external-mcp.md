@@ -597,16 +597,28 @@ Listing a proxy's tools opens a transport, negotiates MCP and reads a
 paginated `tools/list`. One chat turn needs that answer several times — the
 capability listing in the system prompt, the planner's own, and each skill
 render that resolves its declared dependencies — so Seizu discovers each proxy
-**once per turn** and reuses it for the rest of that turn. Nothing to configure;
-it is always on and cannot go stale within a turn.
+about **once per turn** and reuses it. An orchestrated turn asks again at each
+stage: planning, each batch of steps, and each step that runs on another
+worker. Proxies are asked at the same time, so a listing takes as long as the
+slowest one. A proxy that is down or refuses the user is not asked again within
+the same stage, and does not affect the others. Nothing to configure; it is
+always on.
 
 `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` adds a second layer that survives *between*
-turns, so a fresh turn need not discover at all. It is off by default because it
-can be stale: a tool a user has just been granted stays invisible, and one they
-have just lost stays listed, until the entry expires. Neither changes what a
-call is allowed to do — every call is still checked by Seizu's RBAC and by the
-upstream — but both are visible to the user. A cached listing is dropped for
-that user as soon as an upstream refuses their identity.
+turns and between the stages of one turn. It is off by default. Until an entry expires, a tool a user has just been granted can stay
+invisible, one they have just lost can stay listed, and a change to a tool's
+annotations is not seen. **Annotations can decide whether a tool needs
+confirmation, so a tool that comes to need it can run without asking until the
+entry expires**; name tools that must always ask in
+`MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS`. Access itself does not depend on the
+listing — every call is still checked by
+Seizu's RBAC and by the upstream. A cached listing is dropped for that user and
+proxy when the upstream refuses their identity.
+
+Each process keeps this layer in its own memory. With several Temporal worker
+hosts, each host lists a user's tools once before it can reuse them, and
+dropping an entry on one host leaves the others' until they expire. Restart the
+web service and the workers to clear it everywhere.
 
 Both layers are keyed per user, because a proxy's listing reflects the delegated
 identity it was fetched with.

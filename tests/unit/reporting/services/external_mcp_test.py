@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -605,3 +606,90 @@ async def test_discovery_traces_which_layer_answered(mocker):
     # same function, so this must not assume it owns every recorded call.
     sources = [item["discovery_source"] for item in recorded if "discovery_source" in item]
     assert sources == ["live", "scope", "ttl"]
+
+
+def _three_proxies(mocker):
+    proxies = [_proxy(name=name) for name in ("one", "two", "three")]
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", proxies)
+    return proxies
+
+
+def _listing(proxy):
+    name = external_mcp.namespaced_tool_name(proxy.name, "read")
+    return [external_mcp.Tool(name=name, input_schema={"type": "object"})]
+
+
+@pytest.mark.parametrize("ttl", [0, 300])
+@pytest.mark.parametrize("refusing", ["one", "two", "three"])
+async def test_one_refusing_proxy_does_not_rediscover_the_others(mocker, ttl, refusing):
+    """AGT-038: a refusal says nothing about the user's other proxies."""
+    _three_proxies(mocker)
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", ttl)
+    calls: list[str] = []
+
+    async def discover(proxy, _user):
+        calls.append(proxy.name)
+        if proxy.name == refusing:
+            raise external_mcp.ExternalMCPAuthenticationRequired(external_mcp.OAuthChallenge(proxy.name))
+        return _listing(proxy)
+
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=discover)
+    user = _cache_user("u1")
+
+    with external_mcp.discovery_scope():
+        first = await external_mcp.list_tools_for_user(user)
+        assert await external_mcp.list_tools_for_user(user) == first
+    assert sorted(calls) == ["one", "three", "two"]
+    assert external_mcp.namespaced_tool_name(refusing, external_mcp.AUTHENTICATE_TOOL_NAME) in {t.name for t in first}
+
+    calls.clear()
+    with external_mcp.discovery_scope():
+        await external_mcp.list_tools_for_user(user)
+    # The next turn asks the refusing proxy again; the TTL still serves the rest.
+    assert sorted(calls) == ([refusing] if ttl else ["one", "three", "two"])
+
+
+async def test_a_failure_is_remembered_only_within_its_scope(mocker):
+    proxy = _proxy()
+    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 0)
+    discover = mocker.patch.object(
+        external_mcp, "list_proxy_tools", new=AsyncMock(side_effect=external_mcp.ExternalMCPError("down"))
+    )
+    user = _cache_user("u1")
+
+    with external_mcp.discovery_scope():
+        for _ in range(2):
+            with pytest.raises(external_mcp.ExternalMCPError):
+                await external_mcp.discover_proxy_tools(proxy, user)
+        assert discover.await_count == 1
+        # What a successful authenticate call does.
+        external_mcp.invalidate_discovery_cache(user, proxy.name)
+        discover.side_effect = None
+        discover.return_value = []
+        assert await external_mcp.discover_proxy_tools(proxy, user) == []
+
+    discover.side_effect = external_mcp.ExternalMCPError("down")
+    for _ in range(2):
+        with pytest.raises(external_mcp.ExternalMCPError):
+            await external_mcp.discover_proxy_tools(proxy, user)
+    assert discover.await_count == 4
+
+
+async def test_proxies_are_discovered_concurrently_in_configured_order(mocker):
+    proxies = _three_proxies(mocker)
+    started: list[str] = []
+    everyone_started = asyncio.Event()
+
+    async def discover(proxy, _user):
+        started.append(proxy.name)
+        if len(started) == len(proxies):
+            everyone_started.set()
+        # Only passes if no proxy waits for another to finish.
+        await asyncio.wait_for(everyone_started.wait(), timeout=5)
+        return _listing(proxy)
+
+    mocker.patch.object(external_mcp, "list_proxy_tools", new=discover)
+
+    tools = await external_mcp.list_tools_for_user(_cache_user("u1"))
+
+    assert [tool.name for tool in tools] == [_listing(proxy)[0].name for proxy in proxies]

@@ -1468,9 +1468,12 @@ MCP_EXTERNAL_PLUGIN_URL_MATCH_MODE = _external_plugin_url_match_mode_from_env()
 # duplication is always removed, within the turn, regardless of this setting.
 # This is the cross-turn layer, which can be stale: a tool the user has just
 # lost stays listed, and one they have just gained stays hidden, until it
-# expires. Neither is an authorization decision (the call is still checked), but
-# both are visible, so 0 = off is the default. Cleared for a user whenever an
-# upstream refuses their identity.
+# expires. Neither is an authorization decision (the call is still checked). A
+# proxy that refuses a user's identity has that user's listing for it dropped.
+# Held in memory by each process, so every worker host fills its own. Keep it
+# longer than the gap between a turn's stages, which can be minutes. A listing
+# also carries the annotations that can waive confirmation, so a tool that comes
+# to need it can run without asking until the entry expires. 0 = off.
 MCP_EXTERNAL_DISCOVERY_TTL_SECONDS = int_env("MCP_EXTERNAL_DISCOVERY_TTL_SECONDS", 0)
 
 # PEM file of additional certificate authorities trusted for external MCP

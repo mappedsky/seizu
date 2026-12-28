@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import json
 import os
+import ssl
 import time
 from contextlib import asynccontextmanager
 from unittest.mock import patch
@@ -717,7 +718,10 @@ async def test_disconnect_deletes_even_when_the_gateway_refuses_revocation(gatew
 
 def test_tls_verification_defaults_to_the_system_store(mocker):
     mocker.patch("reporting.settings.MCP_EXTERNAL_CA_FILE", "")
-    assert external_mcp_oauth.ssl_verification() is True
+    context = external_mcp_oauth.ssl_verification()
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname
+    assert external_mcp_oauth.ssl_verification() is context
 
 
 def test_an_unreadable_ca_file_names_the_setting(mocker, tmp_path):
