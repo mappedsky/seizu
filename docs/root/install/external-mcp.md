@@ -616,7 +616,7 @@ proxy when the upstream refuses their identity.
 Each process keeps this layer in its own memory. With several Temporal worker
 hosts, each host lists a user's tools once before it can reuse them, and
 dropping an entry on one host leaves the others' until they expire. Restart the
-workers to clear it everywhere.
+web service and the workers to clear it everywhere.
 
 Both layers are keyed per user, because a proxy's listing reflects the delegated
 identity it was fetched with.
