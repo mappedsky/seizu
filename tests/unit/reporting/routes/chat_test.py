@@ -599,7 +599,7 @@ async def test_chat_stream_surfaces_output_limit_finish_reason(mocker):
     assert '"delta":"Partial answer"' in body
     assert '"finishReason":"length"' in body
     assert '"response_cut_off":true' in body
-    assert '"messageMetadata":{"finish_reason":"length","response_cut_off":true}' in body
+    assert '"messageMetadata":{"finish_reason":"length","response_cut_off":true,"created_at":"' in body
 
 
 async def test_chat_stream_continuation_reuses_message_id_and_emits_marker(mocker):
@@ -1002,6 +1002,37 @@ async def test_chat_history_timestamps_both_turns(mocker):
     assert all(stamp.tzinfo is not None for stamp in parsed)
 
 
+async def test_chat_stream_closes_with_the_time_the_turn_ended(mocker):
+    """The live answer is timed from the end of its turn, as history times it."""
+    import asyncio
+    import json
+    from datetime import UTC, datetime
+
+    produced: list[datetime] = []
+
+    class SlowGraph:
+        async def astream(self, *_args, **_kwargs):
+            yield {"kind": "token", "content": "Partial"}
+            await asyncio.sleep(0.05)
+            produced.append(datetime.now(UTC))
+            yield {"kind": "token", "content": " answer"}
+
+    mocker.patch("reporting.services.chat_turns.get_chat_graph", return_value=SlowGraph())
+    _patch_chat_sessions(mocker, [("test-user-id", "1014")])
+
+    app = _make_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await _send(client, json={"message": "Hi", "thread_id": "1014"})
+
+    frames = [
+        json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: {")
+    ]
+    start = next(frame for frame in frames if frame["type"] == "start")
+    finish = next(frame for frame in frames if frame["type"] == "finish")
+    assert "created_at" not in start["messageMetadata"]
+    assert datetime.fromisoformat(finish["messageMetadata"]["created_at"]) >= produced[0]
+
+
 async def test_chat_history_omits_timestamp_for_unstamped_messages(mocker):
     """A message persisted before timestamps existed reports no time."""
     from langchain_core.messages import AIMessage, HumanMessage
@@ -1046,8 +1077,7 @@ async def test_chat_history_hides_and_collapses_continue_response_turn(mocker):
     assert messages[0]["text"] == "Hi"
     assert messages[1]["text"].startswith("I received your message: Hi")
     # Collapsed back into one answer: no cut-off marker survives, and the merged
-    # message keeps the timestamp of the turn it continues rather than gaining a
-    # second one.
+    # message has one timestamp.
     assert set(messages[1]["metadata"]) == {"created_at"}
 
 

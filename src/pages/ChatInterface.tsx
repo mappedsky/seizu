@@ -180,8 +180,9 @@ type SeizuChatMessage = UIMessage<
     finish_reason?: string;
     response_cut_off?: boolean;
     seizu_hidden?: boolean;
-    // ISO-8601 UTC, stamped when the message was persisted. Absent while a turn
-    // is still live (see liveTimestamps) and on messages persisted before
+    // ISO-8601 UTC: when a question was sent or an answer finished. An answer
+    // gets it from the stream's closing frame or from history. Absent while a
+    // turn is still live (see liveTimestamps) and on messages persisted before
     // timestamps were recorded.
     created_at?: string;
     // Set by useChatHistory on messages read back from the checkpoint.
@@ -1185,10 +1186,20 @@ const ChatTranscript = memo(function ChatTranscript({
   );
   const elicitationOutcomes = useElicitationOutcomes(visibleMessages);
 
-  // A message only carries a server timestamp once it comes back from
-  // /chat/history; the copy the stream produces has none. So a message that is
-  // neither timed nor yet persisted is stamped with the browser's clock, and
-  // that stands in until the thread is reloaded. Server metadata always wins.
+  // Id of the assistant message currently being streamed. It renders through
+  // <StreamingMarkdown> (plain text while tokens arrive, parsed on quiesce)
+  // rather than feeding the whole growing response to Markdoc every token.
+  const streamingMessageId =
+    status === 'streaming' ? (messages.at(-1)?.id ?? null) : null;
+
+  // The server times an answer when its turn ends, on the stream's closing
+  // frame, and everything else in /chat/history. A message that is neither
+  // timed nor yet persisted (a question just sent, an answer whose stream broke
+  // off) is stamped with the browser's clock, and that stands in until the
+  // thread is reloaded. Server metadata always wins.
+  //
+  // The answer being streamed has no time: it shows when the turn ended, so it
+  // must not be stamped, or keep the time of the answer it continues, before then.
   //
   // A message the server has persisted but not timed is a turn from before
   // timestamps were recorded: it gets no time at all rather than today's date,
@@ -1206,24 +1217,23 @@ const ChatTranscript = memo(function ChatTranscript({
     for (const message of messages) {
       if (message.metadata?.created_at || message.metadata?.seizu_persisted)
         continue;
+      if (message.role === 'assistant' && message.id === streamingMessageId)
+        continue;
       next[message.id] = previous[message.id] ?? now;
     }
     seenTimestampsRef.current = next;
     return next;
-  }, [messages]);
+  }, [messages, streamingMessageId]);
   const messageTime = useCallback(
     (message: SeizuChatMessage): string =>
-      formatMessageTime(
-        message.metadata?.created_at ?? liveTimestamps[message.id],
-      ),
-    [liveTimestamps],
+      message.role === 'assistant' && message.id === streamingMessageId
+        ? ''
+        : formatMessageTime(
+            message.metadata?.created_at ?? liveTimestamps[message.id],
+          ),
+    [liveTimestamps, streamingMessageId],
   );
 
-  // Id of the assistant message currently being streamed. It renders through
-  // <StreamingMarkdown> (plain text while tokens arrive, parsed on quiesce)
-  // rather than feeding the whole growing response to Markdoc every token.
-  const streamingMessageId =
-    status === 'streaming' ? (messages.at(-1)?.id ?? null) : null;
   const continuableMessage = useMemo(() => {
     const lastMessage = messages.at(-1);
     return lastMessage && canLoadMore(lastMessage) ? lastMessage : null;

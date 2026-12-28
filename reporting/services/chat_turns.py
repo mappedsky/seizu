@@ -101,17 +101,20 @@ def render_parts(chunk: Any, text_id: str) -> list[dict[str, Any]]:
     return []
 
 
-def finish_parts(finish_reason: str) -> list[dict[str, Any]]:
-    return [
-        {
-            "type": "finish",
-            "finishReason": finish_reason,
-            "messageMetadata": {
-                "finish_reason": finish_reason,
-                "response_cut_off": finish_reason == "length",
-            },
-        }
-    ]
+def finish_parts(finish_reason: str, *, ended_at: str | None = None) -> list[dict[str, Any]]:
+    """The frame that closes a turn's stream.
+
+    ``ended_at`` is the ISO-8601 time the turn ended, sent as the message's
+    ``created_at`` so a live or replayed answer shows the same kind of time as
+    one read from history. Omit it when the turn itself has not ended.
+    """
+    metadata: dict[str, Any] = {
+        "finish_reason": finish_reason,
+        "response_cut_off": finish_reason == "length",
+    }
+    if ended_at is not None:
+        metadata["created_at"] = ended_at
+    return [{"type": "finish", "finishReason": finish_reason, "messageMetadata": metadata}]
 
 
 class ChatTurnPublisher:
@@ -541,19 +544,20 @@ async def produce_turn(
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await child
 
+        ended_at = datetime.now(UTC).isoformat()
         if status == "failed":
             await publisher.publish(
                 [
                     {"type": "text-end", "id": turn.text_id},
                     {"type": "error", "errorText": "Chat stream failed"},
-                    *finish_parts("error"),
+                    *finish_parts("error", ended_at=ended_at),
                 ]
             )
         else:
             await publisher.publish(
                 [
                     {"type": "text-end", "id": turn.text_id},
-                    *finish_parts("stop" if status == "canceled" else finish_reason),
+                    *finish_parts("stop" if status == "canceled" else finish_reason, ended_at=ended_at),
                 ]
             )
         # Flushed here rather than left to __aexit__: last_seq has to name a

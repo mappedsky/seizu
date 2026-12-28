@@ -2638,6 +2638,71 @@ describe('ChatInterface', () => {
     );
   });
 
+  it('times a streamed answer when its turn ends, not when it began', async () => {
+    const began = new Date('2026-03-04T10:00:00Z');
+    const broke = new Date('2026-03-04T10:05:00Z');
+    const ended = '2026-03-04T10:07:00+00:00';
+    const showChat = (
+      status: 'streaming' | 'ready',
+      metadata?: { created_at: string },
+    ) =>
+      mockUseChat.mockReturnValue({
+        id: 'chat-id',
+        messages: [
+          {
+            id: 'assistant-message',
+            role: 'assistant',
+            parts: [{ type: 'text', text: 'An answer' }],
+            metadata,
+          },
+        ],
+        sendMessage: jest.fn(),
+        regenerate: jest.fn(),
+        stop: jest.fn(),
+        resumeStream: jest.fn(),
+        addToolResult: jest.fn(),
+        addToolOutput: jest.fn(),
+        addToolApprovalResponse: jest.fn(),
+        status,
+        error: undefined,
+        setMessages: jest.fn(),
+        clearError: jest.fn(),
+      });
+
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(began);
+      showChat('streaming');
+      const { rerender } = render(chatTree({}));
+      await act(async () => {});
+      expect(screen.getByText('An answer')).toBeInTheDocument();
+      expect(screen.queryByText(began.toLocaleString())).toBeNull();
+
+      // The stream stopped without a closing frame: the browser's clock now.
+      jest.setSystemTime(broke);
+      showChat('ready');
+      rerender(chatTree({}));
+      await act(async () => {});
+      expect(screen.getByText(broke.toLocaleString())).toBeInTheDocument();
+
+      // A continuation hides the earlier time until it ends.
+      showChat('streaming', { created_at: broke.toISOString() });
+      rerender(chatTree({}));
+      await act(async () => {});
+      expect(screen.queryByText(broke.toLocaleString())).toBeNull();
+
+      // The closing frame's time wins over the browser's.
+      showChat('ready', { created_at: ended });
+      rerender(chatTree({}));
+      await act(async () => {});
+      expect(
+        screen.getByText(new Date(ended).toLocaleString()),
+      ).toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('shows load more on output-limited assistant responses', async () => {
     const sendMessage = jest.fn();
     const touchSession = jest.fn();
