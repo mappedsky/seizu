@@ -137,13 +137,15 @@ async def test_waiting_on_another_process_is_bounded(store, mocker):
 
 async def test_a_cancelled_caller_does_not_cancel_the_shared_refresh(store):
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def discover():
+        started.set()
         await gate.wait()
         return listing()
 
     caller = asyncio.create_task(external_mcp_listings.get(KEY, discover))
-    await asyncio.sleep(0.05)
+    await started.wait()
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await caller
@@ -177,17 +179,19 @@ async def test_a_refresh_that_outlives_its_row_stores_nothing(store):
 async def test_a_caller_joining_a_refresh_whose_claim_was_lost_gets_the_new_listing(store):
     """Another process handles the disconnect, so this one still offers its old refresh to join."""
     gate = asyncio.Event()
+    started = asyncio.Event()
     calls = []
 
     async def discover():
         calls.append(None)
         if len(calls) == 1:
+            started.set()
             await gate.wait()
             return listing("before-disconnect")
         return listing("after-disconnect")
 
     before = asyncio.create_task(external_mcp_listings.get(KEY, discover))
-    await asyncio.sleep(0.05)
+    await started.wait()
     await report_store.delete_external_mcp_tool_listings("u1", "drive")
     after = asyncio.create_task(external_mcp_listings.get(KEY, discover))
     await asyncio.sleep(0.05)
