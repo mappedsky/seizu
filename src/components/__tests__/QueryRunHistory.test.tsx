@@ -32,16 +32,21 @@ const checkAuthReady = () => true;
 const realFetch = globalThis.fetch;
 const fetchMock = jest.fn();
 
+/** Answers as the server does; `all` may gain runs between requests. */
 function serve(all: QueryHistoryItem[]) {
   fetchMock.mockImplementation((url: string) => {
-    const page = Number(new URL(url, 'http://x').searchParams.get('page'));
+    const before = new URL(url, 'http://x').searchParams.get('before');
+    const from = before
+      ? all.findIndex((item) => item.history_id === before) + 1
+      : 0;
+    const items = all.slice(from, from + PAGE);
     return Promise.resolve({
       ok: true,
       json: () =>
         Promise.resolve({
-          items: all.slice((page - 1) * PAGE, page * PAGE),
-          total: all.length,
-          page,
+          items,
+          total: all.length - from,
+          page: 1,
           per_page: PAGE,
         }),
     });
@@ -100,6 +105,33 @@ describe('QueryRunHistory', () => {
     fireEvent.click(screen.getByRole('button', { name: /older runs \(11\)/ }));
     await waitFor(() => expect(rows()).toHaveLength(60));
     expect(screen.queryByRole('button', { name: /older runs/ })).toBeNull();
+  });
+
+  it('repeats nothing when a run is added between pages', async () => {
+    const all = runs(60);
+    serve(all);
+    render(<QueryRunHistory threadId="t1" onSelect={jest.fn()} />);
+    await waitFor(() => expect(rows()).toHaveLength(49));
+
+    all.unshift({ ...all[0], history_id: 'h061', query: 'RETURN 61' });
+    fireEvent.click(screen.getByRole('button', { name: /older runs/ }));
+    await waitFor(() => expect(rows()).toHaveLength(60));
+    expect(screen.queryByText('Run again, unchanged')).toBeNull();
+    expect(screen.queryByRole('button', { name: /older runs/ })).toBeNull();
+  });
+
+  it('shows the run on screen when it is the last of a page', async () => {
+    serve(runs(130));
+    render(
+      <QueryRunHistory
+        threadId="t1"
+        activeHistoryId="h081"
+        onSelect={jest.fn()}
+      />,
+    );
+    await waitFor(() => expect(rows()).toHaveLength(99));
+    expect(rows()[49]).toHaveAttribute('aria-current', 'true');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('loads as far back as the run on screen', async () => {

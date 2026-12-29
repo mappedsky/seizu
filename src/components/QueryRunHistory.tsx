@@ -28,12 +28,14 @@ export default function QueryRunHistory({
   activeHistoryId,
   onSelect,
 }: QueryRunHistoryProps) {
-  const { items, total, loading, failed, loadMore } = useAllRuns(threadId);
-  const hasMore = total === null || items.length < total;
+  const { items, older, loading, failed, loadMore } = useAllRuns(threadId);
+  const first = older === null;
+  const hasMore = older !== 0;
+  // The oldest loaded run waits for the one before it, to show what it changed.
+  const shown = hasMore ? items.slice(0, -1) : items;
   const found =
     !activeHistoryId ||
-    items.some((item) => item.history_id === activeHistoryId);
-  const first = total === null;
+    shown.some((item) => item.history_id === activeHistoryId);
 
   // The first page, then as far back as the run on screen.
   useEffect(() => {
@@ -45,13 +47,10 @@ export default function QueryRunHistory({
     if (found) activeRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [found]);
 
-  // The oldest loaded run waits for the one before it, to show what it changed.
-  const shown = hasMore ? items.slice(0, -1) : items;
-
-  if (total === 0) {
+  if (!first && items.length === 0) {
     return (
       <Typography variant="body2" sx={{ color: 'text.secondary', p: 2 }}>
-        No runs recorded yet. A query that fails to run is not recorded.
+        No runs recorded yet. A query you wrote is recorded once it runs.
       </Typography>
     );
   }
@@ -162,7 +161,7 @@ export default function QueryRunHistory({
             onClick={loadMore}
             sx={{ textTransform: 'none' }}
           >
-            Show older runs ({total - shown.length})
+            Show older runs ({older + items.length - shown.length})
           </Button>
         </Box>
       )}

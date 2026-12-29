@@ -7,15 +7,15 @@ export interface QueryChange {
 
 interface Token {
   text: string;
-  /** Whether whitespace came before it. */
-  spaced: boolean;
+  /** What separates it from the token before: a line comment ends its line. */
+  space: '' | ' ' | '\n';
 }
 
 type Op = Token & { kind: 'same' | 'added' | 'removed' };
 
-// Quoted text, dotted names and numbers, or a single other character.
+// Quoted text, comments, dotted names and numbers, or a single other character.
 const TOKEN =
-  /(\s*)('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]*`|[\w$]+(?:\.[\w$]+)*|\S)/g;
+  /(\s*)('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]*`|\/\/[^\r\n]*?(?=[ \t]*(?:[\r\n]|$))|\/\*[\s\S]*?\*\/|[\w$]+(?:\.[\w$]+)*|\S)/g;
 
 /** Edits taking more comparisons than this are not worked out. */
 const MAX_COMPARISONS = 250_000;
@@ -25,10 +25,15 @@ const MIN_SHARED = 0.4;
 const MAX_INLINE_GAP = 3;
 
 function tokenize(query: string): Token[] {
-  return Array.from(query.matchAll(TOKEN), ([, space, text]) => ({
-    text,
-    spaced: space !== '',
-  }));
+  let afterLineComment = false;
+  return Array.from(query.matchAll(TOKEN), ([, space, text]) => {
+    const token: Token = {
+      text,
+      space: afterLineComment ? '\n' : space ? ' ' : '',
+    };
+    afterLineComment = text.startsWith('//');
+    return token;
+  });
 }
 
 /** The edits turning `before` into `after`, or null when better shown whole. */
@@ -102,8 +107,9 @@ function contextStart(ops: Op[], change: number, floor: number): number {
 
 /**
  * What changed between two versions of a query, with the word before each
- * change for context. Whitespace is ignored, so an empty list means the same
- * query. Null means the versions are better shown whole. With `whole`, the
+ * change for context. Whitespace is ignored outside quotes and comments, so an
+ * empty list means the same query. The text holds a newline where a line comment
+ * ends. Null means the versions are better shown whole. With `whole`, the
  * unchanged text is kept rather than elided.
  */
 export function diffQueries(
@@ -118,11 +124,11 @@ export function diffQueries(
   const push = (op: Op) => {
     const last = changes.at(-1);
     if (last?.kind === op.kind) {
-      last.text += (op.spaced ? ' ' : '') + op.text;
+      last.text += op.space + op.text;
     } else {
       // A space between two stretches belongs to neither's marking.
-      if (last && last.kind !== 'gap' && op.spaced)
-        changes.push({ kind: 'same', text: ' ' });
+      if (last && last.kind !== 'gap' && op.space)
+        changes.push({ kind: 'same', text: op.space });
       changes.push({ kind: op.kind, text: op.text });
     }
   };

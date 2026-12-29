@@ -23,18 +23,22 @@ async def list_query_history(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=20, ge=1, le=100),
     thread_id: str | None = Query(default=None, max_length=STORE_ID_MAX_LENGTH, pattern=STORE_ID_PATTERN),
+    before: str | None = Query(default=None, max_length=STORE_ID_MAX_LENGTH, pattern=STORE_ID_PATTERN),
     current: CurrentUser = Depends(require_permission(Permission.QUERY_HISTORY_READ)),
 ) -> Any:
     """Return the authenticated user's query history, paginated newest-first.
 
     History is strictly scoped to the calling user — other users' history is
     never returned. ``thread_id`` narrows it to the runs of one console query.
+    ``before`` narrows it to entries older than that history id, and ``total`` to
+    how many there are: page by it to be unaffected by runs added meanwhile.
     """
     items, total = await report_store.list_query_history(
         user_id=current.user.user_id,
         page=page,
         per_page=per_page,
         thread_id=thread_id,
+        before=before,
     )
     return QueryHistoryListResponse(
         items=items,
@@ -63,7 +67,7 @@ async def get_query_history_item(
 async def list_query_history_threads(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=20, ge=1, le=100),
-    current: CurrentUser = Depends(require_permission(Permission.QUERY_HISTORY_READ)),
+    current: CurrentUser = Depends(require_permission(Permission.QUERY_EXECUTE, Permission.QUERY_HISTORY_READ)),
 ) -> Any:
     """Return the caller's console queries, most recently run first.
 

@@ -3278,6 +3278,32 @@ async def test_query_history_thread_ids_are_scoped_to_their_user(store):
         assert (threads[0].title, threads[0].entry_count, threads[0].latest) == (title, 1, entry)
 
 
+async def test_query_history_before_an_entry_is_unaffected_by_new_runs(store):
+    ids = [(await store.save_query_history("user-1", f"RETURN {n}", thread_id="1")).history_id for n in range(4)]
+    await store.save_query_history("user-1", "RETURN 'other'", thread_id="2")
+    theirs = await store.save_query_history("user-2", "RETURN 2", thread_id="1")
+
+    items, total = await store.list_query_history("user-1", page=1, per_page=2, thread_id="1", before=ids[3])
+    assert [item.history_id for item in items] == [ids[2], ids[1]]
+    assert total == 3
+    # Another user's entry is no place to read from.
+    assert await store.list_query_history("user-1", page=1, per_page=2, before=theirs.history_id) == ([], 0)
+
+
+async def test_a_late_save_does_not_move_a_query_history_thread_back(store, mocker):
+    clock = mocker.patch("reporting.services.report_store.sql.datetime")
+    clock.now.return_value = datetime(2024, 1, 1, 10, 0, 3, tzinfo=UTC)
+    await store.save_query_history("user-1", "RETURN 1", thread_id="1")
+    # Stamped earlier, written later.
+    clock.now.return_value = datetime(2024, 1, 1, 10, 0, 1, tzinfo=UTC)
+    await store.save_query_history("user-1", "RETURN 2", thread_id="1")
+
+    threads, total = await store.list_query_history_threads("user-1", page=1, per_page=20)
+    assert total == 1
+    assert threads[0].entry_count == 2
+    assert threads[0].updated_at == "2024-01-01T10:00:03+00:00"
+
+
 async def test_renaming_a_query_history_thread_keeps_its_place_and_survives_runs(store):
     await store.save_query_history("user-1", "RETURN 1", thread_id="1")
     await store.save_query_history("user-1", "RETURN 2", thread_id="2")

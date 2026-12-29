@@ -137,6 +137,15 @@ export default function QueryConsole() {
     schemaPanel;
   const [historyRefreshTrigger, setHistoryRefreshTrigger] = useState(0);
 
+  // The history entry being fetched to restore, which holds back Run and Ask:
+  // until it lands there is no telling which query they would add to.
+  const restoringRef = useRef<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const endRestore = useCallback(() => {
+    restoringRef.current = null;
+    setRestoring(false);
+  }, []);
+
   const handleQueryComplete = useCallback(
     (historyId: string | null) => {
       // Null for a re-executed history entry, which creates no new record and
@@ -203,6 +212,9 @@ export default function QueryConsole() {
     // Until the entry names its own query, a run belongs to none already here.
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
     setThreadId(uuidv7());
+    restoringRef.current = historyId ? entry : null;
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setRestoring(historyId !== null);
     if (!historyId) {
       // Back to the console before anything ran: an empty editor, no result.
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
@@ -218,10 +230,12 @@ export default function QueryConsole() {
       key: (previous?.key ?? 0) + 1,
     }));
     void fetchHistoryItem(historyId).then((item) => {
-      // Stale only once the page has moved to another entry. Not a cleanup
-      // flag: StrictMode's re-run returns early above, so a flag set by the
+      // Stale only once the page has moved to another entry, or another query
+      // was started or opened on this one. Not a cleanup flag: StrictMode's re-run returns early above, so a flag set by the
       // first run's cleanup would drop the only fetch there is.
-      if (handledEntryRef.current !== entry || !item) return;
+      if (restoringRef.current !== entry) return;
+      endRestore();
+      if (!item) return;
       setQueryText(item.query);
       if (item.thread_id) setThreadId(item.thread_id);
       if (item.prompt) {
@@ -238,6 +252,7 @@ export default function QueryConsole() {
     navigationType,
     fetchHistoryItem,
     cancelGeneration,
+    endRestore,
   ]);
 
   // Leaving the page drops a generation in flight, or its answer would land
@@ -246,7 +261,7 @@ export default function QueryConsole() {
 
   const handleRun = useCallback(() => {
     const trimmed = queryTextRef.current.trim();
-    if (!trimmed) return;
+    if (!trimmed || restoringRef.current) return;
     stopGenerating();
     // The query being run is the user's own now, so the question it may have
     // come from no longer describes it.
@@ -267,7 +282,7 @@ export default function QueryConsole() {
   /** Turn the question into a query, put it in the editor, and run it if it validated. */
   const handleGenerate = useCallback(async () => {
     const question = questionTextRef.current.trim();
-    if (!question) return;
+    if (!question || restoringRef.current) return;
     stopGenerating();
     const seq = generationSeqRef.current;
     const controller = new AbortController();
@@ -351,6 +366,7 @@ export default function QueryConsole() {
   /** Start a new query from the schema browser and run it immediately. */
   const handleQuerySelect = useCallback(
     (query: string) => {
+      endRestore();
       stopGenerating();
       setNote(null);
       setQuestionText('');
@@ -365,12 +381,13 @@ export default function QueryConsole() {
       }));
       dismissSchemaPanel();
     },
-    [dismissSchemaPanel, stopGenerating],
+    [dismissSchemaPanel, endRestore, stopGenerating],
   );
 
   /** Load a query from history into the editor and re-execute by history ID. */
   const handleHistorySelect = useCallback(
     (item: QueryHistoryItem) => {
+      endRestore();
       stopGenerating();
       // An unsent question would lock the query being opened.
       setQuestionText('');
@@ -393,7 +410,7 @@ export default function QueryConsole() {
       navigate(`?h=${item.history_id}`, { state: OWN_ENTRY });
       dismissSchemaPanel();
     },
-    [navigate, dismissSchemaPanel, stopGenerating],
+    [navigate, dismissSchemaPanel, endRestore, stopGenerating],
   );
 
   const setHistoryOpen = useCallback((open: boolean) => {
@@ -450,6 +467,7 @@ export default function QueryConsole() {
 
   /** Start from scratch: empty editor and question, no result, no `?h=`. */
   const handleNewQuery = useCallback(() => {
+    endRestore();
     stopGenerating();
     setQueryText('');
     setQuestionText('');
@@ -461,7 +479,13 @@ export default function QueryConsole() {
     }
     dismissSchemaPanel();
     composerRef.current?.focus();
-  }, [dismissSchemaPanel, location.search, navigate, stopGenerating]);
+  }, [
+    dismissSchemaPanel,
+    endRestore,
+    location.search,
+    navigate,
+    stopGenerating,
+  ]);
 
   const handleModelChange = useCallback(
     (profileId: string, reasoningEffort: ReasoningEffort) => {
@@ -615,6 +639,7 @@ export default function QueryConsole() {
 
         <QueryComposer
           ref={composerRef}
+          submitDisabled={restoring}
           canGenerate={canGenerate}
           queryText={queryText}
           onQueryTextChange={setQueryText}

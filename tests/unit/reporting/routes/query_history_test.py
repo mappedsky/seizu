@@ -4,7 +4,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from reporting.authnz import CurrentUser, get_current_user
-from reporting.authnz.permissions import ALL_PERMISSIONS
+from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.report_config import QueryHistoryItem, QueryHistoryThread, User
 from tests.unit.cached_app import cached_app
 
@@ -107,6 +107,7 @@ async def test_list_query_history_pagination_params(mocker):
         page=2,
         per_page=10,
         thread_id=None,
+        before=None,
     )
 
 
@@ -127,6 +128,7 @@ async def test_list_query_history_scoped_to_current_user(mocker):
         page=1,
         per_page=20,
         thread_id=None,
+        before=None,
     )
 
 
@@ -240,12 +242,14 @@ async def test_list_query_history_narrows_to_a_thread(mocker):
         new=AsyncMock(return_value=([], 0)),
     )
     async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
-        ret = await client.get(f"/api/v1/query-history?thread_id={_THREAD_ID}")
+        ret = await client.get(f"/api/v1/query-history?thread_id={_THREAD_ID}&before={_THREAD_ID}")
         malformed = await client.get("/api/v1/query-history?thread_id=nope")
 
     assert ret.status_code == 200
     assert malformed.status_code == 422
-    mock_list.assert_awaited_once_with(user_id="test-user-id", page=1, per_page=20, thread_id=_THREAD_ID)
+    mock_list.assert_awaited_once_with(
+        user_id="test-user-id", page=1, per_page=20, thread_id=_THREAD_ID, before=_THREAD_ID
+    )
 
 
 async def test_list_query_threads_scoped_to_current_user(mocker):
@@ -295,8 +299,9 @@ async def test_rename_query_thread_rejects_a_bad_title(title):
     assert ret.status_code == 422
 
 
-async def test_query_thread_routes_require_permission():
-    app = _make_app(current_user=_UNPRIVILEGED_CURRENT_USER)
+@pytest.mark.parametrize("held", [frozenset(), {Permission.QUERY_HISTORY_READ.value}, {Permission.QUERY_EXECUTE.value}])
+async def test_query_thread_routes_require_both_permissions(held):
+    app = _make_app(current_user=CurrentUser(user=_FAKE_USER, jwt_claims={}, permissions=frozenset(held)))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         listed = await client.get("/api/v1/query-threads")
         renamed = await client.patch(f"/api/v1/query-threads/{_THREAD_ID}", json={"title": "Mine"})

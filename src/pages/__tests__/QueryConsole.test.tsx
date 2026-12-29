@@ -23,6 +23,7 @@ import type {
   QueryHistoryItem,
   QueryHistoryThread,
 } from 'src/hooks/useQueryHistory';
+import * as historyApi from 'src/hooks/useQueryHistory';
 import type { HistoryTab } from 'src/components/reports/CypherGraph';
 import type { QueryConsoleModelOptions } from 'src/hooks/useGenerateQuery';
 
@@ -224,6 +225,93 @@ describe('QueryConsole', () => {
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
     expect(latestGraphProps?.cypher).toBe('RETURN 11');
     expect(latestGraphProps?.historyTab?.open).toBe(false);
+  });
+
+  describe('while a history link is still loading', () => {
+    const item = {
+      history_id: 'h1',
+      user_id: 'u',
+      query: 'RETURN 1',
+      executed_at: '2024-01-01T00:00:00Z',
+      thread_id: 'saved-thread',
+    };
+    let land: (value: QueryHistoryItem | null) => void;
+    let spy: jest.SpyInstance;
+
+    beforeEach(() => {
+      const pending = new Promise<QueryHistoryItem | null>((resolve) => {
+        land = resolve;
+      });
+      const fetchItem = () => pending;
+      spy = jest
+        .spyOn(historyApi, 'useFetchHistoryItem')
+        .mockReturnValue(fetchItem);
+      mockUsePermissionState.mockReturnValue({
+        hasPermission: (permission: string) => permission === 'query:execute',
+        loading: false,
+        currentUser: null,
+      });
+      render(
+        <MemoryRouter initialEntries={['/?h=h1']}>
+          <ThemeProvider theme={theme}>
+            <QueryConsole />
+          </ThemeProvider>
+        </MemoryRouter>,
+      );
+    });
+    afterEach(() => spy.mockRestore());
+
+    const edit = (query: string) =>
+      fireEvent.change(screen.getByRole('textbox', { name: 'Cypher query' }), {
+        target: { value: query },
+      });
+    const runButton = () => screen.getByRole('button', { name: 'Run query' });
+    const submit = () =>
+      fireEvent.keyDown(screen.getByRole('textbox', { name: 'Cypher query' }), {
+        key: 'Enter',
+        ctrlKey: true,
+      });
+
+    it('holds back a run until its query is known', async () => {
+      edit('RETURN 2');
+      expect(runButton()).toBeDisabled();
+      submit();
+      expect(latestGraphProps?.cypher).toBeUndefined();
+
+      await act(async () => land(item));
+      expect(runButton()).toBeEnabled();
+      edit('RETURN 2');
+      submit();
+      expect(latestGraphProps?.queryThreadId).toBe('saved-thread');
+    });
+
+    it('lets go when the entry cannot be loaded', async () => {
+      await act(async () => land(null));
+      edit('RETURN 2');
+      expect(runButton()).toBeEnabled();
+    });
+
+    it('drops the entry when a schema query is started instead', async () => {
+      act(() => panelProps().onQuerySelect('MATCH (n:CVE) RETURN n'));
+      const started = latestGraphProps?.queryThreadId;
+      await act(async () => land(item));
+      expect(screen.getByRole('textbox', { name: 'Cypher query' })).toHaveValue(
+        'MATCH (n:CVE) RETURN n',
+      );
+      submit();
+      expect(latestGraphProps?.queryThreadId).toBe(started);
+    });
+
+    it('drops the entry when a new query is started instead', async () => {
+      act(() => panelProps().onNewQuery());
+      await act(async () => land(item));
+      expect(screen.getByRole('textbox', { name: 'Cypher query' })).toHaveValue(
+        '',
+      );
+      edit('RETURN 3');
+      submit();
+      expect(latestGraphProps?.queryThreadId).not.toBe('saved-thread');
+    });
   });
 
   it('records runs under one query until another is started or opened', () => {

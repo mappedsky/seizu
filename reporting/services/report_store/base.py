@@ -1135,12 +1135,20 @@ class ReportStore(ABC):
 
     @abstractmethod
     async def list_query_history(
-        self, user_id: str, page: int, per_page: int, thread_id: str | None = None
+        self,
+        user_id: str,
+        page: int,
+        per_page: int,
+        thread_id: str | None = None,
+        before: str | None = None,
     ) -> tuple[list[QueryHistoryItem], int]:
         """Return a paginated page of query history (newest first) and the total count.
 
         Only items belonging to ``user_id`` are returned — callers must never
         pass a user_id they do not own. ``thread_id`` narrows it to one console query.
+        ``before`` narrows it to entries recorded before that history id, so that a
+        reader paging by the last entry it has is not shifted by new ones; the
+        total counts only those.
         """
 
     @abstractmethod

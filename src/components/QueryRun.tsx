@@ -44,7 +44,13 @@ export function RunBullet({
     ...(Array.isArray(sx) ? sx : [sx]),
   ];
   return asked ? (
-    <AutoAwesome aria-label="Generated from a question" sx={allSx} />
+    // MUI hides an icon from screen readers unless told otherwise.
+    <AutoAwesome
+      role="img"
+      aria-hidden={false}
+      aria-label="Generated from a question"
+      sx={allSx}
+    />
   ) : (
     <Box component="svg" aria-hidden viewBox="0 0 12 12" sx={allSx}>
       {current && (
@@ -128,6 +134,8 @@ export function RunQuery({
         fontFamily: fontFamilyMono,
         fontSize,
         lineHeight: 1.5,
+        // Changes keep only the line breaks that end a comment.
+        whiteSpace: shown ? 'pre-line' : undefined,
         '& ins': {
           bgcolor: (theme) => alpha(theme.palette.success.main, 0.18),
           borderRadius: 0.5,

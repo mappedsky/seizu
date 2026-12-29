@@ -100,27 +100,29 @@ const RUNS_PER_PAGE = 50;
 
 /**
  * Every run of one console query, newest first, loaded a page at a time and
- * kept. `total` is null until the first page arrives. For a list that is
- * remounted when a run is added, which would shift the pages.
+ * kept. `older` is how many are left to load, null until the first page
+ * arrives.
  */
 export function useAllRuns(threadId: string) {
   const { authReady, checkAuthReady, authHeaders } = useAuthHeaders();
   const [state, setState] = useState<{
     items: QueryHistoryItem[];
-    total: number | null;
+    older: number | null;
     loading: boolean;
     failed: boolean;
-  }>({ items: [], total: null, loading: false, failed: false });
-  const pageRef = useRef(0);
+  }>({ items: [], older: null, loading: false, failed: false });
+  // Each page is read from the last run loaded rather than by number, so a run
+  // added elsewhere meanwhile cannot shift it.
+  const lastRef = useRef<string | null>(null);
   const busyRef = useRef(false);
 
   const loadMore = useCallback(() => {
     if (!checkAuthReady() || busyRef.current) return;
     busyRef.current = true;
-    const page = pageRef.current + 1;
+    const before = lastRef.current ? `&before=${lastRef.current}` : '';
     setState((s) => ({ ...s, loading: true, failed: false }));
     fetch(
-      `/api/v1/query-history?page=${page}&per_page=${RUNS_PER_PAGE}&thread_id=${encodeURIComponent(threadId)}`,
+      `/api/v1/query-history?per_page=${RUNS_PER_PAGE}&thread_id=${encodeURIComponent(threadId)}${before}`,
       { headers: authHeaders() },
     )
       .then((res) => {
@@ -128,18 +130,14 @@ export function useAllRuns(threadId: string) {
         return res.json();
       })
       .then((data: QueryHistoryPage) => {
-        pageRef.current = page;
+        lastRef.current = data.items.at(-1)?.history_id ?? lastRef.current;
         busyRef.current = false;
-        setState((s) => {
-          const items = [...s.items, ...data.items];
-          return {
-            items,
-            // A page with nothing on it is the end, whatever the count says.
-            total: data.items.length ? data.total : items.length,
-            loading: false,
-            failed: false,
-          };
-        });
+        setState((s) => ({
+          items: [...s.items, ...data.items],
+          older: data.items.length ? data.total - data.items.length : 0,
+          loading: false,
+          failed: false,
+        }));
       })
       .catch(() => {
         busyRef.current = false;

@@ -182,7 +182,9 @@ describe('QueryConsoleHistoryPanel', () => {
     expect(runs.getByText('LIMIT 5').tagName).toBe('INS');
     expect(runs.queryByText('MATCH (n) RETURN n LIMIT 5')).toBeNull();
     // Only the generated run is marked.
-    expect(runs.getAllByLabelText('Generated from a question')).toHaveLength(1);
+    expect(
+      runs.getAllByRole('img', { name: 'Generated from a question' }),
+    ).toHaveLength(1);
     expect(onQuerySelect).not.toHaveBeenCalled();
     fireEvent.click(runs.getByText('show me every node'));
     expect(onQuerySelect).toHaveBeenCalledWith(ENTRIES[1]);

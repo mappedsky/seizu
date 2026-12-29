@@ -4590,25 +4590,38 @@ class SQLModelReportStore(ReportStore):
 
     @staticmethod
     async def _touch_query_history_thread(session: AsyncSession, user_id: str, thread_id: str, now: str) -> bool:
-        """Move a thread's last activity to ``now``; False if there is no such thread."""
+        """Move a thread's last activity up to ``now``, never back; False if there is no such thread."""
+        updated_at = col(QueryHistoryThreadRecord.updated_at)
         touched = await session.execute(
             update(QueryHistoryThreadRecord)
             .where(
                 col(QueryHistoryThreadRecord.user_id) == user_id,
                 col(QueryHistoryThreadRecord.thread_id) == thread_id,
             )
-            .values(updated_at=now)
+            .values(updated_at=case((updated_at < now, now), else_=updated_at))
             .returning(col(QueryHistoryThreadRecord.thread_id))
         )
         return touched.scalar_one_or_none() is not None
 
     async def list_query_history(
-        self, user_id: str, page: int, per_page: int, thread_id: str | None = None
+        self,
+        user_id: str,
+        page: int,
+        per_page: int,
+        thread_id: str | None = None,
+        before: str | None = None,
     ) -> tuple[list[QueryHistoryItem], int]:
         """Return a paginated page of query history (newest first) and the total count."""
         conditions = [col(QueryHistoryRecord.user_id) == user_id]
         if thread_id is not None:
             conditions.append(col(QueryHistoryRecord.thread_id) == thread_id)
+        if before is not None:
+            conditions.append(
+                col(QueryHistoryRecord.id)
+                < select(QueryHistoryRecord.id)
+                .where(col(QueryHistoryRecord.user_id) == user_id, col(QueryHistoryRecord.history_id) == before)
+                .scalar_subquery()
+            )
         async with AsyncSession(_get_engine()) as session:
             count_result = await session.execute(
                 select(func.count()).select_from(QueryHistoryRecord).where(*conditions)

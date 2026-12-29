@@ -619,6 +619,7 @@ function QueryTooltip({
           maxHeight: '40vh',
           overflowY: 'auto',
           overflowWrap: 'anywhere',
+          whiteSpace: changes ? 'pre-line' : undefined,
           // On the tooltip's own dark ground, in both themes.
           '& ins': {
             bgcolor: 'rgba(255, 255, 255, 0.22)',

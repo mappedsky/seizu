@@ -49,13 +49,14 @@ def upgrade() -> None:
         return
     if "thread_id" not in _columns("query_history"):
         op.add_column("query_history", sa.Column("thread_id", sa.String(), nullable=True))
-    # Bounded as the store bounds a title it derives itself.
+    # Trimmed and bounded as the store does for a title it derives itself.
     op.execute(
         sa.text(
             "INSERT INTO query_history_threads (user_id, thread_id, title, created_at, updated_at) "
-            "SELECT user_id, history_id, substr(coalesce(nullif(prompt, ''), query), 1, 200), executed_at, executed_at "
+            "SELECT user_id, history_id, "
+            "substr(trim(coalesce(nullif(trim(prompt, :blank), ''), query), :blank), 1, 200), executed_at, executed_at "
             "FROM query_history WHERE thread_id IS NULL"
-        )
+        ).bindparams(sa.bindparam("blank", " \t\n\r\f\v", sa.Text()))
     )
     op.execute(sa.text("UPDATE query_history SET thread_id = history_id WHERE thread_id IS NULL"))
     if _ENTRIES_INDEX not in _indexes("query_history"):

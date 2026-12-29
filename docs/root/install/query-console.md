@@ -68,7 +68,7 @@ Node labels are colour-coded using the same palette as the graph panel, so colou
 
 ### Query History
 
-The history tab lists your queries by day, most recently run first, 20 per page. Each item is one query and every version of it you have run: editing and running it again, or refining it with Ask, adds a run to the same item. A query that fails to run is not recorded.
+The history tab lists your queries by day, most recently run first, 20 per page. Each item is one query and every version of it you have run: editing and running it again, or refining it with Ask, adds a run to the same item. A query you wrote is recorded only if it runs. One that Ask wrote is recorded once it validates, so it stays in the history even if it then fails to run.
 
 - **New query**, or clicking an item in the schema tab, starts a new history item.
 - **The arrow** beside a query shows its runs, newest first. The query you are working on is open already, with the run on screen marked in amber. A query you have run once has no arrow.

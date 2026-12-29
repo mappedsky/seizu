@@ -997,9 +997,11 @@ async def save_query_history(
 
 
 async def list_query_history(
-    user_id: str, page: int, per_page: int, thread_id: str | None = None
+    user_id: str, page: int, per_page: int, thread_id: str | None = None, before: str | None = None
 ) -> tuple[list[QueryHistoryItem], int]:
-    return await get_store().list_query_history(user_id=user_id, page=page, per_page=per_page, thread_id=thread_id)
+    return await get_store().list_query_history(
+        user_id=user_id, page=page, per_page=per_page, thread_id=thread_id, before=before
+    )
 
 
 async def list_query_history_threads(user_id: str, page: int, per_page: int) -> tuple[list[QueryHistoryThread], int]:

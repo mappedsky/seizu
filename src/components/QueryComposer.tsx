@@ -89,6 +89,8 @@ export interface QueryComposerHandle {
 interface QueryComposerProps {
   /** Whether this user can ask for a query at all. */
   canGenerate: boolean;
+  /** Holds back running and asking, while the query is being opened. */
+  submitDisabled?: boolean;
   queryText: string;
   onQueryTextChange: (value: string) => void;
   onRun: () => void;
@@ -116,6 +118,7 @@ export default function QueryComposer(props: QueryComposerProps) {
 }
 
 function CypherOnlyComposer({
+  submitDisabled = false,
   queryText,
   onQueryTextChange,
   onRun,
@@ -144,13 +147,17 @@ function CypherOnlyComposer({
           readOnly={false}
           inputRef={cypherRef}
         />
-        <SubmitButton disabled={!queryText.trim()} onSubmit={onRun} />
+        <SubmitButton
+          disabled={submitDisabled || !queryText.trim()}
+          onSubmit={onRun}
+        />
       </Box>
     </ComposerSurface>
   );
 }
 
 function AskComposer({
+  submitDisabled = false,
   queryText,
   onQueryTextChange,
   onRun,
@@ -315,7 +322,7 @@ function AskComposer({
             ) : (
               <SubmitButton
                 asking={asking}
-                disabled={!asking && !hasQuery}
+                disabled={submitDisabled || (!asking && !hasQuery)}
                 onSubmit={submit}
               />
             )}

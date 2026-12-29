@@ -637,6 +637,8 @@ export interface paths {
          *
          *     History is strictly scoped to the calling user — other users' history is
          *     never returned. ``thread_id`` narrows it to the runs of one console query.
+         *     ``before`` narrows it to entries older than that history id, and ``total`` to
+         *     how many there are: page by it to be unaffected by runs added meanwhile.
          */
         get: operations["list_query_history_api_v1_query_history_get"];
         put?: never;
@@ -6892,6 +6894,7 @@ export interface operations {
                 page?: number;
                 per_page?: number;
                 thread_id?: string | null;
+                before?: string | null;
             };
             header?: never;
             path?: never;

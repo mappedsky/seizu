@@ -49,6 +49,24 @@ describe('diffQueries', () => {
     expect(diffQueries("RETURN 'a b'", "RETURN 'a  b'")).not.toEqual([]);
   });
 
+  it('tells what a line comment covers from what follows it', () => {
+    const inside = 'RETURN 1 // comment + 2';
+    const outside = 'RETURN 1 // comment\n+ 2';
+    expect(shown(inside, outside)).toBe(
+      '1 [-// comment + 2-] {+// comment\n+ 2+}',
+    );
+    expect(diffQueries(outside, 'RETURN 1  // comment  \r\n\n  + 2')).toEqual(
+      [],
+    );
+    // Not comments: a URL in quotes, or slashes in a block comment.
+    expect(shown("RETURN 'http://x', 1", "RETURN 'http://x',\n 2")).toBe(
+      "'http://x', [-1-] {+2+}".replace("'http://x'", "RETURN 'http://x'"),
+    );
+    expect(shown('/* http://x */ RETURN 1', '/* http://x */\nRETURN 2')).toBe(
+      'RETURN [-1-] {+2+}',
+    );
+  });
+
   it('gives up on versions with little in common, or too long to compare', () => {
     expect(
       diffQueries('MATCH (c:CVE) RETURN c', 'CALL db.labels() YIELD label'),
