@@ -156,13 +156,15 @@ async def test_a_cancelled_caller_does_not_cancel_the_shared_refresh(store):
 async def test_a_refresh_that_outlives_its_row_stores_nothing(store):
     """A disconnect must not be undone by a listing fetched before it."""
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def discover():
+        started.set()
         await gate.wait()
         return listing("before-disconnect")
 
     waiting = asyncio.create_task(external_mcp_listings.get(KEY, discover))
-    await asyncio.sleep(0.05)
+    await started.wait()
     await external_mcp_listings.invalidate("u1", "drive")
     # A caller after the disconnect does not join the refresh from before it.
     assert names(await external_mcp_listings.get(KEY, AsyncMock(return_value=listing("after")))) == (["after"], "live")
