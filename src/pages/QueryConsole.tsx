@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Box, Card, CardContent, Typography } from '@mui/material';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
 import CypherGraph from 'src/components/reports/CypherGraph';
 import QueryComposer, {
-  type ComposerMode,
+  type AskFailure,
+  type QueryComposerHandle,
   type QueryProvenance,
 } from 'src/components/QueryComposer';
+import QueryRunHistory from 'src/components/QueryRunHistory';
 import QueryConsoleSchemaPanel from 'src/components/QueryConsoleSchemaPanel';
 import { useFeature } from 'src/features.context';
 import {
@@ -19,19 +21,25 @@ import { usePermissionState } from 'src/hooks/usePermissions';
 import {
   useFetchHistoryItem,
   QueryHistoryItem,
+  QueryHistoryThread,
 } from 'src/hooks/useQueryHistory';
 import { pageContentSx } from 'src/theme/layout';
 import { useSidePanel } from 'src/hooks/useSidePanel';
 import { uuidv7 } from 'src/utils/uuid';
 
+interface RunState {
+  key: number;
+  /** Whether the History tab is open over the result. A new run closes it. */
+  historyOpen?: boolean;
+}
+
 /** Exactly one thing is running: a typed query, or a stored history entry. */
 type ConsoleRun =
-  | { kind: 'query'; query: string; threadId: string; key: number }
-  | { kind: 'history'; historyId: string; key: number };
+  | ({ kind: 'query'; query: string; threadId: string } & RunState)
+  | ({ kind: 'history'; historyId: string } & RunState);
 
 const QUERY_CONSOLE_SCHEMA_PANEL_STORAGE_KEY =
   'seizu:query-console:schema-panel-open';
-const QUERY_CONSOLE_MODE_STORAGE_KEY = 'seizu:query-console:composer-mode';
 const QUERY_CONSOLE_MODEL_STORAGE_KEY = 'seizu:query-console:model';
 
 /**
@@ -86,12 +94,6 @@ export default function QueryConsole() {
   const generationEnabled = useFeature('query_generation');
   const [queryText, setQueryText] = useState('');
   const [questionText, setQuestionText] = useState('');
-  const [modeChoice, setModeChoice] = useState<ComposerMode>(
-    () =>
-      readStored(QUERY_CONSOLE_MODE_STORAGE_KEY, (raw) =>
-        raw === 'ask' ? 'ask' : null,
-      ) ?? 'cypher',
-  );
   const [modelChoice, setModelChoice] = useState<StoredModelPick | null>(() =>
     readStored(QUERY_CONSOLE_MODEL_STORAGE_KEY, (raw) => {
       const parsed = JSON.parse(raw) as Partial<StoredModelPick>;
@@ -102,6 +104,7 @@ export default function QueryConsole() {
   );
   const [generatingSince, setGeneratingSince] = useState<number | null>(null);
   const [note, setNote] = useState<QueryProvenance | null>(null);
+  const [failure, setFailure] = useState<AskFailure | null>(null);
   // Only the latest question's answer may land; an earlier one that returns
   // late, or one that returns after the user ran something else, is dropped.
   const generationSeqRef = useRef(0);
@@ -160,10 +163,11 @@ export default function QueryConsole() {
     generationAbortRef.current = null;
   }, []);
 
-  /** Drop any generation in flight and stop showing it as running. */
+  /** Drop any generation in flight, and what the last one failed with. */
   const stopGenerating = useCallback(() => {
     cancelGeneration();
     setGeneratingSince(null);
+    setFailure(null);
   }, [cancelGeneration]);
 
   // The address bar is an *input* only for an entry this page did not push: a
@@ -189,6 +193,11 @@ export default function QueryConsole() {
     cancelGeneration();
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
     setGeneratingSince(null);
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setFailure(null);
+    // An unsent question would lock the query being opened.
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setQuestionText('');
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
     setNote(null);
     // Until the entry names its own query, a run belongs to none already here.
@@ -264,7 +273,6 @@ export default function QueryConsole() {
     const controller = new AbortController();
     generationAbortRef.current = controller;
     setGeneratingSince(performance.now());
-    setNote(null);
     const pick = modelPickRef.current;
     const outcome = await generateQuery(question, {
       currentQuery: queryTextRef.current,
@@ -278,36 +286,26 @@ export default function QueryConsole() {
     setGeneratingSince(null);
 
     if (!outcome.ok) {
-      setNote({
-        historyId: null,
-        prompt: question,
-        problems: [outcome.error],
-        severity: 'error',
-      });
+      setFailure({ problems: [outcome.error] });
       return;
     }
 
     const { result } = outcome;
-    const by = answeredBy(result);
     if (!result.query) {
-      setNote({
-        historyId: null,
-        prompt: question,
-        answeredBy: by,
+      setFailure({
         explanation: result.explanation,
         problems: result.errors.length
           ? result.errors
           : ['No query was generated.'],
-        severity: 'error',
       });
       return;
     }
 
+    const by = answeredBy(result);
     setQueryText(result.query);
     // The question now lives above the query it produced; the field is left
     // empty for the next one.
     setQuestionText('');
-    setModeChoice('cypher');
     if (result.errors.length) {
       // Shown for editing, not run: the validator would only refuse it again.
       setNote({
@@ -355,6 +353,7 @@ export default function QueryConsole() {
     (query: string) => {
       stopGenerating();
       setNote(null);
+      setQuestionText('');
       setQueryText(query);
       const newThreadId = uuidv7();
       setThreadId(newThreadId);
@@ -373,6 +372,8 @@ export default function QueryConsole() {
   const handleHistorySelect = useCallback(
     (item: QueryHistoryItem) => {
       stopGenerating();
+      // An unsent question would lock the query being opened.
+      setQuestionText('');
       setQueryText(item.query);
       setThreadId(item.thread_id ?? uuidv7());
       setNote(
@@ -384,7 +385,6 @@ export default function QueryConsole() {
             }
           : null,
       );
-      setModeChoice('cypher');
       setRun((previous) => ({
         kind: 'history',
         historyId: item.history_id,
@@ -395,6 +395,58 @@ export default function QueryConsole() {
     },
     [navigate, dismissSchemaPanel, stopGenerating],
   );
+
+  const setHistoryOpen = useCallback((open: boolean) => {
+    setRun((previous) => previous && { ...previous, historyOpen: open });
+  }, []);
+
+  /** Open the History tab on a query, bringing it on screen if it is not. */
+  const handleShowRuns = useCallback(
+    (thread: QueryHistoryThread) => {
+      if (runKey > 0 && thread.thread_id === threadId) {
+        setHistoryOpen(true);
+        dismissSchemaPanel();
+        return;
+      }
+      handleHistorySelect(thread.latest);
+      setHistoryOpen(true);
+    },
+    [dismissSchemaPanel, handleHistorySelect, runKey, setHistoryOpen, threadId],
+  );
+
+  const activeHistoryId = new URLSearchParams(location.search).get('h');
+  const canReadHistory = hasPermission('query_history:read');
+  const historyOpen = run?.historyOpen ?? false;
+  // Kept stable: the result panel is memoized against typing in the box below.
+  const historyTab = useMemo(
+    () =>
+      canReadHistory
+        ? {
+            open: historyOpen,
+            onOpenChange: setHistoryOpen,
+            content: (
+              <QueryRunHistory
+                // A run added while it is open starts the list afresh.
+                key={`${threadId}:${historyRefreshTrigger}`}
+                threadId={threadId}
+                activeHistoryId={activeHistoryId}
+                onSelect={handleHistorySelect}
+              />
+            ),
+          }
+        : undefined,
+    [
+      activeHistoryId,
+      canReadHistory,
+      handleHistorySelect,
+      historyRefreshTrigger,
+      historyOpen,
+      setHistoryOpen,
+      threadId,
+    ],
+  );
+
+  const composerRef = useRef<QueryComposerHandle | null>(null);
 
   /** Start from scratch: empty editor and question, no result, no `?h=`. */
   const handleNewQuery = useCallback(() => {
@@ -407,12 +459,9 @@ export default function QueryConsole() {
     if (location.search) {
       navigate({ search: '' }, { state: OWN_ENTRY });
     }
-  }, [location.search, navigate, stopGenerating]);
-
-  const handleModeChange = useCallback((next: ComposerMode) => {
-    setModeChoice(next);
-    window.localStorage.setItem(QUERY_CONSOLE_MODE_STORAGE_KEY, next);
-  }, []);
+    dismissSchemaPanel();
+    composerRef.current?.focus();
+  }, [dismissSchemaPanel, location.search, navigate, stopGenerating]);
 
   const handleModelChange = useCallback(
     (profileId: string, reasoningEffort: ReasoningEffort) => {
@@ -450,9 +499,6 @@ export default function QueryConsole() {
   // to pick.
   const { options: consoleModels } = useQueryConsoleModels(generationAllowed);
   const canGenerate = generationAllowed && consoleModels.available;
-  // A mode the user can no longer use falls back to Cypher rather than
-  // leaving them in a composer whose button cannot work.
-  const mode: ComposerMode = canGenerate ? modeChoice : 'cypher';
   const visibleNote =
     note &&
     (note.historyId === null ||
@@ -514,9 +560,11 @@ export default function QueryConsole() {
         onToggle={handleSchemaPanelToggle}
         onQuerySelect={handleQuerySelect}
         onHistorySelect={handleHistorySelect}
+        onShowRuns={handleShowRuns}
+        onNewQuery={handleNewQuery}
         historyRefreshTrigger={historyRefreshTrigger}
         activeThreadId={threadId}
-        activeHistoryId={new URLSearchParams(location.search).get('h')}
+        activeHistoryId={activeHistoryId}
       />
 
       {/* Main content */}
@@ -541,6 +589,7 @@ export default function QueryConsole() {
               fillHeight
               refreshKey={runKey}
               onQueryComplete={handleQueryComplete}
+              historyTab={historyTab}
             />
           ) : (
             <Card
@@ -565,9 +614,8 @@ export default function QueryConsole() {
         </Box>
 
         <QueryComposer
+          ref={composerRef}
           canGenerate={canGenerate}
-          mode={mode}
-          onModeChange={handleModeChange}
           queryText={queryText}
           onQueryTextChange={setQueryText}
           onRun={handleRun}
@@ -577,15 +625,7 @@ export default function QueryConsole() {
           onCancelGenerate={stopGenerating}
           generatingSince={generatingSince}
           provenance={visibleNote}
-          onDismissProvenance={() => setNote(null)}
-          onRefine={() => handleModeChange('ask')}
-          canStartNew={
-            run !== null ||
-            note !== null ||
-            queryText.trim() !== '' ||
-            questionText.trim() !== ''
-          }
-          onNewQuery={handleNewQuery}
+          failure={failure}
           modelPick={
             choiceCount > 1
               ? {

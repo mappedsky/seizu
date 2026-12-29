@@ -235,7 +235,15 @@ export function extractGraphData(
   return null;
 }
 
+/** A tab about the query rather than its result, kept whatever the result is. */
+export interface HistoryTab {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  content: React.ReactNode;
+}
+
 interface CypherGraphProps {
+  historyTab?: HistoryTab;
   cypher?: string;
   params?: Record<string, unknown>;
   caption?: string;
@@ -2039,6 +2047,7 @@ function CypherGraph({
   reportQueryToken,
   queryHistoryId,
   queryThreadId,
+  historyTab,
   onQueryComplete,
   fillHeight = false,
   refreshKey,
@@ -2325,6 +2334,120 @@ function CypherGraph({
     setEdges(updated.edges);
   };
 
+  const header = (
+    <>
+      {/* Header row: tabs left, caption right. In a narrow panel the caption
+          takes its own line above the tabs rather than running into them. */}
+      <Box
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          flexShrink: 0,
+          flexWrap: 'wrap',
+          pl: 2,
+        }}
+      >
+        <Tabs
+          value={
+            historyTab?.open
+              ? 'history'
+              : availableTabs.length
+                ? activeTab
+                : 'result'
+          }
+          onChange={(
+            _,
+            v: 'graph' | 'table' | 'raw' | 'result' | 'history',
+          ) => {
+            historyTab?.onOpenChange(v === 'history');
+            if (v !== 'history' && v !== 'result') setPreferredTab(v);
+          }}
+          textColor="primary"
+          indicatorColor="primary"
+          sx={{ minHeight: 48, '& .MuiTab-root': { minHeight: 48 } }}
+        >
+          {availableTabs.includes('graph') && (
+            <Tab label="Graph" value="graph" />
+          )}
+          {availableTabs.includes('table') && (
+            <Tab label="Table" value="table" />
+          )}
+          {availableTabs.includes('raw') && <Tab label="Raw" value="raw" />}
+          {/* Stands in for the others when there is nothing to show in them. */}
+          {historyTab && availableTabs.length === 0 && (
+            <Tab label="Result" value="result" />
+          )}
+          {historyTab && <Tab label="History" value="history" />}
+        </Tabs>
+        {caption && (
+          <Typography
+            variant="subtitle1"
+            component="h3"
+            title={caption}
+            sx={{
+              color: 'text.secondary',
+              minWidth: 0,
+              ml: 'auto',
+              overflow: 'hidden',
+              pl: 2,
+              pr: 2,
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              '@container (max-width: 560px)': {
+                order: -1,
+                ml: 0,
+                pl: 0,
+                pt: 1.25,
+                whiteSpace: 'normal',
+                width: '100%',
+              },
+            }}
+          >
+            {caption}
+          </Typography>
+        )}
+      </Box>
+      <Divider sx={{ flexShrink: 0 }} />
+    </>
+  );
+  const cardSx = {
+    // The header lays out against the panel's own width, not the screen's.
+    containerType: 'inline-size',
+    ...(fillHeight
+      ? { height: '100%', display: 'flex', flexDirection: 'column' }
+      : {}),
+  } as const;
+
+  if (historyTab?.open) {
+    return (
+      <Card sx={cardSx}>
+        {header}
+        <Box sx={{ flex: 1, minHeight: 0 }}>{historyTab.content}</Box>
+      </Card>
+    );
+  }
+
+  /** Keeps the tabs over a state with no result, when there is a history. */
+  const underTabs = (state: React.ReactElement) =>
+    historyTab ? (
+      <Card sx={cardSx}>
+        {header}
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            overflow: 'auto',
+            '& > .MuiCard-root': { border: 0, boxShadow: 'none' },
+            '& > .MuiTypography-root': { p: 2 },
+          }}
+        >
+          {state}
+        </Box>
+      </Card>
+    ) : (
+      state
+    );
+
   // ── Error / loading states ────────────────────────────────────────────────
 
   if (cypher === undefined && !queryHistoryId) {
@@ -2387,15 +2510,15 @@ function CypherGraph({
   }
 
   if (error) {
-    return (
+    return underTabs(
       <Typography variant="body2">
         Failed to load requested data, please reload.
-      </Typography>
+      </Typography>,
     );
   }
 
   if (queryErrors.length > 0) {
-    return (
+    return underTabs(
       <Card>
         {caption && (
           <Grid
@@ -2423,7 +2546,7 @@ function CypherGraph({
             </Typography>
           </CardContent>
         </Grid>
-      </Card>
+      </Card>,
     );
   }
 
@@ -2432,7 +2555,7 @@ function CypherGraph({
   }
 
   if (records.length === 0) {
-    return (
+    return underTabs(
       <Card>
         {caption && (
           <Grid
@@ -2493,7 +2616,7 @@ function CypherGraph({
             ].join('\n')}
           </Box>
         </CardContent>
-      </Card>
+      </Card>,
     );
   }
 
@@ -2508,70 +2631,8 @@ function CypherGraph({
     : {};
 
   return (
-    <Card
-      sx={{
-        // The header lays out against the panel's own width, not the screen's.
-        containerType: 'inline-size',
-        ...(fillHeight
-          ? { height: '100%', display: 'flex', flexDirection: 'column' }
-          : {}),
-      }}
-    >
-      {/* Header row: tabs left, caption right. In a narrow panel the caption
-          takes its own line above the tabs rather than running into them. */}
-      <Box
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          flexShrink: 0,
-          flexWrap: 'wrap',
-          pl: 2,
-        }}
-      >
-        <Tabs
-          value={activeTab}
-          onChange={(_, v: 'graph' | 'table' | 'raw') => setPreferredTab(v)}
-          textColor="primary"
-          indicatorColor="primary"
-          sx={{ minHeight: 48, '& .MuiTab-root': { minHeight: 48 } }}
-        >
-          {availableTabs.includes('graph') && (
-            <Tab label="Graph" value="graph" />
-          )}
-          {availableTabs.includes('table') && (
-            <Tab label="Table" value="table" />
-          )}
-          {availableTabs.includes('raw') && <Tab label="Raw" value="raw" />}
-        </Tabs>
-        {caption && (
-          <Typography
-            variant="subtitle1"
-            component="h3"
-            title={caption}
-            sx={{
-              color: 'text.secondary',
-              minWidth: 0,
-              ml: 'auto',
-              overflow: 'hidden',
-              pl: 2,
-              pr: 2,
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              '@container (max-width: 560px)': {
-                order: -1,
-                ml: 0,
-                pl: 0,
-                pt: 1.25,
-                whiteSpace: 'normal',
-                width: '100%',
-              },
-            }}
-          >
-            {caption}
-          </Typography>
-        )}
-      </Box>
-      <Divider sx={{ flexShrink: 0 }} />
+    <Card sx={cardSx}>
+      {header}
       <QueryValidationBadge errors={queryErrors} warnings={warnings} />
 
       {/* Content area — flex-fills parent when fillHeight */}

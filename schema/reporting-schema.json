@@ -761,7 +761,7 @@
         },
         "QueryConsoleSettingsDef": {
             "additionalProperties": false,
-            "description": "How a profile answers questions asked in the query console's Ask mode.",
+            "description": "How a profile answers questions asked in the query console's Ask box.",
             "properties": {
                 "enabled": {
                     "default": true,

@@ -17,26 +17,28 @@ Press **Ctrl+Enter** (or **Cmd+Enter** on macOS) to run the query without reachi
 
 ## Asking in Plain Language
 
-When the chat assistant is enabled, the query box has a **Cypher | Ask** switch below the editor. In Ask mode, type a question such as *"Which S3 buckets are publicly readable?"* and press **Enter** (**Shift+Enter** for a new line) to generate a Cypher query for it. **Escape** in an empty question returns to Cypher.
+When the chat assistant is enabled, the query box has a question field above the Cypher editor. Type a question such as *"Which S3 buckets are publicly readable?"* and press **Enter** (**Shift+Enter** for a new line) to generate a Cypher query for it. The one button below follows the question field: with a question in it, the button shows a sparkle and asks, and the Cypher is locked; with it empty, the button runs the Cypher. **Escape**, or the ✕ beside the question, clears it.
 
 Generation is a single model call, not a chat conversation: nothing appears in your chat sessions. The model is given the graph's labels, relationship types and property keys, and the query it returns goes through the same validator as any ad-hoc query. If the validator rejects the query or flags labels, relationships or properties that do not exist, the model gets one chance to correct it.
 
 While it works, the query box shows a progress line and the elapsed time. **Cancel** (or **Escape**) stops waiting and leaves your question in place.
 
-- **A query that validates** is placed in the editor, saved to your query history together with the question, and run. The question sits above the query in the same box, with a short explanation of what the query matches and the model and reasoning level that wrote it.
-- **A query that does not validate** is placed in the editor with the validator's errors, but not run. Edit it and run it yourself.
+- **A query that validates** is placed in the editor, saved to your query history together with the question, and run. The question sits above the query, with a short explanation of what the query matches and the model and reasoning level that wrote it.
+- **A query that does not validate** is placed in the editor with the validator's errors, but not run. Edit it and run it yourself, or ask for a change.
 
-**Refine** (or switching back to Ask) asks a follow-up about the query in the editor: it is sent along as context, so *"only the ones in production"* changes it rather than starting over. The question it came from stays in view while you type the next one. Running a query you have edited by hand drops the question, since it no longer describes what is running.
+**To change a query, ask again.** The query in the editor, including any edits you have made, is sent along with the question, so *"only the ones in production"* changes it rather than starting over. For an unrelated question, press **New query** (the **+** in the side panel's header) first. Running a query you have edited by hand drops the question above it, since it no longer describes what is running.
+
+If a question cannot be answered, it stays in its field with the reason below it, and the query in the editor is left as it was.
 
 ### Choosing the model
 
 Each [model profile](chat.md#model-profiles) has its own **Query console** settings, separate from chat's:
 
-- **Offer in the query console** decides whether Ask mode may run on the profile. When profiles exist but none is offered, Ask mode is hidden.
+- **Offer in the query console** decides whether questions may run on the profile. When profiles exist but none is offered, the question field is hidden.
 - **Model ID** is the model generation uses; empty runs the profile's primary model.
 - **Reasoning** lists the levels the console offers for the profile, with one starred as the level questions start on. New profiles offer `low` only.
 
-In Ask mode, the picker next to the switch lists every offered profile and level, and the console remembers your choice. When there is only one, one profile at one level, there is nothing to choose and the picker is not shown. The console starts on the default profile when it is offered, and otherwise on the first one offered. Generation answers in one call under a time limit, so a fast model at low reasoning usually serves best.
+The picker beside the question lists every offered profile and level, and the console remembers your choice. When there is only one, one profile at one level, there is nothing to choose and the picker is not shown. The console starts on the default profile when it is offered, and otherwise on the first one offered. Generation answers in one call under a time limit, so a fast model at low reasoning usually serves best.
 
 With no model profiles configured there is no picker, and `QUERY_GENERATION_MODEL` (default: `CHAT_LLM_MODEL`) and `QUERY_GENERATION_REASONING_EFFORT` (default `low`) apply. `QUERY_GENERATION_TIMEOUT_SECONDS` (default 50) bounds a generation, the correction call included; keep it under `API_REQUEST_TIMEOUT`.
 
@@ -51,7 +53,7 @@ The collapsible left panel has two tabs, switched via icons in the panel header:
 - **Database schema** (tree icon) — queries Neo4j on load to discover the current schema.
 - **Query history** (clock icon) — shows your past queries, most recently run first, each with the history of its own runs.
 
-When collapsed, both icons are visible as stacked buttons. Clicking either icon opens the panel on that tab. Clicking the active icon again closes the panel.
+When collapsed, both icons are visible as stacked buttons. Clicking either icon opens the panel on that tab. Clicking the active icon again closes the panel. The **+** beside them, **New query**, clears the query box and the results to start over; it is there whether the panel is open or collapsed.
 
 ### Database Schema
 
@@ -71,6 +73,7 @@ The history tab lists your queries by day, most recently run first, 20 per page.
 - **New query**, or clicking an item in the schema tab, starts a new history item.
 - **The arrow** beside a query shows its runs, newest first. The query you are working on is open already, with the run on screen marked in amber. A query you have run once has no arrow.
 - **Each run** shows what it changed from the one before: added text is highlighted and removed text is struck through. The first run, and one that has little in common with the run before it, shows the whole query.
+- An open query shows its latest five runs. **All runs** below them opens the **History** tab beside the results (Graph, Table, Raw), which lists every run, oldest ones loaded as you ask for them, with what each changed marked in the query. The tab is there for whatever query is on screen; running or opening anything goes back to its results.
 - **Clicking a query** loads its latest run into the editor and re-runs it. **Clicking a run** does the same for that version. What you run next is added to that query's history.
 - **Rename**, in the menu on each query, replaces its name, which starts as the first question or Cypher you ran.
 

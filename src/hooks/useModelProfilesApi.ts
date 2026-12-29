@@ -25,7 +25,7 @@ export interface StageModelOverride {
   reasoning_effort?: ConfiguredReasoningEffort | null;
 }
 
-/** How a profile answers questions asked in the query console's Ask mode. */
+/** How a profile answers questions asked in the query console's Ask box. */
 export interface QueryConsoleSettings {
   enabled: boolean;
   /** Empty runs the profile's primary model. */

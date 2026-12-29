@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -18,10 +18,14 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
+import {
+  Changes,
+  RunBullet,
+  RunQuery,
+  clampLines,
+} from 'src/components/QueryRun';
 import RowMenu from 'src/components/RowMenu';
-import AutoAwesome from '@mui/icons-material/AutoAwesome';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import EditIcon from '@mui/icons-material/Edit';
 import ErrorIcon from '@mui/icons-material/Error';
@@ -34,9 +38,11 @@ import {
 } from 'src/hooks/useQueryHistory';
 import { fontFamilyMono, fontSizeMin } from 'src/theme/typography';
 import { dayGroup, shortTime } from 'src/utils/historyDates';
-import { diffQueries, type QueryChange } from 'src/utils/queryDiff';
+import { diffQueries } from 'src/utils/queryDiff';
 
 const PER_PAGE = 20;
+/** How many runs a query shows here; the rest are in the History tab. */
+const RUNS_SHOWN = 5;
 /** The longest title the server accepts. */
 const TITLE_MAX_LENGTH = 200;
 
@@ -45,18 +51,10 @@ const ARROW_WIDTH = 32;
 /** Where a run's text starts: a level in from the query's name. */
 const RUN_INDENT = 48;
 
-function clampLines(lines: number) {
-  return {
-    display: '-webkit-box',
-    overflow: 'hidden',
-    overflowWrap: 'anywhere',
-    WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: lines,
-  } as const;
-}
-
 interface QueryConsoleHistoryPanelProps {
   onQuerySelect: (item: QueryHistoryItem) => void;
+  /** Show every run of a query, in the console's History tab. */
+  onShowRuns: (thread: QueryHistoryThread) => void;
   refreshTrigger?: number;
   /** The query the console is on: marked, and opened to show its runs. */
   activeThreadId?: string;
@@ -82,6 +80,7 @@ function usePickedPage(
 /** The user's queries, each opening to the history of its own runs. */
 export default function QueryConsoleHistoryPanel({
   onQuerySelect,
+  onShowRuns,
   refreshTrigger,
   activeThreadId,
   activeHistoryId,
@@ -171,6 +170,7 @@ export default function QueryConsoleHistoryPanel({
                 }
                 onRename={() => setRenaming(thread)}
                 onQuerySelect={onQuerySelect}
+                onShowRuns={() => onShowRuns(thread)}
                 refreshTrigger={refreshTrigger}
                 activeHistoryId={activeHistoryId}
               />
@@ -179,7 +179,7 @@ export default function QueryConsoleHistoryPanel({
         })}
       </List>
 
-      <Pages total={data?.total ?? 0} page={page} onChange={setPage} divided />
+      <Pages total={data?.total ?? 0} page={page} onChange={setPage} />
 
       {renaming && (
         <RenameDialog
@@ -203,6 +203,7 @@ function ThreadRow({
   onToggle,
   onRename,
   onQuerySelect,
+  onShowRuns,
   refreshTrigger,
   activeHistoryId,
 }: {
@@ -214,6 +215,7 @@ function ThreadRow({
   onToggle: () => void;
   onRename: () => void;
   onQuerySelect: (item: QueryHistoryItem) => void;
+  onShowRuns: () => void;
   refreshTrigger?: number;
   activeHistoryId?: string | null;
 }) {
@@ -332,7 +334,9 @@ function ThreadRow({
         <ThreadRuns
           thread={thread}
           group={group}
+          active={active}
           onQuerySelect={onQuerySelect}
+          onShowRuns={onShowRuns}
           refreshTrigger={refreshTrigger}
           activeHistoryId={activeHistoryId}
         />
@@ -341,74 +345,59 @@ function ThreadRow({
   );
 }
 
+/** Beside a run's first line, in the indent. */
+const bulletSx = {
+  left: RUN_INDENT - 17,
+  position: 'absolute',
+  top: 8,
+} as const;
+
 const metaSx = {
   color: 'text.secondary',
   fontSize: fontSizeMin,
   fontVariantNumeric: 'tabular-nums',
 } as const;
 
-/**
- * A run's list bullet: a graph node, or the sparkle Ask is known by for one
- * generated from a question. The run on screen is amber, its node ringed.
- */
-function RunBullet({ asked, current }: { asked: boolean; current: boolean }) {
-  const sx = {
-    color: current ? 'secondary.main' : 'primary.main',
-    height: 12,
-    left: RUN_INDENT - 17,
-    opacity: current ? 1 : 0.75,
-    position: 'absolute',
-    top: 8,
-    width: 12,
-  } as const;
-  return asked ? (
-    <AutoAwesome aria-label="Generated from a question" sx={sx} />
-  ) : (
-    <Box component="svg" aria-hidden viewBox="0 0 12 12" sx={sx}>
-      {current && (
-        <circle
-          cx={6}
-          cy={6}
-          r={5}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.25}
-        />
-      )}
-      <circle cx={6} cy={6} r={2.5} fill="currentColor" />
-    </Box>
-  );
-}
-
-/** The runs of one query, newest first, set into the list below its name. */
+/** The latest runs of one query, newest first, set into the list below its name. */
 function ThreadRuns({
   thread,
   group,
+  active,
   onQuerySelect,
+  onShowRuns,
   refreshTrigger,
   activeHistoryId,
 }: {
   thread: QueryHistoryThread;
   group: string;
+  active: boolean;
   onQuerySelect: (item: QueryHistoryItem) => void;
+  onShowRuns: () => void;
   refreshTrigger?: number;
   activeHistoryId?: string | null;
 }) {
   const { error, data, loading, authReady, fetchHistory } = useQueryHistory(
     thread.thread_id,
   );
-  const [page, setPage] = usePickedPage(refreshTrigger);
 
   useEffect(() => {
     if (!authReady) return;
-    fetchHistory(page, PER_PAGE);
-  }, [authReady, fetchHistory, page, refreshTrigger]);
+    // One more than is shown, for what the last one changed.
+    fetchHistory(1, RUNS_SHOWN + 1);
+  }, [authReady, fetchHistory, refreshTrigger]);
 
   if (error) return <LoadError />;
   if (loading && !data) return <Loading />;
 
   const items = data?.items ?? [];
+  const shown = items.slice(0, RUNS_SHOWN);
   const total = data?.total ?? 0;
+  // Ids sort by time, so one below the last shown is a run further back.
+  const activeIsOlder =
+    active &&
+    Boolean(activeHistoryId) &&
+    total > shown.length &&
+    activeHistoryId! < shown[shown.length - 1].history_id;
   return (
     <Box
       sx={{
@@ -418,7 +407,7 @@ function ThreadRuns({
       }}
     >
       <List dense disablePadding aria-label={`Runs of ${thread.title}`}>
-        {items.map((item, index) => (
+        {shown.map((item, index) => (
           <RunRow
             key={item.history_id}
             item={item}
@@ -428,8 +417,38 @@ function ThreadRuns({
             onSelect={() => onQuerySelect(item)}
           />
         ))}
+        {total > shown.length && (
+          <ListItem disablePadding>
+            <ListItemButton
+              selected={activeIsOlder}
+              onClick={onShowRuns}
+              sx={{
+                color: 'primary.main',
+                fontSize: 12,
+                fontWeight: 500,
+                pl: `${RUN_INDENT}px`,
+                pr: 1.25,
+                py: 0.75,
+              }}
+            >
+              {activeIsOlder && (
+                <RunBullet asked={false} current sx={bulletSx} />
+              )}
+              <Box component="span">
+                All {total} runs
+                {activeIsOlder && (
+                  <Box
+                    component="span"
+                    sx={{ ...metaSx, display: 'block', fontWeight: 400 }}
+                  >
+                    An older run is open
+                  </Box>
+                )}
+              </Box>
+            </ListItemButton>
+          </ListItem>
+        )}
       </List>
-      <Pages total={total} page={page} onChange={setPage} />
     </Box>
   );
 }
@@ -442,7 +461,7 @@ function RunRow({
   onSelect,
 }: {
   item: QueryHistoryItem;
-  /** The run before this one, when it is on the same page. */
+  /** The run before this one, when there is one. */
   previous?: QueryHistoryItem;
   group: string;
   current: boolean;
@@ -474,7 +493,11 @@ function RunRow({
             py: 0.625,
           }}
         >
-          <RunBullet asked={Boolean(item.prompt)} current={current} />
+          <RunBullet
+            asked={Boolean(item.prompt)}
+            current={current}
+            sx={bulletSx}
+          />
           {item.prompt && (
             <Typography
               variant="body2"
@@ -488,7 +511,7 @@ function RunRow({
               {item.prompt}
             </Typography>
           )}
-          <RunQuery item={item} previous={previous} />
+          <RunQuery item={item} previous={previous} lines={3} fontSize={11} />
           <Typography variant="caption" sx={metaSx}>
             {shortTime(item.executed_at, { under: group })}
           </Typography>
@@ -496,65 +519,6 @@ function RunRow({
       </Tooltip>
     </ListItem>
   );
-}
-
-/** What a run changed in the query, or all of it when there is no telling. */
-function RunQuery({
-  item,
-  previous,
-}: {
-  item: QueryHistoryItem;
-  previous?: QueryHistoryItem;
-}) {
-  const changes = useMemo(
-    () => (previous ? diffQueries(previous.query, item.query) : null),
-    [previous, item.query],
-  );
-  if (changes?.length === 0) {
-    return (
-      <Typography
-        variant="body2"
-        sx={{ color: 'text.secondary', fontSize: 12, lineHeight: 1.45 }}
-      >
-        Run again, unchanged
-      </Typography>
-    );
-  }
-  return (
-    <Typography
-      variant="body2"
-      component="div"
-      sx={{
-        ...clampLines(3),
-        color: changes || item.prompt ? 'text.secondary' : 'text.primary',
-        fontFamily: fontFamilyMono,
-        fontSize: 11,
-        lineHeight: 1.5,
-        '& ins': {
-          bgcolor: (theme) => alpha(theme.palette.success.main, 0.18),
-          borderRadius: 0.5,
-          color: 'text.primary',
-          fontWeight: 500,
-          textDecoration: 'none',
-        },
-      }}
-    >
-      {changes ? <Changes changes={changes} /> : item.query}
-    </Typography>
-  );
-}
-
-function Changes({ changes }: { changes: QueryChange[] }) {
-  return changes.map((change, index) => {
-    const Tag =
-      change.kind === 'added'
-        ? 'ins'
-        : change.kind === 'removed'
-          ? 'del'
-          : 'span';
-    // eslint-disable-next-line @eslint-react/no-array-index-key -- a fixed list: position is all that tells two changes apart
-    return <Tag key={index}>{change.text}</Tag>;
-  });
 }
 
 function RenameDialog({
@@ -676,12 +640,10 @@ function Pages({
   total,
   page,
   onChange,
-  divided = false,
 }: {
   total: number;
   page: number;
   onChange: (page: number) => void;
-  divided?: boolean;
 }) {
   const count = Math.ceil(total / PER_PAGE);
   if (count <= 1) return null;
@@ -690,7 +652,7 @@ function Pages({
       sx={{
         px: 1,
         py: 0.5,
-        borderTop: divided ? 1 : 0,
+        borderTop: 1,
         borderColor: 'divider',
         flexShrink: 0,
       }}

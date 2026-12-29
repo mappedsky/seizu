@@ -494,7 +494,7 @@ WORKFLOW_RECONCILE_SECONDS = int_env("WORKFLOW_RECONCILE_SECONDS", 30)
 
 # Whether the query console can generate a Cypher query from a plain-text
 # question, using the chat assistant's model in a single call (no chat session
-# is created). Gates POST /api/v1/query/generate and the console's Ask mode.
+# is created). Gates POST /api/v1/query/generate and the console's Ask box.
 # Requires CHAT_ENABLED; callers need both query:execute and chat:use.
 QUERY_GENERATION_ENABLED = bool_env("QUERY_GENERATION_ENABLED", True)
 # Seconds one generation may take, the optional repair call included. Keep it

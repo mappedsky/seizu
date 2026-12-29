@@ -86,7 +86,11 @@ function renderPanel(
   props: Partial<React.ComponentProps<typeof QueryConsoleHistoryPanel>> = {},
 ) {
   return render(
-    <QueryConsoleHistoryPanel onQuerySelect={jest.fn()} {...props} />,
+    <QueryConsoleHistoryPanel
+      onQuerySelect={jest.fn()}
+      onShowRuns={jest.fn()}
+      {...props}
+    />,
     { wrapper: Wrapper },
   );
 }
@@ -172,7 +176,7 @@ describe('QueryConsoleHistoryPanel', () => {
     const runs = within(
       screen.getByRole('list', { name: 'Runs of Every node' }),
     );
-    expect(fetchHistory).toHaveBeenCalledWith(1, 20);
+    expect(fetchHistory).toHaveBeenCalledWith(1, 6);
     // The first run in full, then only what the next one changed.
     expect(runs.getByText('MATCH (n) RETURN n')).toBeInTheDocument();
     expect(runs.getByText('LIMIT 5').tagName).toBe('INS');
@@ -200,6 +204,7 @@ describe('QueryConsoleHistoryPanel', () => {
     rerender(
       <QueryConsoleHistoryPanel
         onQuerySelect={jest.fn()}
+        onShowRuns={jest.fn()}
         activeThreadId="t2"
       />,
     );
@@ -207,6 +212,36 @@ describe('QueryConsoleHistoryPanel', () => {
     expect(
       screen.getByRole('button', { name: /^RETURN 1/, current: true }),
     ).toHaveClass('Mui-selected');
+  });
+
+  it('shows the latest five runs and links to the rest', () => {
+    const many = Array.from({ length: 6 }, (_, i) => ({
+      ...ENTRIES[0],
+      history_id: `h${9 - i}`,
+      query: `RETURN ${9 - i}`,
+    }));
+    jest.spyOn(historyApi, 'useQueryHistory').mockReturnValue({
+      loading: false,
+      error: null,
+      data: { items: many, total: 9, page: 1, per_page: 6 },
+      authReady: true,
+      fetchHistory,
+    });
+    const onShowRuns = jest.fn();
+    renderPanel({ activeThreadId: 't1', activeHistoryId: 'h2', onShowRuns });
+
+    expect(fetchHistory).toHaveBeenCalledWith(1, 6);
+    const list = within(
+      screen.getByRole('list', { name: 'Runs of Every node' }),
+    );
+    expect(list.getAllByRole('button')).toHaveLength(6);
+    // The fifth is compared with a sixth that is not shown.
+    expect(list.getAllByRole('button')[4].querySelector('ins')).not.toBeNull();
+
+    const all = list.getByRole('button', { name: /All 9 runs/ });
+    expect(all).toHaveTextContent('An older run is open');
+    fireEvent.click(all);
+    expect(onShowRuns).toHaveBeenCalledWith(THREADS[0]);
   });
 
   it('shows a run in full, with its changes marked, on hover', async () => {
@@ -283,7 +318,11 @@ describe('QueryConsoleHistoryPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Go to page 2' }));
 
     rerender(
-      <QueryConsoleHistoryPanel onQuerySelect={jest.fn()} refreshTrigger={1} />,
+      <QueryConsoleHistoryPanel
+        onQuerySelect={jest.fn()}
+        onShowRuns={jest.fn()}
+        refreshTrigger={1}
+      />,
     );
     expect(fetchThreads).toHaveBeenLastCalledWith(1, 20);
   });

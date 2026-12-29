@@ -14,6 +14,12 @@ const SURFACE_RADIUS = shape.borderRadius * 1.5;
 /** What a dark-mode card's wash looks like over the Space canvas, opaque. */
 const CARD_ON_CANVAS_DARK = `color-mix(in srgb, ${brand.starlight} 4%, ${brand.space})`;
 
+/** A card's surface made opaque, for something sticky to cover what scrolls. */
+export const cardCover = (theme: Theme) =>
+  theme.palette.mode === 'dark'
+    ? CARD_ON_CANVAS_DARK
+    : theme.palette.background.paper;
+
 /**
  * Cards and outlined Papers are flat: a faint starlight wash and a hairline
  * edge instead of an opaque raised slab with a shadow, so a report panel sits

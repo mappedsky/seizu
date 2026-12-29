@@ -2306,7 +2306,7 @@ export interface paths {
         };
         /**
          * Generation Options
-         * @description The model profiles and reasoning levels the console's Ask mode offers.
+         * @description The model profiles and reasoning levels the console's Ask box offers.
          */
         get: operations["generation_options_api_v1_query_generate_options_get"];
         put?: never;
@@ -3729,7 +3729,7 @@ export interface components {
         };
         /**
          * QueryConsoleModelOptions
-         * @description What the console's Ask mode may run on.
+         * @description What the console's Ask box may run on.
          *
          *     ``available`` is false when profiles are configured but none is enabled
          *     for the console. With no profiles at all, ``profiles`` is empty and the
@@ -3745,7 +3745,7 @@ export interface components {
         };
         /**
          * QueryConsoleSettings
-         * @description How a profile answers questions asked in the query console's Ask mode.
+         * @description How a profile answers questions asked in the query console's Ask box.
          *
          *     Resolved on its own, never carried in a run's ResolvedModelProfile
          *     snapshot (AGT-058).

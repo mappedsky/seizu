@@ -19,10 +19,16 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import { FeaturesContext } from 'src/features.context';
 import * as usePermissionsModule from 'src/hooks/usePermissions';
 import * as generateQueryApi from 'src/hooks/useGenerateQuery';
-import type { QueryHistoryItem } from 'src/hooks/useQueryHistory';
+import type {
+  QueryHistoryItem,
+  QueryHistoryThread,
+} from 'src/hooks/useQueryHistory';
+import type { HistoryTab } from 'src/components/reports/CypherGraph';
 import type { QueryConsoleModelOptions } from 'src/hooks/useGenerateQuery';
 
 interface PanelProps {
+  onNewQuery: () => void;
+  onShowRuns: (thread: QueryHistoryThread) => void;
   open: boolean;
   onToggle: (tab?: 'schema' | 'history') => void;
   onQuerySelect: (query: string) => void;
@@ -58,6 +64,7 @@ interface GraphProps {
   queryThreadId?: string;
   refreshKey?: number;
   onQueryComplete?: (historyId: string | null) => void;
+  historyTab?: HistoryTab;
 }
 
 // Records what the console asked for on every render, and lets a test finish a
@@ -165,6 +172,60 @@ describe('QueryConsole', () => {
     ).toBe(false);
   });
 
+  it('opens the History tab on a query, until something else is run', async () => {
+    mockUsePermissionState.mockReturnValue({
+      hasPermission: (permission: string) =>
+        ['query:execute', 'query_history:read'].includes(permission),
+      loading: false,
+      currentUser: null,
+    });
+    render(<QueryConsole />, { wrapper: Wrapper });
+    const latest = {
+      history_id: 'h9',
+      user_id: 'u',
+      query: 'RETURN 9',
+      executed_at: '2024-01-01T00:00:00Z',
+      thread_id: 't9',
+    };
+    const thread = {
+      thread_id: 't9',
+      user_id: 'u',
+      title: 'Nine',
+      created_at: latest.executed_at,
+      updated_at: latest.executed_at,
+      entry_count: 9,
+      latest,
+    };
+
+    // Not on screen yet, so its latest run is brought up with it.
+    act(() => panelProps().onShowRuns(thread));
+    await waitFor(() => expect(latestGraphProps?.queryHistoryId).toBe('h9'));
+    expect(latestGraphProps?.historyTab?.open).toBe(true);
+
+    // Already on screen: the tab opens without running anything.
+    act(() => latestGraphProps!.historyTab!.onOpenChange(false));
+    expect(latestGraphProps?.historyTab?.open).toBe(false);
+    const key = latestGraphProps?.refreshKey;
+    act(() => panelProps().onShowRuns(thread));
+    expect(latestGraphProps?.historyTab?.open).toBe(true);
+    expect(latestGraphProps?.refreshKey).toBe(key);
+
+    const editor = screen.getByRole('textbox', { name: 'Cypher query' });
+    fireEvent.change(editor, { target: { value: 'RETURN 10' } });
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(latestGraphProps?.cypher).toBe('RETURN 10');
+    expect(latestGraphProps?.historyTab?.open).toBe(false);
+
+    // Starting over counts runs afresh, which must not reopen the tab.
+    act(() => panelProps().onNewQuery());
+    act(() => panelProps().onShowRuns(thread));
+    act(() => panelProps().onNewQuery());
+    fireEvent.change(editor, { target: { value: 'RETURN 11' } });
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(latestGraphProps?.cypher).toBe('RETURN 11');
+    expect(latestGraphProps?.historyTab?.open).toBe(false);
+  });
+
   it('records runs under one query until another is started or opened', () => {
     mockUsePermissionState.mockReturnValue({
       hasPermission: (permission: string) => permission === 'query:execute',
@@ -185,7 +246,7 @@ describe('QueryConsole', () => {
     // The first has not answered yet, and the second still joins it.
     expect(typeAndRun('RETURN 2')).toBe(first);
 
-    fireEvent.click(screen.getByRole('button', { name: 'New query' }));
+    act(() => panelProps().onNewQuery());
     const second = typeAndRun('RETURN 3');
     expect(second).not.toBe(first);
 
@@ -541,10 +602,15 @@ describe('QueryConsole query generation', () => {
   }
 
   function ask(question: string) {
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
     const input = screen.getByRole('textbox', { name: 'Question' });
     fireEvent.change(input, { target: { value: question } });
     fireEvent.keyDown(input, { key: 'Enter' });
+  }
+
+  function questionValue() {
+    return (
+      screen.getByRole('textbox', { name: 'Question' }) as HTMLTextAreaElement
+    ).value;
   }
 
   function editorValue() {
@@ -582,15 +648,15 @@ describe('QueryConsole query generation', () => {
     cleanup();
   });
 
-  it('offers no Ask mode when the feature is off', () => {
+  it('offers no Ask field when the feature is off', () => {
     renderConsole({ feature: false });
-    expect(screen.queryByRole('button', { name: 'Ask' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Question' })).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Cypher query' })).toBeTruthy();
   });
 
-  it('offers no Ask mode without chat:use', () => {
+  it('offers no Ask field without chat:use', () => {
     renderConsole({ permissions: ['query:execute'] });
-    expect(screen.queryByRole('button', { name: 'Ask' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Question' })).toBeNull();
   });
 
   it('runs a validated query by its history entry and keeps the question above it', async () => {
@@ -606,21 +672,18 @@ describe('QueryConsole query generation', () => {
       thread_id: panelProps().activeThreadId,
     });
     expect(editorValue()).toBe('MATCH (a:AWSAccount) RETURN a LIMIT 25');
-    const question = screen.getByTestId('query-question');
+    const question = screen.getByTestId('query-origin');
     expect(question.textContent).toContain('list my aws accounts');
     expect(question.textContent).toContain('Every AWS account.');
     expect(question.textContent).toContain('Fast · low');
-    expect(
-      screen
-        .getByRole('button', { name: 'Cypher' })
-        .getAttribute('aria-pressed'),
-    ).toBe('true');
+    // The field is ready for the next question.
+    expect(questionValue()).toBe('');
   });
 
   it('records a refinement and a hand edit under the question they came from', async () => {
     renderConsole();
     ask('list my aws accounts');
-    await screen.findByRole('button', { name: 'Refine' });
+    await screen.findByTestId('query-origin');
     ask('only production');
     await waitFor(() => expect(generateCalls()).toHaveLength(2));
     const threads = generateCalls().map(
@@ -637,45 +700,109 @@ describe('QueryConsole query generation', () => {
     expect(latestGraphProps?.queryThreadId).toBe(threads[0]);
   });
 
-  it('refines the generated query from its question', async () => {
+  it('changes the query in the editor with the next question', async () => {
     renderConsole();
     ask('list my aws accounts');
-    await screen.findByRole('button', { name: 'Refine' });
+    await screen.findByTestId('query-origin');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Refine' }));
-
-    const input = screen.getByRole('textbox', {
-      name: 'Question',
-    }) as HTMLTextAreaElement;
-    // The old question is context, not something to send again.
-    expect(input.value).toBe('');
-    expect(screen.getByTestId('query-question').textContent).toContain(
-      'Refining “list my aws accounts”',
-    );
-    fireEvent.change(input, { target: { value: 'only production' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    // Whatever the editor holds is what changes, a hand edit included.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Cypher query' }), {
+      target: { value: 'MATCH (a:AWSAccount) RETURN a.name' },
+    });
+    ask('only production');
     await waitFor(() => expect(generateCalls()).toHaveLength(2));
-    expect(JSON.parse(generateCalls()[1][1].body).current_query).toBe(
-      'MATCH (a:AWSAccount) RETURN a LIMIT 25',
+    expect(JSON.parse(generateCalls()[1][1].body)).toMatchObject({
+      question: 'only production',
+      current_query: 'MATCH (a:AWSAccount) RETURN a.name',
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('query-origin').textContent).toContain(
+        'only production',
+      ),
     );
   });
 
-  it('leaves an empty Ask field with Escape', () => {
+  it('sends the question whenever there is one, and otherwise runs the query', async () => {
     renderConsole();
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    const question = screen.getByRole('textbox', { name: 'Question' });
+    const editor = screen.getByRole('textbox', { name: 'Cypher query' });
+    expect(screen.getByRole('button', { name: 'Run query' })).toBeDisabled();
 
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Question' }), {
-      key: 'Escape',
+    fireEvent.change(editor, { target: { value: 'RETURN 1' } });
+    // Enter in the empty field does not run what is below it.
+    fireEvent.keyDown(question, { key: 'Enter' });
+    expect(latestGraphProps).toBeNull();
+
+    fireEvent.change(question, { target: { value: 'something else' } });
+    expect(editor).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: 'Run query' })).toBeNull();
+    // Even the editor's own shortcut asks.
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(generateCalls()).toHaveLength(1));
+    expect(latestGraphProps?.cypher).toBeUndefined();
+
+    // Answered: the field is empty, so the query is editable and can be run.
+    await screen.findByTestId('query-origin');
+    expect(editor).not.toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'Run query' })).toBeEnabled();
+  });
+
+  it.each([
+    [
+      'the clear button',
+      () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Clear question' })),
+    ],
+    [
+      'Escape',
+      () =>
+        fireEvent.keyDown(screen.getByRole('textbox', { name: 'Question' }), {
+          key: 'Escape',
+        }),
+    ],
+  ])('unlocks the query when %s empties the question', (_name, clear) => {
+    renderConsole();
+    const editor = screen.getByRole('textbox', { name: 'Cypher query' });
+    fireEvent.change(editor, { target: { value: 'RETURN 1' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Question' }), {
+      target: { value: 'never mind' },
     });
 
-    expect(screen.queryByRole('textbox', { name: 'Question' })).toBeNull();
-    expect(screen.getByRole('textbox', { name: 'Cypher query' })).toBeTruthy();
+    clear();
+
+    expect(questionValue()).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Run query' }));
+    expect(latestGraphProps?.cypher).toBe('RETURN 1');
+    expect(generateCalls()).toHaveLength(0);
+  });
+
+  it('drops an unsent question when a run is opened', () => {
+    renderConsole();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Question' }), {
+      target: { value: 'half a thought' },
+    });
+
+    act(() =>
+      panelProps().onHistorySelect({
+        history_id: 'h-old',
+        user_id: 'u1',
+        query: 'RETURN 2',
+        executed_at: '2026-01-01T00:00:00Z',
+        thread_id: 't-old',
+      }),
+    );
+
+    expect(questionValue()).toBe('');
+    expect(editorValue()).toBe('RETURN 2');
+    expect(
+      screen.getByRole('textbox', { name: 'Cypher query' }),
+    ).not.toHaveAttribute('readonly');
   });
 
   it('drops the question once a hand-edited query runs', async () => {
     renderConsole();
     ask('everything');
-    await screen.findByTestId('query-question');
+    await screen.findByTestId('query-origin');
 
     const editor = screen.getByRole('textbox', { name: 'Cypher query' });
     fireEvent.change(editor, {
@@ -684,7 +811,7 @@ describe('QueryConsole query generation', () => {
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
 
     expect(latestGraphProps?.cypher).toBe('MATCH (n) RETURN n LIMIT 5');
-    expect(screen.queryByTestId('query-question')).toBeNull();
+    expect(screen.queryByTestId('query-origin')).toBeNull();
   });
 
   it('puts an invalid query in the editor without running it', async () => {
@@ -701,25 +828,25 @@ describe('QueryConsole query generation', () => {
     ask('broken please');
 
     await waitFor(() =>
-      expect(screen.getByTestId('query-question').textContent).toContain(
+      expect(screen.getByTestId('query-origin').textContent).toContain(
         'Invalid input',
       ),
     );
-    expect(screen.getByTestId('query-question').textContent).toContain(
+    expect(screen.getByTestId('query-origin').textContent).toContain(
       'did not validate',
     );
     expect(latestGraphProps).toBeNull();
     expect(editorValue()).toBe('MATCH (n RETURN n');
   });
 
-  it('keeps the question and the mode when generation fails', async () => {
+  it('keeps the question when generation fails', async () => {
     generateResponder = () => json({ error: 'Query generation failed' }, 502);
     renderConsole();
 
     ask('anything');
 
     await waitFor(() =>
-      expect(screen.getByTestId('query-question').textContent).toContain(
+      expect(screen.getByTestId('ask-failure').textContent).toContain(
         'could not be generated',
       ),
     );
@@ -738,9 +865,24 @@ describe('QueryConsole query generation', () => {
     ask('anything');
 
     await waitFor(() =>
-      expect(screen.getByTestId('query-question').textContent).toContain(
+      expect(screen.getByTestId('ask-failure').textContent).toContain(
         'no longer available',
       ),
+    );
+  });
+
+  it('keeps where the query came from when changing it fails', async () => {
+    renderConsole();
+    ask('list my aws accounts');
+    await screen.findByTestId('query-origin');
+    generateResponder = () => json({ error: 'Query generation failed' }, 502);
+    ask('only production');
+
+    await screen.findByTestId('ask-failure');
+    expect(questionValue()).toBe('only production');
+    expect(editorValue()).toBe('MATCH (a:AWSAccount) RETURN a LIMIT 25');
+    expect(screen.getByTestId('query-origin').textContent).toContain(
+      'list my aws accounts',
     );
   });
 
@@ -833,7 +975,6 @@ describe('QueryConsole query generation', () => {
       default_profile_id: 'p-fast',
     };
     renderConsole();
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
     await screen.findByText('Fast · low');
 
     const input = screen.getByRole('textbox', { name: 'Question' });
@@ -854,7 +995,6 @@ describe('QueryConsole query generation', () => {
       default_profile_id: 'p-fast',
     };
     renderConsole();
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
 
     expect(
       screen.queryByRole('combobox', { name: 'Model and reasoning' }),
@@ -871,8 +1011,7 @@ describe('QueryConsole query generation', () => {
     });
   });
 
-  it('offers no Ask mode when no profile enables the console', () => {
-    window.localStorage.setItem('seizu:query-console:composer-mode', 'ask');
+  it('offers no Ask field when no profile enables the console', () => {
     consoleModels = {
       available: false,
       profiles: [],
@@ -880,7 +1019,7 @@ describe('QueryConsole query generation', () => {
     };
     renderConsole();
 
-    expect(screen.queryByRole('button', { name: 'Ask' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Question' })).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Cypher query' })).toBeTruthy();
   });
 
@@ -890,19 +1029,15 @@ describe('QueryConsole query generation', () => {
     await waitFor(() => expect(latestGraphProps?.queryHistoryId).toBe('h-gen'));
     await waitFor(() => expect(currentSearch).toBe('?h=h-gen'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'New query' }));
+    act(() => panelProps().onNewQuery());
 
     await waitFor(() => expect(currentSearch).toBe(''));
     expect(editorValue()).toBe('');
-    expect(screen.queryByTestId('query-question')).toBeNull();
+    expect(screen.queryByTestId('query-origin')).toBeNull();
     expect(
       screen.getByText('Run a query below to visualize the graph.'),
     ).toBeTruthy();
-    // Nothing left to clear, so the button goes too.
-    expect(screen.queryByRole('button', { name: 'New query' })).toBeNull();
-    expect(document.activeElement).toBe(
-      screen.getByRole('textbox', { name: 'Cypher query' }),
-    );
+    expect(questionValue()).toBe('');
 
     // Back returns to the query that was cleared.
     latestGraphProps = null;
@@ -912,28 +1047,15 @@ describe('QueryConsole query generation', () => {
     await waitFor(() => expect(latestGraphProps?.queryHistoryId).toBe('h-gen'));
   });
 
-  it('keeps Ask mode and focuses the question when starting over', async () => {
+  it('returns the cursor to the field in use when starting over', () => {
     renderConsole();
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
-    const input = screen.getByRole('textbox', { name: 'Question' });
-    fireEvent.change(input, { target: { value: 'half a thought' } });
-
-    fireEvent.click(screen.getByRole('button', { name: 'New query' }));
-
-    const question = screen.getByRole('textbox', {
-      name: 'Question',
-    }) as HTMLTextAreaElement;
-    expect(question.value).toBe('');
-    expect(document.activeElement).toBe(question);
-  });
-
-  it('remembers Ask mode across visits', () => {
-    const first = renderConsole();
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
-    first.unmount();
-
-    renderConsole();
-
-    expect(screen.getByRole('textbox', { name: 'Question' })).toBeTruthy();
+    for (const name of ['Question', 'Cypher query']) {
+      const field = screen.getByRole('textbox', { name });
+      act(() => field.focus());
+      fireEvent.change(field, { target: { value: 'half a thought' } });
+      act(() => panelProps().onNewQuery());
+      expect((field as HTMLTextAreaElement).value).toBe('');
+      expect(document.activeElement).toBe(field);
+    }
   });
 });

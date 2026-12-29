@@ -553,8 +553,8 @@ function QueryConsoleSettingsPanel({
             </Typography>
             <Typography color="text.secondary" variant="caption" component="p">
               {value.enabled
-                ? 'Questions asked in Ask mode can run on this profile.'
-                : 'Ask mode never runs on this profile. With no profile offered, the console hides Ask mode.'}
+                ? 'Questions asked in the query console can run on this profile.'
+                : 'Questions never run on this profile. With no profile offered, the console hides the Ask box.'}
             </Typography>
           </Box>
         }
@@ -995,7 +995,7 @@ function ProfileEditor({
 
               <Section
                 title="Query console"
-                description="Ask mode in the query console turns a question into one Cypher query in a single call, so a fast model at low reasoning usually serves it best."
+                description="The query console’s Ask box turns a question into one Cypher query in a single call, so a fast model at low reasoning usually serves it best."
               >
                 <QueryConsoleSettingsPanel
                   value={value.query_console}

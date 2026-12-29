@@ -96,6 +96,61 @@ export function useQueryHistory(threadId: string) {
   return { ...state, fetchHistory };
 }
 
+const RUNS_PER_PAGE = 50;
+
+/**
+ * Every run of one console query, newest first, loaded a page at a time and
+ * kept. `total` is null until the first page arrives. For a list that is
+ * remounted when a run is added, which would shift the pages.
+ */
+export function useAllRuns(threadId: string) {
+  const { authReady, checkAuthReady, authHeaders } = useAuthHeaders();
+  const [state, setState] = useState<{
+    items: QueryHistoryItem[];
+    total: number | null;
+    loading: boolean;
+    failed: boolean;
+  }>({ items: [], total: null, loading: false, failed: false });
+  const pageRef = useRef(0);
+  const busyRef = useRef(false);
+
+  const loadMore = useCallback(() => {
+    if (!checkAuthReady() || busyRef.current) return;
+    busyRef.current = true;
+    const page = pageRef.current + 1;
+    setState((s) => ({ ...s, loading: true, failed: false }));
+    fetch(
+      `/api/v1/query-history?page=${page}&per_page=${RUNS_PER_PAGE}&thread_id=${encodeURIComponent(threadId)}`,
+      { headers: authHeaders() },
+    )
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: QueryHistoryPage) => {
+        pageRef.current = page;
+        busyRef.current = false;
+        setState((s) => {
+          const items = [...s.items, ...data.items];
+          return {
+            items,
+            // A page with nothing on it is the end, whatever the count says.
+            total: data.items.length ? data.total : items.length,
+            loading: false,
+            failed: false,
+          };
+        });
+      })
+      .catch(() => {
+        busyRef.current = false;
+        setState((s) => ({ ...s, loading: false, failed: true }));
+      });
+    // `authReady` gives a new identity once there is a token to ask with.
+  }, [authReady, authHeaders, checkAuthReady, threadId]);
+
+  return { ...state, loadMore };
+}
+
 /** The user's console queries, most recently run first. */
 export function useQueryThreads() {
   const { fetchPage, ...state } = usePage<QueryHistoryThreadPage>();

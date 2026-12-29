@@ -6,7 +6,7 @@ import type {
 
 /**
  * The model profile and reasoning level a request runs with, as one quiet
- * control. Shared by the chat composer and the query console's Ask mode.
+ * control. Shared by the chat composer and the query console's Ask box.
  */
 export default function ModelProfileSelect({
   profiles,

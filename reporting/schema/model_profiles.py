@@ -61,7 +61,7 @@ class StageModelOverride(BaseModel):
 
 
 class QueryConsoleSettings(BaseModel):
-    """How a profile answers questions asked in the query console's Ask mode.
+    """How a profile answers questions asked in the query console's Ask box.
 
     Resolved on its own, never carried in a run's ResolvedModelProfile
     snapshot (AGT-058).
@@ -200,7 +200,7 @@ class QueryConsoleModelOption(BaseModel):
 
 
 class QueryConsoleModelOptions(BaseModel):
-    """What the console's Ask mode may run on.
+    """What the console's Ask box may run on.
 
     ``available`` is false when profiles are configured but none is enabled
     for the console. With no profiles at all, ``profiles`` is empty and the

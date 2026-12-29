@@ -3,7 +3,7 @@ import { useAuthHeaders } from 'src/hooks/useAuthHeaders';
 import { resourceKey, useAsyncResource } from 'src/hooks/useAsyncResource';
 import type { ReasoningEffort } from 'src/hooks/useModelProfilesApi';
 
-/** A profile the console's Ask mode may generate with. */
+/** A profile the console's Ask box may generate with. */
 export interface QueryConsoleModelOption {
   profile_id: string;
   name: string;
@@ -29,7 +29,7 @@ const NO_OPTIONS: QueryConsoleModelOptions = {
 };
 
 /**
- * The profiles and reasoning levels Ask mode offers. Until they load, Ask is
+ * The profiles and reasoning levels the Ask box offers. Until they load, Ask is
  * assumed available with nothing to pick; a failed load leaves it that way,
  * and generating then reports what is wrong.
  */
