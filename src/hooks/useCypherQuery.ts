@@ -64,6 +64,8 @@ export interface QueryState {
 export interface RunOptions {
   /** When true, skip the cache and always fetch from the server. */
   force?: boolean;
+  /** The console query to record an ad-hoc run under. */
+  threadId?: string;
 }
 
 const IDLE_STATE: QueryState = {
@@ -187,6 +189,7 @@ export function useLazyCypherQuery(
     const {
       seq,
       params,
+      options,
       cypher: requestCypher,
       reportToken: requestToken,
     } = request;
@@ -208,7 +211,7 @@ export function useLazyCypherQuery(
       : '/api/v1/query/adhoc';
     const body = requestToken
       ? { token: requestToken, params }
-      : { query: requestCypher, params };
+      : { query: requestCypher, params, thread_id: options?.threadId };
 
     fetch(endpoint, {
       method: 'POST',

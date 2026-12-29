@@ -3251,6 +3251,74 @@ async def test_query_history_keeps_the_prompt_a_query_was_generated_from(store):
     assert items[0].prompt == "show every node"
 
 
+async def test_query_history_groups_runs_under_their_thread(store):
+    first = await store.save_query_history("user-1", "MATCH (n)\n  RETURN n", thread_id="1")
+    other = await store.save_query_history("user-1", "RETURN 2")
+    second = await store.save_query_history("user-1", "MATCH (n) RETURN n LIMIT 5", thread_id="1")
+
+    _assert_uuid7(other.thread_id)
+    threads, total = await store.list_query_history_threads("user-1", page=1, per_page=20)
+    assert total == 2
+    # The thread run last leads, titled by its first entry.
+    assert [thread.thread_id for thread in threads] == ["1", other.thread_id]
+    assert threads[0].title == "MATCH (n) RETURN n"
+    assert (threads[0].entry_count, threads[0].latest) == (2, second)
+    assert (threads[1].entry_count, threads[1].latest) == (1, other)
+    items, count = await store.list_query_history("user-1", page=1, per_page=20, thread_id="1")
+    assert (items, count) == ([second, first], 2)
+
+
+async def test_query_history_thread_ids_are_scoped_to_their_user(store):
+    mine = await store.save_query_history("user-1", "RETURN 1", prompt="mine", thread_id="1")
+    theirs = await store.save_query_history("user-2", "RETURN 2", prompt="theirs", thread_id="1")
+
+    for user, title, entry in (("user-1", "mine", mine), ("user-2", "theirs", theirs)):
+        threads, total = await store.list_query_history_threads(user, page=1, per_page=20)
+        assert total == 1
+        assert (threads[0].title, threads[0].entry_count, threads[0].latest) == (title, 1, entry)
+
+
+async def test_query_history_before_an_entry_is_unaffected_by_new_runs(store):
+    ids = [(await store.save_query_history("user-1", f"RETURN {n}", thread_id="1")).history_id for n in range(4)]
+    await store.save_query_history("user-1", "RETURN 'other'", thread_id="2")
+    theirs = await store.save_query_history("user-2", "RETURN 2", thread_id="1")
+
+    items, total = await store.list_query_history("user-1", page=1, per_page=2, thread_id="1", before=ids[3])
+    assert [item.history_id for item in items] == [ids[2], ids[1]]
+    assert total == 3
+    # Another user's entry is no place to read from.
+    assert await store.list_query_history("user-1", page=1, per_page=2, before=theirs.history_id) == ([], 0)
+
+
+async def test_a_late_save_does_not_move_a_query_history_thread_back(store, mocker):
+    clock = mocker.patch("reporting.services.report_store.sql.datetime")
+    clock.now.return_value = datetime(2024, 1, 1, 10, 0, 3, tzinfo=UTC)
+    await store.save_query_history("user-1", "RETURN 1", thread_id="1")
+    # Stamped earlier, written later.
+    clock.now.return_value = datetime(2024, 1, 1, 10, 0, 1, tzinfo=UTC)
+    await store.save_query_history("user-1", "RETURN 2", thread_id="1")
+
+    threads, total = await store.list_query_history_threads("user-1", page=1, per_page=20)
+    assert total == 1
+    assert threads[0].entry_count == 2
+    assert threads[0].updated_at == "2024-01-01T10:00:03+00:00"
+
+
+async def test_renaming_a_query_history_thread_keeps_its_place_and_survives_runs(store):
+    await store.save_query_history("user-1", "RETURN 1", thread_id="1")
+    await store.save_query_history("user-1", "RETURN 2", thread_id="2")
+    before = (await store.list_query_history_threads("user-1", page=1, per_page=20))[0][1]
+
+    renamed = await store.rename_query_history_thread("user-1", "1", "One")
+
+    assert renamed == before.model_copy(update={"title": "One"})
+    await store.save_query_history("user-1", "RETURN 11", thread_id="1")
+    threads, _ = await store.list_query_history_threads("user-1", page=1, per_page=20)
+    assert threads[0].title == "One"
+    assert await store.rename_query_history_thread("user-2", "1", "Theirs") is None
+    assert await store.rename_query_history_thread("user-1", "missing", "x") is None
+
+
 async def test_model_profiles_are_versioned_and_keep_one_default(store):
     first = await store.create_model_profile(_model_profile_data(), "admin")
     _assert_uuid7(first.profile_id)

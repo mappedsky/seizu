@@ -37,6 +37,7 @@ from reporting.schema.remediation import (
 )
 from reporting.schema.report_config import (
     QueryHistoryItem,
+    QueryHistoryThread,
     ReportAccess,
     ReportListItem,
     ReportVersion,
@@ -989,12 +990,26 @@ async def read_plugin_blob(plugin_id: str, sha256: str) -> PluginFile | None:
 # ---------------------------------------------------------------------------
 
 
-async def save_query_history(user_id: str, query: str, prompt: str | None = None) -> QueryHistoryItem:
-    return await get_store().save_query_history(user_id=user_id, query=query, prompt=prompt)
+async def save_query_history(
+    user_id: str, query: str, prompt: str | None = None, thread_id: str | None = None
+) -> QueryHistoryItem:
+    return await get_store().save_query_history(user_id=user_id, query=query, prompt=prompt, thread_id=thread_id)
 
 
-async def list_query_history(user_id: str, page: int, per_page: int) -> tuple[list[QueryHistoryItem], int]:
-    return await get_store().list_query_history(user_id=user_id, page=page, per_page=per_page)
+async def list_query_history(
+    user_id: str, page: int, per_page: int, thread_id: str | None = None, before: str | None = None
+) -> tuple[list[QueryHistoryItem], int]:
+    return await get_store().list_query_history(
+        user_id=user_id, page=page, per_page=per_page, thread_id=thread_id, before=before
+    )
+
+
+async def list_query_history_threads(user_id: str, page: int, per_page: int) -> tuple[list[QueryHistoryThread], int]:
+    return await get_store().list_query_history_threads(user_id=user_id, page=page, per_page=per_page)
+
+
+async def rename_query_history_thread(user_id: str, thread_id: str, title: str) -> QueryHistoryThread | None:
+    return await get_store().rename_query_history_thread(user_id=user_id, thread_id=thread_id, title=title)
 
 
 async def get_query_history_item(user_id: str, history_id: str) -> QueryHistoryItem | None:

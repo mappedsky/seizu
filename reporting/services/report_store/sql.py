@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -89,7 +89,9 @@ from reporting.schema.remediation import (
     RemediationPullRequestOrder,
 )
 from reporting.schema.report_config import (
+    QUERY_HISTORY_TITLE_MAX_LENGTH,
     QueryHistoryItem,
+    QueryHistoryThread,
     ReportAccess,
     ReportListItem,
     ReportVersion,
@@ -653,6 +655,25 @@ class QueryHistoryRecord(SQLModel, table=True):  # type: ignore
     query: str
     executed_at: str
     prompt: str | None = None
+    thread_id: str | None = None
+
+    __table_args__ = (Index("ix_query_history_user_thread", "user_id", "thread_id"),)
+
+
+class QueryHistoryThreadRecord(SQLModel, table=True):  # type: ignore
+    """A console query: the title over the history entries that share its id.
+
+    Keyed by user as well as id because the client picks the id, so one user's
+    can never name another's (STO-023).
+    """
+
+    __tablename__ = "query_history_threads"
+    __table_args__ = (Index("ix_query_history_threads_user_updated", "user_id", "updated_at"),)
+    user_id: str = Field(primary_key=True)
+    thread_id: str = Field(primary_key=True)
+    title: str
+    created_at: str
+    updated_at: str
 
 
 class ChatElicitationRecord(SQLModel, **{"table": True}):
@@ -4524,19 +4545,39 @@ class SQLModelReportStore(ReportStore):
     # Query history
     # ------------------------------------------------------------------
 
-    async def save_query_history(self, user_id: str, query: str, prompt: str | None = None) -> QueryHistoryItem:
-        """Append a query execution to the user's history."""
+    async def save_query_history(
+        self, user_id: str, query: str, prompt: str | None = None, thread_id: str | None = None
+    ) -> QueryHistoryItem:
+        """Append a query execution to the user's history, creating its thread on first use."""
         history_id = generate_report_id()
+        thread_id = thread_id or generate_report_id()
         now = datetime.now(tz=UTC).isoformat()
-        record = QueryHistoryRecord(
-            history_id=history_id,
-            user_id=user_id,
-            query=query,
-            executed_at=now,
-            prompt=prompt,
-        )
         async with AsyncSession(_get_engine()) as session:
-            session.add(record)
+            if not await self._touch_query_history_thread(session, user_id, thread_id, now):
+                try:
+                    async with session.begin_nested():
+                        session.add(
+                            QueryHistoryThreadRecord(
+                                user_id=user_id,
+                                thread_id=thread_id,
+                                title=" ".join((prompt or query).split())[:QUERY_HISTORY_TITLE_MAX_LENGTH],
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )
+                except IntegrityError:
+                    # A concurrent run of the same new query created it first.
+                    await self._touch_query_history_thread(session, user_id, thread_id, now)
+            session.add(
+                QueryHistoryRecord(
+                    history_id=history_id,
+                    user_id=user_id,
+                    query=query,
+                    executed_at=now,
+                    prompt=prompt,
+                    thread_id=thread_id,
+                )
+            )
             await session.commit()
         return QueryHistoryItem(
             history_id=history_id,
@@ -4544,37 +4585,56 @@ class SQLModelReportStore(ReportStore):
             query=query,
             executed_at=now,
             prompt=prompt,
+            thread_id=thread_id,
         )
 
-    async def list_query_history(self, user_id: str, page: int, per_page: int) -> tuple[list[QueryHistoryItem], int]:
-        """Return a paginated page of query history (newest first) and the total count."""
-        async with AsyncSession(_get_engine()) as session:
-            count_stmt = (
-                select(func.count()).select_from(QueryHistoryRecord).where(col(QueryHistoryRecord.user_id) == user_id)
+    @staticmethod
+    async def _touch_query_history_thread(session: AsyncSession, user_id: str, thread_id: str, now: str) -> bool:
+        """Move a thread's last activity up to ``now``, never back; False if there is no such thread."""
+        updated_at = col(QueryHistoryThreadRecord.updated_at)
+        touched = await session.execute(
+            update(QueryHistoryThreadRecord)
+            .where(
+                col(QueryHistoryThreadRecord.user_id) == user_id,
+                col(QueryHistoryThreadRecord.thread_id) == thread_id,
             )
-            count_result = await session.execute(count_stmt)
-            total = count_result.scalar() or 0
+            .values(updated_at=case((updated_at < now, now), else_=updated_at))
+            .returning(col(QueryHistoryThreadRecord.thread_id))
+        )
+        return touched.scalar_one_or_none() is not None
 
-            offset = (page - 1) * per_page
-            page_stmt = (
+    async def list_query_history(
+        self,
+        user_id: str,
+        page: int,
+        per_page: int,
+        thread_id: str | None = None,
+        before: str | None = None,
+    ) -> tuple[list[QueryHistoryItem], int]:
+        """Return a paginated page of query history (newest first) and the total count."""
+        conditions = [col(QueryHistoryRecord.user_id) == user_id]
+        if thread_id is not None:
+            conditions.append(col(QueryHistoryRecord.thread_id) == thread_id)
+        if before is not None:
+            conditions.append(
+                col(QueryHistoryRecord.id)
+                < select(QueryHistoryRecord.id)
+                .where(col(QueryHistoryRecord.user_id) == user_id, col(QueryHistoryRecord.history_id) == before)
+                .scalar_subquery()
+            )
+        async with AsyncSession(_get_engine()) as session:
+            count_result = await session.execute(
+                select(func.count()).select_from(QueryHistoryRecord).where(*conditions)
+            )
+            total = count_result.scalar() or 0
+            page_result = await session.execute(
                 select(QueryHistoryRecord)
-                .where(col(QueryHistoryRecord.user_id) == user_id)
+                .where(*conditions)
                 .order_by(col(QueryHistoryRecord.id).desc())
-                .offset(offset)
+                .offset((page - 1) * per_page)
                 .limit(per_page)
             )
-            page_result = await session.execute(page_stmt)
-            rows = page_result.scalars().all()
-            return [
-                QueryHistoryItem(
-                    history_id=r.history_id,
-                    user_id=r.user_id,
-                    query=r.query,
-                    executed_at=r.executed_at,
-                    prompt=r.prompt,
-                )
-                for r in rows
-            ], total
+            return [self._query_history_item(row) for row in page_result.scalars().all()], total
 
     async def get_query_history_item(self, user_id: str, history_id: str) -> QueryHistoryItem | None:
         async with AsyncSession(_get_engine()) as session:
@@ -4582,17 +4642,89 @@ class SQLModelReportStore(ReportStore):
                 col(QueryHistoryRecord.user_id) == user_id,
                 col(QueryHistoryRecord.history_id) == history_id,
             )
-            result = await session.execute(stmt)
-            row = result.scalar_one_or_none()
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            return None if row is None else self._query_history_item(row)
+
+    @staticmethod
+    def _query_history_item(row: QueryHistoryRecord) -> QueryHistoryItem:
+        return QueryHistoryItem(
+            history_id=row.history_id,
+            user_id=row.user_id,
+            query=row.query,
+            executed_at=row.executed_at,
+            prompt=row.prompt,
+            thread_id=row.thread_id,
+        )
+
+    async def list_query_history_threads(
+        self, user_id: str, page: int, per_page: int
+    ) -> tuple[list[QueryHistoryThread], int]:
+        """Return a page of the user's console queries (most recently run first) and the total count."""
+        async with AsyncSession(_get_engine()) as session:
+            count_result = await session.execute(
+                select(func.count())
+                .select_from(QueryHistoryThreadRecord)
+                .where(col(QueryHistoryThreadRecord.user_id) == user_id)
+            )
+            total = count_result.scalar() or 0
+            page_result = await session.execute(
+                select(QueryHistoryThreadRecord)
+                .where(col(QueryHistoryThreadRecord.user_id) == user_id)
+                .order_by(
+                    col(QueryHistoryThreadRecord.updated_at).desc(),
+                    col(QueryHistoryThreadRecord.thread_id).desc(),
+                )
+                .offset((page - 1) * per_page)
+                .limit(per_page)
+            )
+            return await self._query_history_threads(session, user_id, page_result.scalars().all()), total
+
+    async def rename_query_history_thread(self, user_id: str, thread_id: str, title: str) -> QueryHistoryThread | None:
+        """Rename a console query, scoped to user_id. Returns None if not found."""
+        async with AsyncSession(_get_engine()) as session:
+            row = await session.get(QueryHistoryThreadRecord, (user_id, thread_id))
             if row is None:
                 return None
-            return QueryHistoryItem(
-                history_id=row.history_id,
-                user_id=row.user_id,
-                query=row.query,
-                executed_at=row.executed_at,
-                prompt=row.prompt,
+            row.title = title
+            await session.flush()
+            threads = await self._query_history_threads(session, user_id, [row])
+            await session.commit()
+            return threads[0] if threads else None
+
+    async def _query_history_threads(
+        self, session: AsyncSession, user_id: str, rows: Sequence[QueryHistoryThreadRecord]
+    ) -> list[QueryHistoryThread]:
+        """The threads in ``rows``, each with how many entries it has and its newest one."""
+        if not rows:
+            return []
+        summary = (
+            select(func.max(col(QueryHistoryRecord.id)).label("latest_id"), func.count().label("entry_count"))
+            .where(
+                col(QueryHistoryRecord.user_id) == user_id,
+                col(QueryHistoryRecord.thread_id).in_([row.thread_id for row in rows]),
             )
+            .group_by(col(QueryHistoryRecord.thread_id))
+            .subquery()
+        )
+        result = await session.execute(
+            select(QueryHistoryRecord, summary.c.entry_count).join(
+                summary, col(QueryHistoryRecord.id) == summary.c.latest_id
+            )
+        )
+        latest = {entry.thread_id: (self._query_history_item(entry), count) for entry, count in result.all()}
+        return [
+            QueryHistoryThread(
+                thread_id=row.thread_id,
+                user_id=row.user_id,
+                title=row.title,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                entry_count=latest[row.thread_id][1],
+                latest=latest[row.thread_id][0],
+            )
+            for row in rows
+            if row.thread_id in latest
+        ]
 
     # ------------------------------------------------------------------
     # Roles (user-defined, versioned)

@@ -58,18 +58,39 @@ describe('QueryConsoleSchemaPanel filter', () => {
       schema,
       fetchSchema: jest.fn(),
     });
-    jest.spyOn(historyApi, 'useQueryHistory').mockReturnValue({
+    jest.spyOn(historyApi, 'useQueryThreads').mockReturnValue({
       loading: false,
       error: null,
       data: null,
-      fetchHistory: jest.fn(),
-    } as unknown as ReturnType<typeof historyApi.useQueryHistory>);
+      fetchThreads: jest.fn(),
+    } as unknown as ReturnType<typeof historyApi.useQueryThreads>);
   });
 
   afterEach(() => {
     cleanup();
     jest.restoreAllMocks();
   });
+
+  it.each([true, false])(
+    'starts a new query, open or collapsed (%s)',
+    (open) => {
+      const onNewQuery = jest.fn();
+      render(
+        <ThemeProvider theme={theme}>
+          <QueryConsoleSchemaPanel
+            open={open}
+            onToggle={jest.fn()}
+            onQuerySelect={jest.fn()}
+            onHistorySelect={jest.fn()}
+            onShowRuns={jest.fn()}
+            onNewQuery={onNewQuery}
+          />
+        </ThemeProvider>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'New query' }));
+      expect(onNewQuery).toHaveBeenCalledTimes(1);
+    },
+  );
 
   function renderPanel() {
     return render(
@@ -79,6 +100,8 @@ describe('QueryConsoleSchemaPanel filter', () => {
           onToggle={jest.fn()}
           onQuerySelect={jest.fn()}
           onHistorySelect={jest.fn()}
+          onShowRuns={jest.fn()}
+          onNewQuery={jest.fn()}
         />
       </ThemeProvider>,
     );

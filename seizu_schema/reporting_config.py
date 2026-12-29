@@ -985,7 +985,7 @@ class StageModelOverrideDef(BaseModel):
 
 
 class QueryConsoleSettingsDef(BaseModel):
-    """How a profile answers questions asked in the query console's Ask mode."""
+    """How a profile answers questions asked in the query console's Ask box."""
 
     model_config = ConfigDict(extra="forbid")
 

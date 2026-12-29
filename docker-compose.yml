@@ -867,7 +867,7 @@ services:
       # Chat assistant — set CHAT_ENABLED=true in .env to enable the feature
       # (routes + checkpoint init + UI). Defaults to false when unset.
       - CHAT_ENABLED
-      # Query console Ask mode — generation runs inside the request, here.
+      # Query console Ask box — generation runs inside the request, here.
       - QUERY_GENERATION_ENABLED
       - QUERY_GENERATION_TIMEOUT_SECONDS
       - QUERY_GENERATION_MODEL

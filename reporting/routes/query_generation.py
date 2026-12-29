@@ -23,7 +23,7 @@ router = APIRouter()
 async def generation_options(
     current: CurrentUser = Depends(require_permission(Permission.QUERY_EXECUTE, Permission.CHAT_USE)),
 ) -> QueryConsoleModelOptions:
-    """The model profiles and reasoning levels the console's Ask mode offers."""
+    """The model profiles and reasoning levels the console's Ask box offers."""
     return await model_profiles.query_console_options()
 
 
@@ -68,6 +68,7 @@ async def generate(
                 user_id=current.user.user_id,
                 query=result.query,
                 prompt=body.question.strip(),
+                thread_id=body.thread_id,
             )
             history_id = item.history_id
         except Exception:

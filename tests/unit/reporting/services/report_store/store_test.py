@@ -132,6 +132,8 @@ def mock_store():
         "read_plugin_blob": None,
         "save_query_history": None,
         "list_query_history": ([], 0),
+        "list_query_history_threads": ([], 0),
+        "rename_query_history_thread": None,
         "list_roles": [],
         "get_role": None,
         "get_role_by_name": None,
@@ -467,9 +469,15 @@ async def test_facade_delegates_remaining_methods(mock_store):
     mock_store.get_enabled_tool.assert_awaited_once_with("ts1", "t1")
 
     await report_store.save_query_history("u1", "RETURN 1")
-    mock_store.save_query_history.assert_awaited_once_with(user_id="u1", query="RETURN 1", prompt=None)
+    mock_store.save_query_history.assert_awaited_once_with(user_id="u1", query="RETURN 1", prompt=None, thread_id=None)
     await report_store.list_query_history("u1", 1, 10)
-    mock_store.list_query_history.assert_awaited_once_with(user_id="u1", page=1, per_page=10)
+    mock_store.list_query_history.assert_awaited_once_with(
+        user_id="u1", page=1, per_page=10, thread_id=None, before=None
+    )
+    await report_store.list_query_history_threads("u1", 1, 10)
+    mock_store.list_query_history_threads.assert_awaited_once_with(user_id="u1", page=1, per_page=10)
+    await report_store.rename_query_history_thread("u1", "t1", "Name")
+    mock_store.rename_query_history_thread.assert_awaited_once_with(user_id="u1", thread_id="t1", title="Name")
 
     await report_store.list_roles()
     mock_store.list_roles.assert_awaited_once_with()

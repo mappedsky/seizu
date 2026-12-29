@@ -432,12 +432,16 @@ async def test_query_saves_history_for_adhoc_requests(mocker):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.post(
             "/api/v1/query/adhoc",
-            json={"query": "MATCH (n) RETURN n LIMIT 1"},
+            json={
+                "query": "MATCH (n) RETURN n LIMIT 1",
+                "thread_id": "0199b1c4-0000-7000-8000-000000000001",
+            },
         )
 
     mock_save.assert_awaited_once_with(
         user_id="test-user-id",
         query="MATCH (n) RETURN n LIMIT 1",
+        thread_id="0199b1c4-0000-7000-8000-000000000001",
     )
     assert ret.json()["history_id"] == "hist-1"
 

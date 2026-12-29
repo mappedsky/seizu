@@ -4,6 +4,7 @@ import {
   AccordionDetails,
   AccordionSummary,
   Box,
+  Divider,
   IconButton,
   InputAdornment,
   List,
@@ -14,6 +15,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import AddIcon from '@mui/icons-material/Add';
 import AccountTree from '@mui/icons-material/AccountTree';
 import ChevronLeft from '@mui/icons-material/ChevronLeft';
 import ExpandMore from '@mui/icons-material/ExpandMore';
@@ -23,7 +25,10 @@ import { useGraphSchema, type GraphIndex } from 'src/hooks/useGraphSchema';
 import { colorForGroup } from 'src/components/reports/CypherGraph';
 import { chartPalette } from 'src/theme/brand';
 import QueryConsoleHistoryPanel from 'src/components/QueryConsoleHistoryPanel';
-import { QueryHistoryItem } from 'src/hooks/useQueryHistory';
+import {
+  QueryHistoryItem,
+  QueryHistoryThread,
+} from 'src/hooks/useQueryHistory';
 import SidePanelFrame from 'src/components/SidePanelFrame';
 import { fontFamilyMono, fontSizeMin } from 'src/theme/typography';
 
@@ -91,7 +96,14 @@ interface QueryConsoleSchemaProps {
   onToggle: (tab?: ActiveTab) => void;
   onQuerySelect: (query: string) => void;
   onHistorySelect: (item: QueryHistoryItem) => void;
+  /** Show every run of a query, in the console's History tab. */
+  onShowRuns: (thread: QueryHistoryThread) => void;
+  /** Clear the console for a query from scratch. */
+  onNewQuery: () => void;
   historyRefreshTrigger?: number;
+  /** The console query and the run of it being shown, marked in the history. */
+  activeThreadId?: string;
+  activeHistoryId?: string | null;
 }
 
 function QueryConsoleSchemaPanel({
@@ -100,7 +112,11 @@ function QueryConsoleSchemaPanel({
   onToggle,
   onQuerySelect,
   onHistorySelect,
+  onShowRuns,
+  onNewQuery,
   historyRefreshTrigger,
+  activeThreadId,
+  activeHistoryId,
 }: QueryConsoleSchemaProps) {
   const theme = useTheme();
   const graphPalette =
@@ -137,6 +153,16 @@ function QueryConsoleSchemaPanel({
       if (!open) onToggle(tab);
     }
   };
+
+  // In the header on either tab, and on the rail, as starting over belongs to
+  // the console rather than to a tab.
+  const newQueryButton = (
+    <Tooltip title="New query" placement="right">
+      <IconButton size="small" onClick={onNewQuery}>
+        <AddIcon fontSize="small" />
+      </IconButton>
+    </Tooltip>
+  );
 
   return (
     <SidePanelFrame open={open} overlay={overlay} onClose={() => onToggle()}>
@@ -184,6 +210,12 @@ function QueryConsoleSchemaPanel({
                   <History fontSize="small" />
                 </IconButton>
               </Tooltip>
+              <Divider
+                orientation="vertical"
+                flexItem
+                sx={{ mx: 0.5, my: 0.75 }}
+              />
+              {newQueryButton}
               <Tooltip title="Collapse" placement="right">
                 <IconButton size="small" onClick={() => onToggle()}>
                   <ChevronLeft fontSize="small" />
@@ -198,8 +230,10 @@ function QueryConsoleSchemaPanel({
               flexDirection: 'column',
               alignItems: 'center',
               gap: 0.5,
+              py: 0.5,
             }}
           >
+            {newQueryButton}
             <Tooltip title="Database schema" placement="right">
               <IconButton size="small" onClick={() => handleTabClick('schema')}>
                 <AccountTree fontSize="small" />
@@ -568,7 +602,10 @@ function QueryConsoleSchemaPanel({
           ) : (
             <QueryConsoleHistoryPanel
               onQuerySelect={onHistorySelect}
+              onShowRuns={onShowRuns}
               refreshTrigger={historyRefreshTrigger}
+              activeThreadId={activeThreadId}
+              activeHistoryId={activeHistoryId}
             />
           )}
         </Box>

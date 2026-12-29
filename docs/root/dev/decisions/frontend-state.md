@@ -12,6 +12,7 @@ Decisions behind how the React app holds state. Primary code: `src/index.tsx`,
 | [UI-004](ui/ui-004.md) | The browser tab is named by `PageTitle`, not a head-management library |
 | [UI-005](ui/ui-005.md) | The query console's run is state, and the address bar is an event |
 | [UI-006](ui/ui-006.md) | A feature configures itself at the foot of its own panel |
+| [UI-007](ui/ui-007.md) | The query box has no modes |
 <!-- /decision-index -->
 
 ```{toctree}

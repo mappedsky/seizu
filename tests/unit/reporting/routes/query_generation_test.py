@@ -49,14 +49,16 @@ async def test_valid_query_is_recorded_with_its_prompt(mocker):
     )
 
     async with _client() as client:
-        ret = await client.post("/api/v1/query/generate", json={"question": "  show nodes "})
+        ret = await client.post("/api/v1/query/generate", json={"question": "  show nodes ", "thread_id": "42"})
 
     assert ret.status_code == 200
     body = ret.json()
     assert body["query"] == "MATCH (n) RETURN n LIMIT 25"
     assert body["explanation"] == "All nodes."
     assert body["history_id"] == "h1"
-    save.assert_awaited_once_with(user_id=_USER.user_id, query="MATCH (n) RETURN n LIMIT 25", prompt="show nodes")
+    save.assert_awaited_once_with(
+        user_id=_USER.user_id, query="MATCH (n) RETURN n LIMIT 25", prompt="show nodes", thread_id="42"
+    )
 
 
 async def test_current_query_is_passed_through(mocker):

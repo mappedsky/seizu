@@ -3,7 +3,7 @@ import { useAuthHeaders } from 'src/hooks/useAuthHeaders';
 import { resourceKey, useAsyncResource } from 'src/hooks/useAsyncResource';
 import type { ReasoningEffort } from 'src/hooks/useModelProfilesApi';
 
-/** A profile the console's Ask mode may generate with. */
+/** A profile the console's Ask box may generate with. */
 export interface QueryConsoleModelOption {
   profile_id: string;
   name: string;
@@ -29,7 +29,7 @@ const NO_OPTIONS: QueryConsoleModelOptions = {
 };
 
 /**
- * The profiles and reasoning levels Ask mode offers. Until they load, Ask is
+ * The profiles and reasoning levels the Ask box offers. Until they load, Ask is
  * assumed available with nothing to pick; a failed load leaves it that way,
  * and generating then reports what is wrong.
  */
@@ -73,6 +73,8 @@ export interface GeneratedQuery {
 
 export interface GenerateQueryOptions {
   currentQuery: string;
+  /** The console query a valid answer is recorded under. */
+  threadId?: string;
   /** Omitted to use the default profile at its default reasoning level. */
   modelProfileId?: string;
   reasoningEffort?: string;
@@ -101,6 +103,7 @@ export function useGenerateQuery(): (
       question: string,
       {
         currentQuery,
+        threadId,
         modelProfileId,
         reasoningEffort,
         signal,
@@ -116,6 +119,7 @@ export function useGenerateQuery(): (
           body: JSON.stringify({
             question,
             current_query: currentQuery,
+            thread_id: threadId,
             ...(modelProfileId
               ? {
                   model_profile_id: modelProfileId,
