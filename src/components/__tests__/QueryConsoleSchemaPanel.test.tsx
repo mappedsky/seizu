@@ -58,12 +58,12 @@ describe('QueryConsoleSchemaPanel filter', () => {
       schema,
       fetchSchema: jest.fn(),
     });
-    jest.spyOn(historyApi, 'useQueryHistory').mockReturnValue({
+    jest.spyOn(historyApi, 'useQueryThreads').mockReturnValue({
       loading: false,
       error: null,
       data: null,
-      fetchHistory: jest.fn(),
-    } as unknown as ReturnType<typeof historyApi.useQueryHistory>);
+      fetchThreads: jest.fn(),
+    } as unknown as ReturnType<typeof historyApi.useQueryThreads>);
   });
 
   afterEach(() => {

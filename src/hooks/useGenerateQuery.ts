@@ -73,6 +73,8 @@ export interface GeneratedQuery {
 
 export interface GenerateQueryOptions {
   currentQuery: string;
+  /** The console query a valid answer is recorded under. */
+  threadId?: string;
   /** Omitted to use the default profile at its default reasoning level. */
   modelProfileId?: string;
   reasoningEffort?: string;
@@ -101,6 +103,7 @@ export function useGenerateQuery(): (
       question: string,
       {
         currentQuery,
+        threadId,
         modelProfileId,
         reasoningEffort,
         signal,
@@ -116,6 +119,7 @@ export function useGenerateQuery(): (
           body: JSON.stringify({
             question,
             current_query: currentQuery,
+            thread_id: threadId,
             ...(modelProfileId
               ? {
                   model_profile_id: modelProfileId,

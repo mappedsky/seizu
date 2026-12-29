@@ -40,7 +40,7 @@ In Ask mode, the picker next to the switch lists every offered profile and level
 
 With no model profiles configured there is no picker, and `QUERY_GENERATION_MODEL` (default: `CHAT_LLM_MODEL`) and `QUERY_GENERATION_REASONING_EFFORT` (default `low`) apply. `QUERY_GENERATION_TIMEOUT_SECONDS` (default 50) bounds a generation, the correction call included; keep it under `API_REQUEST_TIMEOUT`.
 
-Generated queries are marked in the history tab with a sparkle icon and the question they were generated from. Opening one shows the question again above the query.
+Follow-up questions are kept in the same [history](#query-history) item as the query they refine. Generated runs are marked there with a sparkle icon and the question they were generated from; opening one shows the question again above the query.
 
 Asking requires both `query:execute` and `chat:use`, and is controlled by `QUERY_GENERATION_ENABLED` (default `true`; it has no effect unless `CHAT_ENABLED` is also on).
 
@@ -49,7 +49,7 @@ Asking requires both `query:execute` and `chat:use`, and is controlled by `QUERY
 The collapsible left panel has two tabs, switched via icons in the panel header:
 
 - **Database schema** (tree icon) — queries Neo4j on load to discover the current schema.
-- **Query history** (clock icon) — shows your past queries from most recent to oldest.
+- **Query history** (clock icon) — shows your past queries, most recently run first, each with the history of its own runs.
 
 When collapsed, both icons are visible as stacked buttons. Clicking either icon opens the panel on that tab. Clicking the active icon again closes the panel.
 
@@ -61,14 +61,20 @@ When collapsed, both icons are visible as stacked buttons. Clicking either icon 
 | **RELATIONSHIPS** | `CALL db.relationshipTypes()` | Runs a path query for that type: `MATCH path = (a)-[r:\`TYPE\`]->(b) RETURN path LIMIT 25` |
 | **PROPERTY KEYS** | `CALL db.propertyKeys()` | Runs a node query for that property: `MATCH (n) WHERE n.\`key\` IS NOT NULL RETURN n LIMIT 25` |
 
-Clicking any item inserts the generated query into the editor and runs it immediately.
+Clicking any item inserts the generated query into the editor as a new query and runs it immediately.
 Node labels are colour-coded using the same palette as the graph panel, so colours are consistent across the UI.
 
 ### Query History
 
-The history tab shows the last 500 ad-hoc queries you have run from the Query Console. Queries are shown newest first, 20 per page. Hovering over a row shows the full query in a tooltip.
+The history tab lists your queries by day, most recently run first, 20 per page. Each item is one query and every version of it you have run: editing and running it again, or refining it with Ask, adds a run to the same item. A query that fails to run is not recorded.
 
-Clicking a history item loads the query into the editor and re-runs that saved history item. To modify it, edit the query text after it loads and click **Run**.
+- **New query**, or clicking an item in the schema tab, starts a new history item.
+- **The arrow** beside a query shows its runs, newest first. The query you are working on is open already, with the run on screen marked in amber. A query you have run once has no arrow.
+- **Each run** shows what it changed from the one before: added text is highlighted and removed text is struck through. The first run, and one that has little in common with the run before it, shows the whole query.
+- **Clicking a query** loads its latest run into the editor and re-runs it. **Clicking a run** does the same for that version. What you run next is added to that query's history.
+- **Rename**, in the menu on each query, replaces its name, which starts as the first question or Cypher you ran.
+
+Hovering over a row shows the full Cypher and when it ran, with a run's changes marked in place. Re-running a saved run does not add another.
 
 History is private to your account — you cannot see queries run by other users.
 

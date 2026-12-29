@@ -68,6 +68,7 @@ async def generate(
                 user_id=current.user.user_id,
                 query=result.query,
                 prompt=body.question.strip(),
+                thread_id=body.thread_id,
             )
             history_id = item.history_id
         except Exception:

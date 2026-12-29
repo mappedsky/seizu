@@ -40,6 +40,7 @@ from reporting.schema.remediation import (
 )
 from reporting.schema.report_config import (
     QueryHistoryItem,
+    QueryHistoryThread,
     ReportAccess,
     ReportListItem,
     ReportVersion,
@@ -1121,20 +1122,36 @@ class ReportStore(ABC):
     # ------------------------------------------------------------------
 
     @abstractmethod
-    async def save_query_history(self, user_id: str, query: str, prompt: str | None = None) -> QueryHistoryItem:
+    async def save_query_history(
+        self, user_id: str, query: str, prompt: str | None = None, thread_id: str | None = None
+    ) -> QueryHistoryItem:
         """Append a query execution to the user's history and return the new item.
 
         ``prompt`` is the plain-text question a generated query was produced
-        from; it is empty for a query the user wrote.
+        from; it is empty for a query the user wrote. ``thread_id`` is the
+        console query the entry belongs to, created on first use and scoped to
+        ``user_id``; without one the entry starts its own.
         """
 
     @abstractmethod
-    async def list_query_history(self, user_id: str, page: int, per_page: int) -> tuple[list[QueryHistoryItem], int]:
+    async def list_query_history(
+        self, user_id: str, page: int, per_page: int, thread_id: str | None = None
+    ) -> tuple[list[QueryHistoryItem], int]:
         """Return a paginated page of query history (newest first) and the total count.
 
         Only items belonging to ``user_id`` are returned — callers must never
-        pass a user_id they do not own.
+        pass a user_id they do not own. ``thread_id`` narrows it to one console query.
         """
+
+    @abstractmethod
+    async def list_query_history_threads(
+        self, user_id: str, page: int, per_page: int
+    ) -> tuple[list[QueryHistoryThread], int]:
+        """Return a page of the user's console queries (most recently run first) and the total count."""
+
+    @abstractmethod
+    async def rename_query_history_thread(self, user_id: str, thread_id: str, title: str) -> QueryHistoryThread | None:
+        """Rename a console query, scoped to user_id. Returns None if not found."""
 
     @abstractmethod
     async def get_query_history_item(self, user_id: str, history_id: str) -> QueryHistoryItem | None:

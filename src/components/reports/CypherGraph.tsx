@@ -243,6 +243,8 @@ interface CypherGraphProps {
   needInputs?: string[];
   reportQueryToken?: string;
   queryHistoryId?: string;
+  /** The console query an ad-hoc run is recorded under. */
+  queryThreadId?: string;
   /** Called after a query completes successfully (results received). */
   onQueryComplete?: (historyId: string | null) => void;
   /** When true, the card fills 100% of its parent height instead of using a fixed 450px canvas. */
@@ -2036,6 +2038,7 @@ function CypherGraph({
   needInputs,
   reportQueryToken,
   queryHistoryId,
+  queryThreadId,
   onQueryComplete,
   fillHeight = false,
   refreshKey,
@@ -2152,6 +2155,8 @@ function CypherGraph({
   runAdhocQueryRef.current = runAdhocQuery;
   const runHistoryQueryRef = useRef(runHistoryQuery);
   runHistoryQueryRef.current = runHistoryQuery;
+  const queryThreadIdRef = useRef(queryThreadId);
+  queryThreadIdRef.current = queryThreadId;
   const needInputsRef = useRef(needInputs);
   needInputsRef.current = needInputs;
 
@@ -2159,7 +2164,10 @@ function CypherGraph({
     if (queryHistoryId) {
       runHistoryQueryRef.current(queryHistoryId);
     } else if (!needInputsRef.current?.length) {
-      runAdhocQueryRef.current(params, { force: (refreshKey ?? 0) > 0 });
+      runAdhocQueryRef.current(params, {
+        force: (refreshKey ?? 0) > 0,
+        threadId: queryThreadIdRef.current,
+      });
     }
   }, [cypher, params, refreshKey, queryHistoryId]);
 

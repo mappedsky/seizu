@@ -92,6 +92,9 @@ interface QueryConsoleSchemaProps {
   onQuerySelect: (query: string) => void;
   onHistorySelect: (item: QueryHistoryItem) => void;
   historyRefreshTrigger?: number;
+  /** The console query and the run of it being shown, marked in the history. */
+  activeThreadId?: string;
+  activeHistoryId?: string | null;
 }
 
 function QueryConsoleSchemaPanel({
@@ -101,6 +104,8 @@ function QueryConsoleSchemaPanel({
   onQuerySelect,
   onHistorySelect,
   historyRefreshTrigger,
+  activeThreadId,
+  activeHistoryId,
 }: QueryConsoleSchemaProps) {
   const theme = useTheme();
   const graphPalette =
@@ -569,6 +574,8 @@ function QueryConsoleSchemaPanel({
             <QueryConsoleHistoryPanel
               onQuerySelect={onHistorySelect}
               refreshTrigger={historyRefreshTrigger}
+              activeThreadId={activeThreadId}
+              activeHistoryId={activeHistoryId}
             />
           )}
         </Box>

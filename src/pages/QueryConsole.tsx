@@ -22,10 +22,11 @@ import {
 } from 'src/hooks/useQueryHistory';
 import { pageContentSx } from 'src/theme/layout';
 import { useSidePanel } from 'src/hooks/useSidePanel';
+import { uuidv7 } from 'src/utils/uuid';
 
 /** Exactly one thing is running: a typed query, or a stored history entry. */
 type ConsoleRun =
-  | { kind: 'query'; query: string; key: number }
+  | { kind: 'query'; query: string; threadId: string; key: number }
   | { kind: 'history'; historyId: string; key: number };
 
 const QUERY_CONSOLE_SCHEMA_PANEL_STORAGE_KEY =
@@ -111,6 +112,12 @@ export default function QueryConsole() {
   // query that publishes its URL then reads back as a request to run something,
   // which publishes again. The console re-ran one query 222 times that way.
   const [run, setRun] = useState<ConsoleRun | null>(null);
+  // The query every run is recorded under until another is started or opened.
+  // Named here rather than by the server so a second run made before the first
+  // has answered still joins it (STO-023).
+  const [threadId, setThreadId] = useState(() => uuidv7());
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
   // The history entry the restore below last acted on. Never cleared on read,
   // so StrictMode's second pass of the effect repeats no work (UI-005).
   const handledEntryRef = useRef<string | null>(null);
@@ -184,6 +191,9 @@ export default function QueryConsole() {
     setGeneratingSince(null);
     // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
     setNote(null);
+    // Until the entry names its own query, a run belongs to none already here.
+    // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
+    setThreadId(uuidv7());
     if (!historyId) {
       // Back to the console before anything ran: an empty editor, no result.
       // eslint-disable-next-line @eslint-react/set-state-in-effect -- see UI-005
@@ -204,6 +214,7 @@ export default function QueryConsole() {
       // first run's cleanup would drop the only fetch there is.
       if (handledEntryRef.current !== entry || !item) return;
       setQueryText(item.query);
+      if (item.thread_id) setThreadId(item.thread_id);
       if (item.prompt) {
         setNote({ historyId, prompt: item.prompt, severity: 'info' });
       }
@@ -234,6 +245,7 @@ export default function QueryConsole() {
     setRun((previous) => ({
       kind: 'query',
       query: trimmed,
+      threadId: threadIdRef.current,
       key: (previous?.key ?? 0) + 1,
     }));
   }, []);
@@ -256,6 +268,7 @@ export default function QueryConsole() {
     const pick = modelPickRef.current;
     const outcome = await generateQuery(question, {
       currentQuery: queryTextRef.current,
+      threadId: threadIdRef.current,
       modelProfileId: pick?.profileId,
       reasoningEffort: pick?.reasoningEffort,
       signal: controller.signal,
@@ -331,20 +344,24 @@ export default function QueryConsole() {
       setRun((previous) => ({
         kind: 'query',
         query: result.query,
+        threadId: threadIdRef.current,
         key: (previous?.key ?? 0) + 1,
       }));
     }
   }, [generateQuery, navigate, stopGenerating]);
 
-  /** Insert a query from the schema browser and run it immediately. */
+  /** Start a new query from the schema browser and run it immediately. */
   const handleQuerySelect = useCallback(
     (query: string) => {
       stopGenerating();
       setNote(null);
       setQueryText(query);
+      const newThreadId = uuidv7();
+      setThreadId(newThreadId);
       setRun((previous) => ({
         kind: 'query',
         query,
+        threadId: newThreadId,
         key: (previous?.key ?? 0) + 1,
       }));
       dismissSchemaPanel();
@@ -357,6 +374,7 @@ export default function QueryConsole() {
     (item: QueryHistoryItem) => {
       stopGenerating();
       setQueryText(item.query);
+      setThreadId(item.thread_id ?? uuidv7());
       setNote(
         item.prompt
           ? {
@@ -385,6 +403,7 @@ export default function QueryConsole() {
     setQuestionText('');
     setNote(null);
     setRun(null);
+    setThreadId(uuidv7());
     if (location.search) {
       navigate({ search: '' }, { state: OWN_ENTRY });
     }
@@ -496,6 +515,8 @@ export default function QueryConsole() {
         onQuerySelect={handleQuerySelect}
         onHistorySelect={handleHistorySelect}
         historyRefreshTrigger={historyRefreshTrigger}
+        activeThreadId={threadId}
+        activeHistoryId={new URLSearchParams(location.search).get('h')}
       />
 
       {/* Main content */}
@@ -516,6 +537,7 @@ export default function QueryConsole() {
             <CypherGraph
               cypher={submittedHistoryId ? undefined : submittedQuery}
               queryHistoryId={submittedHistoryId}
+              queryThreadId={run?.kind === 'query' ? run.threadId : undefined}
               fillHeight
               refreshKey={runKey}
               onQueryComplete={handleQueryComplete}

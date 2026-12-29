@@ -72,6 +72,7 @@ async def _execute_query(
     params: dict[str, Any] | None,
     current: CurrentUser,
     save_history: bool = True,
+    thread_id: str | None = None,
 ) -> Any:
     validation = await validate_query(query, params=params)
 
@@ -93,6 +94,7 @@ async def _execute_query(
                 history_item = await report_store.save_query_history(
                     user_id=current.user.user_id,
                     query=query,
+                    thread_id=thread_id,
                 )
                 history_id = history_item.history_id
             except Exception:
@@ -147,6 +149,7 @@ async def query_adhoc(
         query=body.query,
         params=body.params,
         current=current,
+        thread_id=body.thread_id,
     )
 
 

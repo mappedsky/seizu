@@ -91,6 +91,43 @@ async def test_query_history_prompt_upgrades_previous_revision(tmp_path):
         await engine.dispose()
 
 
+async def test_query_history_threads_gives_each_existing_entry_its_own(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'history-threads-upgrade.db'}")
+    try:
+        await run_schema_migrations(engine)
+        async with engine.begin() as connection:
+            await connection.execute(sa.text("DROP TABLE query_history_threads"))
+            await connection.execute(sa.text("DROP INDEX ix_query_history_user_thread"))
+            await connection.execute(sa.text("ALTER TABLE query_history DROP COLUMN thread_id"))
+            await connection.execute(
+                sa.text(
+                    "INSERT INTO query_history (history_id, user_id, query, executed_at, prompt) VALUES "
+                    "('h1', 'u1', 'RETURN 1', '2026-01-01T00:00:00+00:00', NULL), "
+                    "('h2', 'u1', 'RETURN 2', '2026-01-02T00:00:00+00:00', 'two')"
+                )
+            )
+            await connection.execute(
+                sa.text("UPDATE alembic_version SET version_num = '0024_external_mcp_tool_listings'")
+            )
+        await run_schema_migrations(engine)
+
+        async with engine.connect() as connection:
+            entries = await connection.execute(sa.text("SELECT history_id, thread_id FROM query_history ORDER BY id"))
+            assert [tuple(row) for row in entries] == [("h1", "h1"), ("h2", "h2")]
+            threads = await connection.execute(
+                sa.text("SELECT thread_id, title, updated_at FROM query_history_threads ORDER BY thread_id")
+            )
+            assert [tuple(row) for row in threads] == [
+                ("h1", "RETURN 1", "2026-01-01T00:00:00+00:00"),
+                ("h2", "two", "2026-01-02T00:00:00+00:00"),
+            ]
+        indexes = await _inspect(engine, lambda i: {x["name"] for x in i.get_indexes("query_history")})
+        assert "ix_query_history_user_thread" in indexes
+        await run_schema_migrations(engine)
+    finally:
+        await engine.dispose()
+
+
 async def test_migrations_are_idempotent(tmp_path):
     """Re-running against an already-migrated database is a no-op."""
     db = tmp_path / "twice.db"

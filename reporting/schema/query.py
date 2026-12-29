@@ -2,12 +2,16 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
+from reporting.schema.ids import STORE_ID_MAX_LENGTH, STORE_ID_PATTERN
 from reporting.schema.model_profiles import SelectableReasoningEffort
 
 
 class QueryRequest(BaseModel):
     query: str
     params: dict[str, Any] | None = None
+    # The console query to record this run under, chosen by the caller and
+    # created on first use; omitted, the run starts one of its own.
+    thread_id: str | None = Field(default=None, max_length=STORE_ID_MAX_LENGTH, pattern=STORE_ID_PATTERN)
 
 
 class ReportQueryRequest(BaseModel):
@@ -55,6 +59,8 @@ class GenerateQueryRequest(BaseModel):
     # them; omitted means the default profile at its default level.
     model_profile_id: str | None = Field(default=None, min_length=1, max_length=64)
     reasoning_effort: SelectableReasoningEffort | None = None
+    # As `QueryRequest.thread_id`.
+    thread_id: str | None = Field(default=None, max_length=STORE_ID_MAX_LENGTH, pattern=STORE_ID_PATTERN)
 
     @model_validator(mode="after")
     def require_profile_with_effort(self) -> "GenerateQueryRequest":

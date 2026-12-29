@@ -19,24 +19,29 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import { FeaturesContext } from 'src/features.context';
 import * as usePermissionsModule from 'src/hooks/usePermissions';
 import * as generateQueryApi from 'src/hooks/useGenerateQuery';
+import type { QueryHistoryItem } from 'src/hooks/useQueryHistory';
 import type { QueryConsoleModelOptions } from 'src/hooks/useGenerateQuery';
 
-const mockSchemaPanel = jest.fn(
-  ({
-    open,
-    onToggle,
-  }: {
-    open: boolean;
-    onToggle: (tab?: 'schema' | 'history') => void;
-  }) => (
-    <div>
-      <div data-testid="schema-panel" data-open={String(open)} />
-      <button type="button" onClick={() => onToggle()}>
-        Toggle schema
-      </button>
-    </div>
-  ),
-);
+interface PanelProps {
+  open: boolean;
+  onToggle: (tab?: 'schema' | 'history') => void;
+  onQuerySelect: (query: string) => void;
+  onHistorySelect: (item: QueryHistoryItem) => void;
+  activeThreadId?: string;
+}
+
+function panelProps(): PanelProps {
+  return mockSchemaPanel.mock.calls.at(-1)![0];
+}
+
+const mockSchemaPanel = jest.fn(({ open, onToggle }: PanelProps) => (
+  <div>
+    <div data-testid="schema-panel" data-open={String(open)} />
+    <button type="button" onClick={() => onToggle()}>
+      Toggle schema
+    </button>
+  </div>
+));
 
 jest.mock('src/hooks/usePermissions', () => ({
   usePermissionState: jest.fn(),
@@ -44,15 +49,13 @@ jest.mock('src/hooks/usePermissions', () => ({
 
 jest.mock('src/components/QueryConsoleSchemaPanel', () => ({
   __esModule: true,
-  default: (props: {
-    open: boolean;
-    onToggle: (tab?: 'schema' | 'history') => void;
-  }) => mockSchemaPanel(props),
+  default: (props: PanelProps) => mockSchemaPanel(props),
 }));
 
 interface GraphProps {
   cypher?: string;
   queryHistoryId?: string;
+  queryThreadId?: string;
   refreshKey?: number;
   onQueryComplete?: (historyId: string | null) => void;
 }
@@ -160,6 +163,94 @@ describe('QueryConsole', () => {
     expect(
       graphRenders.some((render) => render.queryHistoryId !== undefined),
     ).toBe(false);
+  });
+
+  it('records runs under one query until another is started or opened', () => {
+    mockUsePermissionState.mockReturnValue({
+      hasPermission: (permission: string) => permission === 'query:execute',
+      loading: false,
+      currentUser: null,
+    });
+    render(<QueryConsole />, { wrapper: Wrapper });
+    const typeAndRun = (query: string) => {
+      const editor = screen.getByRole('textbox', { name: 'Cypher query' });
+      fireEvent.change(editor, { target: { value: query } });
+      fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+      expect(latestGraphProps?.cypher).toBe(query);
+      return latestGraphProps?.queryThreadId;
+    };
+
+    const first = typeAndRun('RETURN 1');
+    expect(first).toBeTruthy();
+    // The first has not answered yet, and the second still joins it.
+    expect(typeAndRun('RETURN 2')).toBe(first);
+
+    fireEvent.click(screen.getByRole('button', { name: 'New query' }));
+    const second = typeAndRun('RETURN 3');
+    expect(second).not.toBe(first);
+
+    // The schema browser's queries are new ones too.
+    act(() => panelProps().onQuerySelect('RETURN 4'));
+    const third = latestGraphProps?.queryThreadId;
+    expect([first, second]).not.toContain(third);
+
+    act(() =>
+      panelProps().onHistorySelect({
+        history_id: 'h1',
+        user_id: 'u1',
+        query: 'RETURN 1',
+        executed_at: '2026-01-01T00:00:00Z',
+        thread_id: first,
+      }),
+    );
+    expect(latestGraphProps?.queryHistoryId).toBe('h1');
+    expect(panelProps().activeThreadId).toBe(first);
+    expect(typeAndRun('RETURN 5')).toBe(first);
+  });
+
+  it('continues the query a cold URL belongs to', async () => {
+    mockUsePermissionState.mockReturnValue({
+      hasPermission: (permission: string) => permission === 'query:execute',
+      loading: false,
+      currentUser: null,
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            history_id: 'history-9',
+            user_id: 'u1',
+            query: 'RETURN 9',
+            executed_at: '2026-01-01T00:00:00Z',
+            thread_id: 'thread-9',
+          }),
+        ),
+      ),
+    );
+    try {
+      render(
+        <AuthConfigContext
+          value={{ auth_required: false, oidc: null, loaded: true }}
+        >
+          <QueryConsole />
+        </AuthConfigContext>,
+        {
+          wrapper: ({ children }: { children: React.ReactNode }) => (
+            <MemoryRouter initialEntries={['/app/query-console?h=history-9']}>
+              <ThemeProvider theme={theme}>{children}</ThemeProvider>
+            </MemoryRouter>
+          ),
+        },
+      );
+      await waitFor(() => expect(panelProps().activeThreadId).toBe('thread-9'));
+      fireEvent.keyDown(screen.getByRole('textbox', { name: 'Cypher query' }), {
+        key: 'Enter',
+        ctrlKey: true,
+      });
+      expect(latestGraphProps?.queryThreadId).toBe('thread-9');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('runs the history entry a cold URL names', async () => {
@@ -512,6 +603,7 @@ describe('QueryConsole query generation', () => {
     expect(JSON.parse(generateCalls()[0][1].body)).toEqual({
       question: 'list my aws accounts',
       current_query: '',
+      thread_id: panelProps().activeThreadId,
     });
     expect(editorValue()).toBe('MATCH (a:AWSAccount) RETURN a LIMIT 25');
     const question = screen.getByTestId('query-question');
@@ -523,6 +615,26 @@ describe('QueryConsole query generation', () => {
         .getByRole('button', { name: 'Cypher' })
         .getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  it('records a refinement and a hand edit under the question they came from', async () => {
+    renderConsole();
+    ask('list my aws accounts');
+    await screen.findByRole('button', { name: 'Refine' });
+    ask('only production');
+    await waitFor(() => expect(generateCalls()).toHaveLength(2));
+    const threads = generateCalls().map(
+      ([, init]) => JSON.parse(init.body).thread_id,
+    );
+    expect(threads[0]).toBeTruthy();
+    expect(threads[1]).toBe(threads[0]);
+
+    await waitFor(() => expect(screen.queryByText(/Generating/)).toBeNull());
+    const editor = screen.getByRole('textbox', { name: 'Cypher query' });
+    fireEvent.change(editor, { target: { value: 'RETURN 5' } });
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(latestGraphProps?.cypher).toBe('RETURN 5');
+    expect(latestGraphProps?.queryThreadId).toBe(threads[0]);
   });
 
   it('refines the generated query from its question', async () => {

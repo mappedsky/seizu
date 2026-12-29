@@ -34,6 +34,7 @@ Primary code: `reporting/services/report_store/`,
 | [STO-020](sto/sto-020.md) | Searching records other than reports |
 | [STO-021](sto/sto-021.md) | Search vectors are filled and indexed by a background task, and autocomplete is one bounded statement |
 | [STO-022](sto/sto-022.md) | A skill is stored once, in its package |
+| [STO-023](sto/sto-023.md) | Console history is grouped into queries the client names |
 <!-- /decision-index -->
 
 ```{toctree}

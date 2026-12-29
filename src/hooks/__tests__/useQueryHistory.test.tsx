@@ -4,6 +4,8 @@ import { AuthConfigContext } from 'src/authConfig.context';
 import {
   useQueryHistory,
   useFetchHistoryItem,
+  useQueryThreads,
+  useRenameQueryThread,
 } from 'src/hooks/useQueryHistory';
 
 const AUTH_CONFIG_NO_OIDC = {
@@ -47,7 +49,7 @@ describe('useQueryHistory', () => {
 
   it('does not fetch when auth_required and accessToken is null', () => {
     global.fetch = jest.fn();
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(true, null),
     });
     act(() => {
@@ -61,14 +63,14 @@ describe('useQueryHistory', () => {
       ok: true,
       json: () => Promise.resolve(HISTORY_PAGE),
     });
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
       result.current.fetchHistory(2, 10);
     });
     expect(global.fetch).toHaveBeenCalledWith(
-      '/api/v1/query-history?page=2&per_page=10',
+      '/api/v1/query-history?page=2&per_page=10&thread_id=t1',
       expect.any(Object),
     );
   });
@@ -78,7 +80,7 @@ describe('useQueryHistory', () => {
       ok: true,
       json: () => Promise.resolve(HISTORY_PAGE),
     });
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
@@ -95,7 +97,7 @@ describe('useQueryHistory', () => {
       status: 500,
       json: () => Promise.resolve({}),
     });
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
@@ -108,7 +110,7 @@ describe('useQueryHistory', () => {
 
   it('sets error state on network failure', async () => {
     global.fetch = jest.fn().mockRejectedValue(new Error('Network error'));
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
@@ -124,7 +126,7 @@ describe('useQueryHistory', () => {
       ok: true,
       json: () => Promise.resolve(HISTORY_PAGE),
     });
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(true, 'mytoken'),
     });
     act(() => {
@@ -143,7 +145,7 @@ describe('useQueryHistory', () => {
       ok: true,
       json: () => Promise.resolve(HISTORY_PAGE),
     });
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
@@ -160,7 +162,7 @@ describe('useQueryHistory', () => {
         resolveFetch = res;
       }),
     );
-    const { result } = renderHook(() => useQueryHistory(), {
+    const { result } = renderHook(() => useQueryHistory('t1'), {
       wrapper: makeWrapper(false, null),
     });
     act(() => {
@@ -171,6 +173,78 @@ describe('useQueryHistory', () => {
     act(() => {
       resolveFetch({ ok: true, json: () => Promise.resolve(HISTORY_PAGE) });
     });
+  });
+});
+
+describe('useQueryThreads', () => {
+  it('fetches the requested page and keeps it while the next one loads', async () => {
+    const page = { items: [], total: 0, page: 1, per_page: 20 };
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(page),
+    });
+    const { result } = renderHook(() => useQueryThreads(), {
+      wrapper: makeWrapper(false, null),
+    });
+    act(() => result.current.fetchThreads(1, 20));
+    await waitFor(() => expect(result.current.data).toEqual(page));
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/v1/query-threads?page=1&per_page=20',
+      expect.any(Object),
+    );
+
+    global.fetch = jest.fn().mockReturnValue(new Promise(() => undefined));
+    act(() => result.current.fetchThreads(2, 20));
+    expect(result.current.loading).toBe(true);
+    expect(result.current.data).toEqual(page);
+  });
+
+  it('ignores an earlier request that answers last', async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    global.fetch = jest.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const { result } = renderHook(() => useQueryThreads(), {
+      wrapper: makeWrapper(false, null),
+    });
+    act(() => {
+      result.current.fetchThreads(1, 20);
+      result.current.fetchThreads(2, 20);
+    });
+    const answer = (page: number) => ({
+      ok: true,
+      json: () => Promise.resolve({ items: [], total: 0, page, per_page: 20 }),
+    });
+    await act(async () => {
+      answers[1](answer(2));
+    });
+    await act(async () => {
+      answers[0](answer(1));
+    });
+    expect(result.current.data?.page).toBe(2);
+  });
+});
+
+describe('useRenameQueryThread', () => {
+  it('patches the title and rejects when refused', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true });
+    const { result } = renderHook(() => useRenameQueryThread(), {
+      wrapper: makeWrapper(false, null),
+    });
+    await result.current('t1', 'Mine');
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/v1/query-threads/t1',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ title: 'Mine' }),
+      }),
+    );
+
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404 });
+    await expect(result.current('t1', 'Mine')).rejects.toThrow('HTTP 404');
   });
 });
 

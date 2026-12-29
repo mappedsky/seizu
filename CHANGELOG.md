@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MCP_EXTERNAL_DISCOVERY_MAX_AGE_SECONDS` (3600) the oldest that may be used. A tool a user gains or loses can take
   that long to show up; calls are still checked every time. Set the first to `0` for the old behavior. Adds a table
   (migration `0024`).
+- **Query console history is grouped by query.** Running an edited query, or refining it with Ask, adds to that query's
+  own history instead of the top-level list, each run showing what it changed, and **New query** starts another.
+  Queries can be renamed. Existing entries each become a query of their own (migration `0025`). The API gains
+  `GET /api/v1/query-threads` and `PATCH /api/v1/query-threads/{thread_id}`, and `thread_id` on running, generating and
+  listing queries.
 
 ### Fixed
 

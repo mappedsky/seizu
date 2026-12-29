@@ -1,7 +1,7 @@
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from reporting.schema.reporting_config import (
     ScheduleSpec,
@@ -494,6 +494,9 @@ class ActionConfigFieldDef(BaseModel):
     item_schemas: dict[str, list["ActionConfigFieldDef"]] | None = None
 
 
+QUERY_HISTORY_TITLE_MAX_LENGTH = 200
+
+
 class QueryHistoryItem(BaseModel):
     """A single query console history entry for a user."""
 
@@ -504,6 +507,38 @@ class QueryHistoryItem(BaseModel):
     # The plain-text question the query was generated from; null for a query
     # the user wrote themselves.
     prompt: str | None = None
+    # The console query this entry is a step of; empty only for an entry an
+    # older release recorded after the grouping migration ran.
+    thread_id: str | None = None
+
+
+class QueryHistoryThread(BaseModel):
+    """One query in the console: every version of it that was run, under one title."""
+
+    thread_id: str
+    user_id: str
+    # The first entry's question, or its Cypher, until the user renames it.
+    title: str
+    created_at: str
+    # When an entry was last added; renaming does not move it.
+    updated_at: str
+    entry_count: int
+    latest: QueryHistoryItem
+
+
+class QueryHistoryThreadListResponse(BaseModel):
+    """Paginated list of console queries, most recently run first."""
+
+    items: list[QueryHistoryThread]
+    total: int
+    page: int
+    per_page: int
+
+
+class RenameQueryHistoryThreadRequest(BaseModel):
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=QUERY_HISTORY_TITLE_MAX_LENGTH)
+    ]
 
 
 class QueryHistoryListResponse(BaseModel):

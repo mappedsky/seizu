@@ -636,7 +636,7 @@ export interface paths {
          * @description Return the authenticated user's query history, paginated newest-first.
          *
          *     History is strictly scoped to the calling user — other users' history is
-         *     never returned.
+         *     never returned. ``thread_id`` narrows it to the runs of one console query.
          */
         get: operations["list_query_history_api_v1_query_history_get"];
         put?: never;
@@ -665,6 +665,49 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query-threads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Query History Threads
+         * @description Return the caller's console queries, most recently run first.
+         *
+         *     Each groups the runs recorded under it, which
+         *     ``GET /api/v1/query-history?thread_id=`` lists.
+         */
+        get: operations["list_query_history_threads_api_v1_query_threads_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/query-threads/{thread_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename Query History Thread
+         * @description Rename one of the caller's console queries.
+         */
+        patch: operations["rename_query_history_thread_api_v1_query_threads__thread_id__patch"];
         trace?: never;
     };
     "/api/v1/remediation/pull-requests": {
@@ -3069,6 +3112,8 @@ export interface components {
             model_profile_id?: string | null;
             /** Reasoning Effort */
             reasoning_effort?: ("default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh") | null;
+            /** Thread Id */
+            thread_id?: string | null;
         };
         /** GenerateQueryResponse */
         GenerateQueryResponse: {
@@ -3742,6 +3787,8 @@ export interface components {
             executed_at: string;
             /** Prompt */
             prompt?: string | null;
+            /** Thread Id */
+            thread_id?: string | null;
         };
         /**
          * QueryHistoryListResponse
@@ -3757,6 +3804,39 @@ export interface components {
             /** Per Page */
             per_page: number;
         };
+        /**
+         * QueryHistoryThread
+         * @description One query in the console: every version of it that was run, under one title.
+         */
+        QueryHistoryThread: {
+            /** Thread Id */
+            thread_id: string;
+            /** User Id */
+            user_id: string;
+            /** Title */
+            title: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Entry Count */
+            entry_count: number;
+            latest: components["schemas"]["QueryHistoryItem"];
+        };
+        /**
+         * QueryHistoryThreadListResponse
+         * @description Paginated list of console queries, most recently run first.
+         */
+        QueryHistoryThreadListResponse: {
+            /** Items */
+            items: components["schemas"]["QueryHistoryThread"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Per Page */
+            per_page: number;
+        };
         /** QueryRequest */
         QueryRequest: {
             /** Query */
@@ -3765,6 +3845,8 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             } | null;
+            /** Thread Id */
+            thread_id?: string | null;
         };
         /** QueryResponse */
         QueryResponse: {
@@ -3964,6 +4046,11 @@ export interface components {
         RemediationPullRequestList: {
             /** Pull Requests */
             pull_requests: components["schemas"]["RemediationPullRequest"][];
+        };
+        /** RenameQueryHistoryThreadRequest */
+        RenameQueryHistoryThreadRequest: {
+            /** Title */
+            title: string;
         };
         /**
          * ReorderSubspacesRequest
@@ -6804,6 +6891,7 @@ export interface operations {
             query?: {
                 page?: number;
                 per_page?: number;
+                thread_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -6849,6 +6937,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueryHistoryItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_query_history_threads_api_v1_query_threads_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryHistoryThreadListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_query_history_thread_api_v1_query_threads__thread_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameQueryHistoryThreadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryHistoryThread"];
                 };
             };
             /** @description Validation Error */

@@ -5,7 +5,7 @@ from httpx import ASGITransport, AsyncClient
 
 from reporting.authnz import CurrentUser, get_current_user
 from reporting.authnz.permissions import ALL_PERMISSIONS
-from reporting.schema.report_config import QueryHistoryItem, User
+from reporting.schema.report_config import QueryHistoryItem, QueryHistoryThread, User
 from tests.unit.cached_app import cached_app
 
 _FAKE_USER = User(
@@ -106,6 +106,7 @@ async def test_list_query_history_pagination_params(mocker):
         user_id="test-user-id",
         page=2,
         per_page=10,
+        thread_id=None,
     )
 
 
@@ -125,6 +126,7 @@ async def test_list_query_history_scoped_to_current_user(mocker):
         user_id="other-user-id",
         page=1,
         per_page=20,
+        thread_id=None,
     )
 
 
@@ -215,3 +217,89 @@ async def test_get_query_history_item_requires_permission():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         ret = await client.get("/api/v1/query-history/123")
     assert ret.status_code == 403
+
+
+_THREAD_ID = "0199b1c4-0000-7000-8000-000000000001"
+
+
+def _make_thread(title: str = "Every node") -> QueryHistoryThread:
+    return QueryHistoryThread(
+        thread_id=_THREAD_ID,
+        user_id="test-user-id",
+        title=title,
+        created_at="2024-01-01T00:00:00+00:00",
+        updated_at="2024-01-02T00:00:00+00:00",
+        entry_count=2,
+        latest=_make_history_item(),
+    )
+
+
+async def test_list_query_history_narrows_to_a_thread(mocker):
+    mock_list = mocker.patch(
+        "reporting.routes.query_history.report_store.list_query_history",
+        new=AsyncMock(return_value=([], 0)),
+    )
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        ret = await client.get(f"/api/v1/query-history?thread_id={_THREAD_ID}")
+        malformed = await client.get("/api/v1/query-history?thread_id=nope")
+
+    assert ret.status_code == 200
+    assert malformed.status_code == 422
+    mock_list.assert_awaited_once_with(user_id="test-user-id", page=1, per_page=20, thread_id=_THREAD_ID)
+
+
+async def test_list_query_threads_scoped_to_current_user(mocker):
+    mock_list = mocker.patch(
+        "reporting.routes.query_history.report_store.list_query_history_threads",
+        new=AsyncMock(return_value=([_make_thread()], 1)),
+    )
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        ret = await client.get("/api/v1/query-threads?page=2&per_page=5")
+
+    assert ret.status_code == 200
+    assert ret.json()["total"] == 1
+    assert ret.json()["items"][0]["title"] == "Every node"
+    assert ret.json()["items"][0]["latest"]["history_id"] == "123"
+    mock_list.assert_awaited_once_with(user_id="test-user-id", page=2, per_page=5)
+
+
+async def test_rename_query_thread(mocker):
+    rename = mocker.patch(
+        "reporting.routes.query_history.report_store.rename_query_history_thread",
+        new=AsyncMock(return_value=_make_thread("Mine")),
+    )
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        ret = await client.patch(f"/api/v1/query-threads/{_THREAD_ID}", json={"title": "  Mine "})
+
+    assert ret.status_code == 200
+    assert ret.json()["title"] == "Mine"
+    rename.assert_awaited_once_with(user_id="test-user-id", thread_id=_THREAD_ID, title="Mine")
+
+
+async def test_rename_unknown_query_thread_is_not_found(mocker):
+    mocker.patch(
+        "reporting.routes.query_history.report_store.rename_query_history_thread",
+        new=AsyncMock(return_value=None),
+    )
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        ret = await client.patch(f"/api/v1/query-threads/{_THREAD_ID}", json={"title": "Mine"})
+
+    assert ret.status_code == 404
+
+
+@pytest.mark.parametrize("title", ["", "   ", "x" * 201])
+async def test_rename_query_thread_rejects_a_bad_title(title):
+    async with AsyncClient(transport=ASGITransport(app=_make_app()), base_url="http://test") as client:
+        ret = await client.patch(f"/api/v1/query-threads/{_THREAD_ID}", json={"title": title})
+
+    assert ret.status_code == 422
+
+
+async def test_query_thread_routes_require_permission():
+    app = _make_app(current_user=_UNPRIVILEGED_CURRENT_USER)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listed = await client.get("/api/v1/query-threads")
+        renamed = await client.patch(f"/api/v1/query-threads/{_THREAD_ID}", json={"title": "Mine"})
+
+    assert listed.status_code == 403
+    assert renamed.status_code == 403
