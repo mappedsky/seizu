@@ -276,14 +276,18 @@ function stepState(
   live: boolean,
 ): StepState {
   if (planned.status === 'expanded') return 'split';
-  const rejected = verify !== undefined && verify.status !== 'completed';
+  // A retry supersedes the last attempt's verdict, which then says why the
+  // step is running again but nothing about the result it comes back with.
+  const superseded = verify?.status === 'superseded';
+  const rejected =
+    verify !== undefined && verify.status !== 'completed' && !superseded;
   if (planned.status === 'skipped') return rejected ? 'failed' : 'skipped';
   switch (entry?.status) {
     case undefined:
-      return live ? 'waiting' : 'stopped';
+      return 'waiting';
     case 'running':
       if (!live) return 'stopped';
-      return rejected ? 'retrying' : 'running';
+      return rejected || superseded ? 'retrying' : 'running';
     case 'awaiting':
     case 'pending':
       return 'awaiting';
@@ -291,7 +295,7 @@ function stepState(
       return rejected ? 'failed' : 'skipped';
     case 'completed':
       if (rejected) return 'failed';
-      return verify === undefined && live ? 'checking' : 'done';
+      return (verify === undefined || superseded) && live ? 'checking' : 'done';
     default:
       return 'failed';
   }
@@ -421,18 +425,23 @@ export function buildTurnDetails(
     const verify = own('verify', step);
     const calls = owned(step.id, isCall);
     const latest = calls.at(-1);
+    const state = stepState(step, entry, verify, live);
+    const stale = verify?.status === 'superseded' && state !== 'retrying';
     return {
       id: step.id,
       number: numbers.get(step.id) ?? '',
       nested: (numbers.get(step.id) ?? '').includes('.'),
       goal: step.goal,
-      state: stepState(step, entry, verify, live),
+      state,
       after: step.depends_on.flatMap((dep) => numbers.get(dep) ?? []),
       result: entry?.body || undefined,
-      check: verify && {
-        passed: verify.status === 'completed',
-        reason: verify.body || undefined,
-      },
+      check:
+        verify && !stale
+          ? {
+              passed: verify.status === 'completed',
+              reason: verify.body || undefined,
+            }
+          : undefined,
       parts: planned.filter((other) => other.parent_id === step.id).length,
       calls: calls.length,
       latestCall: latest && callName(latest.detail.title).name,

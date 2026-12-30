@@ -699,6 +699,13 @@ function TabLabel({ children, count }: { children: string; count: number }) {
   );
 }
 
+/** Whether a row's first line shows. The row itself can outgrow the panel. */
+function headingInView(row: HTMLElement, panel: HTMLElement): boolean {
+  const view = panel.getBoundingClientRect();
+  const top = row.getBoundingClientRect().top;
+  return top >= view.top && top <= view.bottom - 32;
+}
+
 /** How a turn was answered, at the top of it: its plan, calls and thinking.
  *
  * Open by default, on the plan, and in normal flow. Only a click opens, closes
@@ -767,10 +774,11 @@ const ChatTurnDetails = memo(
       }
       const row = activeId ? rowFor(activeId) : undefined;
       if (!row) return;
-      const view = panel.getBoundingClientRect();
-      const box = row.getBoundingClientRect();
-      if (box.top < view.top || box.bottom > view.bottom) {
-        panel.scrollTop += box.top - view.top - 8;
+      if (!headingInView(row, panel)) {
+        panel.scrollTop +=
+          row.getBoundingClientRect().top -
+          panel.getBoundingClientRect().top -
+          8;
       }
     }, [turn, activeId, tab, expanded, isStreaming]);
 
@@ -784,9 +792,7 @@ const ChatTurnDetails = memo(
       }
       const row = activeId ? rowFor(activeId) : undefined;
       if (!row) return;
-      const view = panel.getBoundingClientRect();
-      const box = row.getBoundingClientRect();
-      followRef.current = box.bottom > view.top && box.top < view.bottom;
+      followRef.current = headingInView(row, panel);
     };
 
     if (details.length === 0) return null;

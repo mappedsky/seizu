@@ -188,7 +188,7 @@ async def test_resumed_step_keeps_one_entry_per_parked_call(database, mocker):
     ]
 
     await chat_orchestrator._resume_awaiting_steps(
-        [{"id": "step", "status": "awaiting"}], results, 1, user(), "123", lambda event: None
+        [{"id": "step", "goal": "read it", "status": "awaiting"}], results, 1, user(), "123", lambda event: None
     )
 
     (detail,) = results[0]["tool_details"]
@@ -448,7 +448,7 @@ async def test_coordinator_does_not_repeat_completed_parallel_calls(mocker):
 
     mocker.patch.object(service, "resume_detail", return_value=None)
     resume = mocker.patch.object(service, "resume", side_effect=[("run", "first result"), ("wait", "Answer second")])
-    plan = [{"id": "step", "status": "awaiting"}]
+    plan = [{"id": "step", "goal": "read it", "status": "awaiting"}]
     results = [
         {
             "step_id": "step",
@@ -477,7 +477,7 @@ async def test_coordinator_resumes_parked_remote_step(mocker, kind, status):
     mocker.patch.object(service, "resume_detail", return_value=None)
     mocker.patch.object(service, "resume", return_value=(kind, "safe outcome"))
     result = await chat_orchestrator._resume_awaiting_steps(
-        [{"id": "remote-step", "status": "awaiting"}],
+        [{"id": "remote-step", "goal": "read it", "status": "awaiting"}],
         [{"step_id": "remote-step", "awaiting_elicitation": True, "elicitation_id": "input-1"}],
         1,
         user(),

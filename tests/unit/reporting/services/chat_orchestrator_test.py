@@ -1512,6 +1512,28 @@ def test_plan_detail_names_what_no_step_entry_reports():
     assert replayed == {"s1": "completed", "s2-api": "completed", "s3": "skipped"}
 
 
+def test_orchestration_details_leave_out_steps_that_never_started():
+    plan = [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"])]
+    results = [{"step_id": "s1", "awaiting_confirmation": True}]
+    details = chat_orchestrator._orchestration_details(plan, results)
+
+    assert [step["id"] for step in details[0]["steps"]] == ["s1", "s2"]
+    assert [(d["step_id"], d["status"]) for d in details if d["kind"] == "step"] == [("s1", "awaiting")]
+
+
+def test_a_retry_supersedes_the_verdict_before_it():
+    events: list[dict[str, Any]] = []
+    results = [
+        {"step_id": "s1", "verified": False, "verify_reason": "incomplete"},
+        {"step_id": "s2", "verified": True, "verify_reason": "ok"},
+    ]
+    chat_orchestrator._emit_superseded_verdicts(events.append, [_step("s1"), _step("s2"), _step("s3")], results)
+
+    assert [(event["id"], event["data"]["status"], event["data"]["body"]) for event in events] == [
+        ("verify-s1", "superseded", "incomplete")
+    ]
+
+
 def test_orchestration_details_replay_tool_details_with_children():
     """When a step persisted full tool_details (incl. subagent children), the
     reconstructed trace replays them verbatim instead of name-only — so a reloaded
@@ -1810,8 +1832,9 @@ async def test_persistently_failing_step_terminates_within_iteration_budget(mock
     # being rejected for *different* reasons.
     streamed = "".join(chunk["content"] for chunk in chunks if chunk["kind"] == "token")
     assert "best effort summary" in streamed
-    verify_details = [c for c in chunks if c["kind"] == "detail" and c["data"]["kind"] == "verify"]
-    assert len(verify_details) == 2  # initial + one retry, then the repeat is terminal
+    verdicts = [c["data"]["status"] for c in chunks if c["kind"] == "detail" and c["data"]["kind"] == "verify"]
+    # Initial + one retry, which supersedes the first; then the repeat is terminal.
+    assert verdicts == ["blocked", "superseded", "blocked"]
 
 
 # --- Confirmation pause / resume (Phase 4) ------------------------------------
@@ -1891,7 +1914,15 @@ async def test_resume_awaiting_steps_aborts_on_denied(mocker):
     plan = [_step("s1", "awaiting")]
     results = [{"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True}]
 
-    out = await chat_orchestrator._resume_awaiting_steps(plan, results, 0, _user(), "thread", lambda _d: None)
+    events: list[dict[str, Any]] = []
+    out = await chat_orchestrator._resume_awaiting_steps(plan, results, 0, _user(), "thread", events.append)
+
+    # The step's own entry settles too, live and on replay, rather than waiting on.
+    assert events[-1]["id"] == "step-s1"
+    assert events[-1]["data"]["status"] == "blocked"
+    assert "not approved" in events[-1]["data"]["body"]
+    replayed = chat_orchestrator._orchestration_details(out["plan"], out["step_results"])
+    assert next(d for d in replayed if d["kind"] == "step")["status"] == "blocked"
 
     step = out["plan"][0]
     assert step["status"] == "failed"
@@ -1950,6 +1981,10 @@ async def test_confirmation_pause_then_resume_completes(mocker):
 
     streamed2 = "".join(chunk["content"] for chunk in chunks2 if chunk["kind"] == "token")
     assert "done after approval" in streamed2
+    # The resumed turn is a new message, so it shows the plan it continues.
+    details2 = [(chunk["id"], chunk["data"].get("status")) for chunk in chunks2 if chunk["kind"] == "detail"]
+    assert details2[0][0] == "plan"
+    assert [status for detail_id, status in details2 if detail_id == "step-s1"] == ["awaiting", "completed"]
     worker.assert_not_called()  # the resumed step is not re-run by a worker
     state2 = await graph.aget_state({"configurable": {"thread_id": "t-pause"}})
     assert state2.values.get("plan") == []  # cleared after synthesis

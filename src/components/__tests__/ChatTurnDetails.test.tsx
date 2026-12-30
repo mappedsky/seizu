@@ -83,10 +83,10 @@ describe('buildTurnDetails', () => {
     expect(turn.summary).toBe('1 of 3 steps done, now on step 2');
   });
 
-  it('leaves nothing running or waiting once the turn has ended', () => {
+  it('leaves nothing running once the turn has ended', () => {
     expect(states([plan(['a'], ['b']), step('a', 'running')], false)).toEqual([
       'stopped',
-      'stopped',
+      'waiting',
     ]);
   });
 
@@ -101,6 +101,24 @@ describe('buildTurnDetails', () => {
     expect(states([plan(['a']), step('a', 'running'), rejected], true)).toEqual(
       ['retrying'],
     );
+  });
+
+  it("keeps a retry's result apart from the last attempt's verdict", () => {
+    const old = verify('a', 'superseded', 'Two are missing.');
+    const retrying = buildTurnDetails(
+      [plan(['a']), step('a', 'running'), old],
+      true,
+    );
+    expect(retrying.steps[0].state).toBe('retrying');
+    expect(retrying.steps[0].check?.reason).toBe('Two are missing.');
+
+    const back = buildTurnDetails(
+      [plan(['a']), step('a', 'completed'), old],
+      true,
+    );
+    expect(back.steps[0].state).toBe('checking');
+    expect(back.steps[0].check).toBeUndefined();
+    expect(back.summary).toBe('0 of 1 step done, now on step 1');
   });
 
   it('counts the parts of a split step, and not the step itself', () => {
@@ -188,6 +206,47 @@ describe('ChatTurnDetails', () => {
     const section = document.activeElement!.closest('section')!;
     expect(within(section).getByText('graph__query')).toBeInTheDocument();
     expect(within(section).queryByText('graph__schema')).toBeNull();
+  });
+
+  it('leaves a reader alone inside a step taller than the panel', () => {
+    const details = (thinking: string) => [
+      plan(['a']),
+      step('a', 'running', 'long'),
+      thought(thinking, 'a'),
+    ];
+    const tree = (thinking: string) => (
+      <ThemeProvider theme={createTheme()}>
+        <ChatTurnDetails details={details(thinking)} isStreaming />
+      </ThemeProvider>
+    );
+    const { rerender } = render(tree('one'));
+    const panel = screen.getByRole('tabpanel');
+    const row = screen.getByRole('listitem');
+    let top = 0;
+    Object.defineProperties(panel, {
+      clientHeight: { configurable: true, get: () => 320 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+    });
+    panel.getBoundingClientRect = () => new DOMRect(0, 0, 500, 320);
+    row.getBoundingClientRect = () => new DOMRect(0, 8 - top, 500, 700);
+
+    panel.scrollTop = 200;
+    fireEvent.scroll(panel);
+    rerender(tree('two'));
+    expect(panel.scrollTop).toBe(200);
+
+    // Back at the step's heading, the panel follows again.
+    panel.scrollTop = 0;
+    fireEvent.scroll(panel);
+    top = 200;
+    rerender(tree('three'));
+    expect(panel.scrollTop).toBe(0);
   });
 
   it('says why a step failed without being opened', () => {
