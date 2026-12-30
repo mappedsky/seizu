@@ -237,6 +237,22 @@ describe('selecting a relationship across a refresh', () => {
   });
 });
 
+/** A repository with dependencies that all fold into one stack. */
+const hub = (count: number): GraphData => ({
+  nodes: [
+    { id: 'repo', group: 'Repo' },
+    ...Array.from({ length: count }, (_, i) => ({
+      id: `dep-${i}`,
+      group: 'Dependency',
+    })),
+  ],
+  links: Array.from({ length: count }, (_, i) => ({
+    source: 'repo',
+    target: `dep-${i}`,
+    type: 'REQUIRES',
+  })),
+});
+
 describe('a large graph', () => {
   const chain = (count: number): GraphData => {
     const ids = Array.from({ length: count }, (_, i) => `n${i}`);
@@ -310,6 +326,63 @@ describe('a large graph', () => {
     expect(screen.getByText(/could not be laid out/)).toBeTruthy();
   });
 
+  it('opens the stack of a match found before the first layout is ready', () => {
+    const line = chain(50);
+    const deps = hub(12);
+    const { container } = render(
+      <Harness
+        graph={{
+          nodes: [...line.nodes, ...deps.nodes],
+          links: [...line.links, ...deps.links],
+        }}
+      />,
+    );
+    const field = screen.getByLabelText('Find a node');
+    fireEvent.change(field, { target: { value: 'dep-7' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.getByRole('complementary', { name: 'Details' })).toBeTruthy();
+    const { made } = FakeWorker;
+    expect(made.map((w) => w.stopped)).toEqual([true, false]);
+    made[1].answer();
+    expect(drawn(container)).toContain('dep-7');
+  });
+
+  it('takes only the match out of a stack too large to open', () => {
+    const { container } = render(<Harness graph={hub(800)} />);
+    const field = screen.getByLabelText('Find a node');
+    fireEvent.change(field, { target: { value: 'dep-799' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(drawn(container)).toHaveLength(3);
+    expect(drawn(container)).toContain('dep-799');
+  });
+
+  it('counts nodes and relationships against one budget', () => {
+    const { unmount } = render(<Harness graph={chain(500)} />);
+    expect(FakeWorker.made).toHaveLength(1);
+    unmount();
+    render(<Harness graph={chain(510)} />);
+    expect(FakeWorker.made).toHaveLength(1);
+    expect(screen.getByText(/too many to draw/)).toBeTruthy();
+  });
+
+  it('is drawn past the budget when asked for', () => {
+    const { container } = render(<Harness graph={chain(600)} />);
+    expect(FakeWorker.made).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Draw anyway' }));
+    FakeWorker.made[0].answer();
+    expect(drawn(container)).toHaveLength(600);
+  });
+
+  it('is not folded when that would take too long', () => {
+    // Folded, this would be two cards.
+    render(<Harness graph={hub(12_000)} />);
+    expect(screen.getByRole('status').textContent).toContain(
+      '12,001 nodes and 12,000 relationships are too many to draw',
+    );
+    expect(screen.queryByRole('button', { name: 'Fold stacks' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Draw anyway' })).toBeNull();
+  });
+
   it('is not drawn past what the page can show', () => {
     const { container } = render(<Harness graph={chain(1600)} />);
     expect(FakeWorker.made).toEqual([]);
@@ -317,5 +390,6 @@ describe('a large graph', () => {
     expect(screen.getByRole('status').textContent).toContain(
       '1,600 nodes and 1,599 relationships are too many to draw',
     );
+    expect(screen.queryByRole('button', { name: 'Draw anyway' })).toBeNull();
   });
 });

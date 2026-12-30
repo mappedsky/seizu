@@ -115,7 +115,7 @@ To choose what is folded, select a node: under **Connections**, each relationshi
 
 The strip above the graph counts every node group and relationship type; select an entry to light it. **Find a node** lights the nodes whose name or id matches, and Enter goes to each match in turn. In a narrow panel the strip shows only the totals: the filter button opens the counts, and the magnifier opens the search.
 
-A large graph takes a moment to lay out; Table and Raw can be used meanwhile. Above 1,500 nodes or 3,000 relationships, counted after folding, the tab gives the totals instead of a graph.
+A large graph takes a moment to lay out; Table and Raw can be used meanwhile. Above about 500 nodes and 500 relationships, counted after folding, the tab gives the totals instead of a graph, with **Draw anyway** for up to 1,500 nodes and 3,000 relationships; the page may not respond for a few seconds while it does. A relationship counts as half a node, so fewer of one leaves room for more of the other. Results of more than 10,000 nodes and relationships together are not folded, and also give only the totals.
 
 Selecting a node or relationship opens its details, with what a node is connected to and its properties. Select a connection to move to that node. Clicking the background, or pressing Escape, closes the details. On a small screen they open as a strip under the graph: tap it or drag it up for the rest, and swipe it down to close. Nodes can also be reached with Tab and opened with Enter.
 

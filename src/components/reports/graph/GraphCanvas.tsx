@@ -142,11 +142,15 @@ const MOVE_MS = 240;
 const EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const DETAIL_WIDTH = 300;
 /**
- * Most to draw at once. Past either the page itself is slow, however quickly
- * the layout is worked out.
+ * Most to draw unasked, in nodes, with a relationship as half of one. The page
+ * does nothing else while it draws, however quickly the layout is worked out.
  */
+const DRAW_BUDGET = 750;
+/** Most to draw even when the reader asks for it. */
 const DRAW_MAX_NODES = 1500;
 const DRAW_MAX_LINKS = 3000;
+/** Most nodes and relationships to fold, which the page also waits for. */
+const FOLD_MAX = 10_000;
 /**
  * Set on the flow's root: what a name is scaled by to hold its size on screen
  * while the chart is zoomed out.
@@ -159,12 +163,15 @@ export interface GraphView {
   layout: GraphLayout | null;
   selected: { kind: 'node' | 'link'; id: string } | null;
   folding: Folding;
+  /** The reader would rather wait for a large graph than go without it. */
+  drawAnyway: boolean;
 }
 
 export const INITIAL_VIEW: GraphView = {
   layout: null,
   selected: null,
   folding: NO_FOLDING,
+  drawAnyway: false,
 };
 
 // ─── Nodes ───────────────────────────────────────────────────────────────────
@@ -695,6 +702,14 @@ const EMPTY_FOLD: FoldedGraph = {
 };
 const NO_NODES: Drawn[] = [];
 
+/** Whether a folded graph is more than to draw, unasked or `anyway`. */
+const overBudget = ({ nodes, stacks, links }: FoldedGraph, anyway: boolean) => {
+  const count = nodes.length + stacks.length;
+  return anyway
+    ? count > DRAW_MAX_NODES || links.length > DRAW_MAX_LINKS
+    : count + links.length / 2 > DRAW_BUDGET;
+};
+
 const linkLabel = (l: DrawnLink) =>
   l.type && l.count > 1 ? `${l.type} ×${l.count}` : l.type;
 
@@ -1078,13 +1093,12 @@ function Canvas({
       foldGraph(graph.nodes, graph.links, groupOf, folding, phone),
     [graph, groupOf, phone],
   );
+  const foldable = graph.nodes.length + graph.links.length <= FOLD_MAX;
   const wantedFold = useMemo(
-    () => refold(view.folding),
-    [refold, view.folding],
+    () => (foldable ? refold(view.folding) : EMPTY_FOLD),
+    [foldable, refold, view.folding],
   );
-  const tooLarge =
-    wantedFold.nodes.length + wantedFold.stacks.length > DRAW_MAX_NODES ||
-    wantedFold.links.length > DRAW_MAX_LINKS;
+  const tooLarge = !foldable || overBudget(wantedFold, view.drawAnyway);
   const maxHeight = phone ? 1600 : fillHeight ? 1050 : 640;
   const wanted = useMemo(() => {
     if (tooLarge) return null;
@@ -1532,15 +1546,19 @@ function Canvas({
   };
   /** Selects a node wherever it is, opening the stack it is folded into. */
   const goTo = (id: string) => {
-    const stack = folded.stackOf.get(id);
+    // As asked for, which may not be on screen yet.
+    let folding = view.folding;
+    if (wantedFold.stackOf.has(id)) {
+      const ids = new Set([id]);
+      folding = withOpened(view.folding, ids, refold, phone);
+      // Only the node itself, where the whole stack would be too much to draw.
+      if (!phone && overBudget(refold(folding), view.drawAnyway)) {
+        folding = withOpened(view.folding, ids, refold, true);
+      }
+    }
     setLegendFocus(null);
     setHovered(null);
-    onViewChange({
-      selected: { kind: 'node', id },
-      ...(stack
-        ? { folding: withOpened(view.folding, new Set([id]), refold, phone) }
-        : {}),
-    });
+    onViewChange({ selected: { kind: 'node', id }, folding });
     heldRef.current = true;
     setDestination({ id, how: 'centre' });
   };
@@ -1639,7 +1657,7 @@ function Canvas({
     });
     return [...groups.values()].map((group) => {
       const far = [...foldedNeighbours({ node: own, ...group }, links)];
-      if (far.some((id) => folded.stackOf.has(id))) {
+      if (far.some((id) => wantedFold.stackOf.has(id))) {
         return { ...group, folded: true };
       }
       // Only nodes of one group fold together, so two have to share one.
@@ -1652,7 +1670,7 @@ function Canvas({
         folded: new Set(kinds).size < kinds.length ? false : null,
       };
     });
-  }, [selectedNode, graph, folded, nodesById, nameOf, colorOf, groupOf]);
+  }, [selectedNode, graph, wantedFold, nodesById, nameOf, colorOf, groupOf]);
 
   const legendGroups = useMemo<LegendGroup[]>(() => {
     const counts = new Map<string, number>();
@@ -1694,7 +1712,7 @@ function Canvas({
   ) : null;
 
   const foldStacks =
-    view.folding.open.length + view.folding.split.length > 0
+    foldable && view.folding.open.length + view.folding.split.length > 0
       ? () =>
           onViewChange({
             folding: { ...view.folding, open: [], split: [] },
@@ -1704,6 +1722,12 @@ function Canvas({
 
   if (tooLarge) {
     const count = (n: number) => n.toLocaleString();
+    const {
+      nodes: loose,
+      stacks,
+      links,
+    } = foldable ? wantedFold : { ...graph, stacks: [] };
+    const drawable = foldable && !overBudget(wantedFold, true);
     return (
       <Box
         role="status"
@@ -1719,18 +1743,29 @@ function Canvas({
         }}
       >
         <Typography variant="body1">
-          {count(wantedFold.nodes.length + wantedFold.stacks.length)} nodes and{' '}
-          {count(wantedFold.links.length)} relationships are too many to draw
+          {count(loose.length + stacks.length)} nodes and {count(links.length)}{' '}
+          relationships are too many to draw{drawable ? ' quickly' : ''}
         </Typography>
         <Typography
           variant="body2"
           sx={{ color: 'text.secondary', maxWidth: '52ch' }}
         >
-          {foldStacks
-            ? 'Fold the stacks again to go back to the graph, or see everything in Table or Raw.'
-            : 'See the results in Table or Raw, or return fewer of them to get a graph.'}
+          {drawable
+            ? 'Drawing them may stop the page responding for a few seconds. Everything is in Table and Raw.'
+            : foldStacks
+              ? 'Fold the stacks again to go back to the graph, or see everything in Table or Raw.'
+              : 'See the results in Table or Raw, or return fewer of them to get a graph.'}
         </Typography>
-        {foldStacks ? <Button onClick={foldStacks}>Fold stacks</Button> : null}
+        <Box sx={{ display: 'flex', gap: 1 }}>
+          {foldStacks ? (
+            <Button onClick={foldStacks}>Fold stacks</Button>
+          ) : null}
+          {drawable ? (
+            <Button onClick={() => onViewChange({ drawAnyway: true })}>
+              Draw anyway
+            </Button>
+          ) : null}
+        </Box>
       </Box>
     );
   }
