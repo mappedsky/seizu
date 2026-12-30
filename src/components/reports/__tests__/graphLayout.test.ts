@@ -1,6 +1,8 @@
+import dagre from '@dagrejs/dagre';
 import type { GraphLink, GraphNode } from '../graph/graphData';
 import { branchRoutes } from '../graph/graphBranches';
 import {
+  branchEdge,
   carried,
   layerEdge,
   parallelBend,
@@ -72,6 +74,22 @@ describe('foldGraph', () => {
     const { nodes, links } = fan(STACK_MIN);
     expect(foldGraph(nodes, links, groupOf).stacks).toEqual([]);
     expect(foldGraph(nodes, [], groupOf).stacks).toEqual([]);
+  });
+
+  it('names a relationship alike whatever order the results are in', () => {
+    const { nodes } = fan(2);
+    const links = ['A', 'B', 'B'].map((type) => ({
+      source: 'repo',
+      target: 'dep-0',
+      type,
+    }));
+    const ids = (of: GraphLink[]) =>
+      new Map(foldGraph(nodes, of, groupOf).links.map((l) => [l.id, l.type]));
+    const before = ids(links);
+    expect(before.size).toBe(3);
+    ids([...links].reverse()).forEach((type, id) =>
+      expect(before.get(id)).toBe(type),
+    );
   });
 
   it('drops links to nodes the graph does not hold', () => {
@@ -253,6 +271,21 @@ describe('branchRoutes', () => {
     );
   });
 
+  it('ignores points that would turn the arrow back on itself', () => {
+    const from = { x: 0, y: 0 };
+    const to = { x: 200, y: 0 };
+    const beyond = [
+      { x: 100, y: 30 },
+      { x: 205, y: 4 },
+    ];
+    const { tip } = branchEdge(from, to, 10, 9, beyond, 8);
+    expect(tip.x).toBeLessThan(to.x);
+    expect(Math.abs(tip.angle)).toBeLessThan(45);
+    expect(branchEdge(from, to, 10, 9, [to], 8).path).toBe(
+      starEdge(from, to, 10, 9, 0, 8).path,
+    );
+  });
+
   it('carries a route along when its ends move', () => {
     const route = {
       from: { x: 0, y: 0 },
@@ -266,6 +299,29 @@ describe('branchRoutes', () => {
 });
 
 describe('layeredLayout', () => {
+  it('lays out a tangle without dagre, every node in a layer', () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `n${i}`);
+    const links = [1, 7, 31, 3, 11].flatMap((step) =>
+      ids.map((source, i) => ({
+        id: `${source}-${step}`,
+        source,
+        target: ids[(i + step) % ids.length],
+        count: 1,
+      })),
+    );
+    const sizes = new Map(ids.map((id) => [id, { width: 100, height: 40 }]));
+    const dagreLayout = jest.spyOn(dagre, 'layout');
+    const { centres, layers, width } = layeredLayout(sizes, links, false);
+    expect(dagreLayout).not.toHaveBeenCalled();
+    dagreLayout.mockRestore();
+    // Each step of 31 crosses a quarter, so nothing is far from the start.
+    expect(layers).toBeGreaterThan(1);
+    expect(layers).toBeLessThan(15);
+    expect(Number.isFinite(width)).toBe(true);
+    const places = [...centres.values()].map((c) => `${c.x},${c.y}`);
+    expect(new Set(places).size).toBe(ids.length);
+  });
+
   const link = (source: string, target: string) => ({
     id: `${source}-${target}`,
     source,

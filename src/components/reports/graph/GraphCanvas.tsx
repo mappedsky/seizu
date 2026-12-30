@@ -1269,6 +1269,8 @@ function Canvas({
       centres,
       diameters,
       [...names.values()].flatMap((n) => (n.box ? [n.box] : [])),
+      // Past the limit only what is in focus shows its name, and only a few.
+      (i) => labelled || (!quiet && Boolean(lit.edges[i].data?.['focused'])),
     );
     return {
       nodes: lit.nodes.map((n) => ({
@@ -1471,7 +1473,6 @@ function Canvas({
       if (selectedNode) frame(String(selectedNode.id));
     } else select('node', id);
   };
-  /** Folds the selected node's relationships, or opens the stacks they are in. */
   /** How far up the sheet is, for the selection it was moved for. */
   const [sheet, setSheet] = useState<{ id: string; stop: SheetStop } | null>(
     null,
@@ -1480,6 +1481,7 @@ function Canvas({
     sheet && sheet.id === view.selected?.id ? sheet.stop : 'peek';
   const setSheetStop = (stop: SheetStop) =>
     setSheet(view.selected && { id: view.selected.id, stop });
+  /** Folds the selected node's relationships, or opens the stacks they are in. */
   const toggleRelations = (groups: ConnectionGroup[], fold: boolean) => {
     if (!selectedNode) return;
     const node = String(selectedNode.id);
@@ -1643,6 +1645,9 @@ function Canvas({
           position: 'relative',
           ...(fillHeight ? { flex: 1, minHeight: 0 } : { height: 450 }),
         }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') clear();
+        }}
       >
         <Box
           sx={{
@@ -1661,7 +1666,6 @@ function Canvas({
           // React Flow turns Enter on a focused element into its own
           // selection, which this chart does not use.
           onKeyDown={(event) => {
-            if (event.key === 'Escape') clear();
             if (event.key !== 'Enter' && event.key !== ' ') return;
             const target = event.target as HTMLElement;
             const id = target.dataset['id'];

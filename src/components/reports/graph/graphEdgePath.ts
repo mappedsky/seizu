@@ -97,16 +97,33 @@ export function layerEdge(
 
 /**
  * From one star's rim to another's along a branch, bending smoothly past each
- * point of `via`.
+ * point of `route`.
  */
 export function branchEdge(
   from: Point,
   to: Point,
   fromRadius: number,
   toRadius: number,
-  via: Point[],
+  route: Point[],
   arrow: number,
 ): EdgeShape {
+  // A point within reach of either star would turn the line, and its arrow,
+  // back on itself.
+  const within = (p: Point, centre: Point, reach: number) =>
+    Math.hypot(p.x - centre.x, p.y - centre.y) <= reach;
+  let first = 0;
+  let beyond = route.length;
+  while (first < beyond && within(route[first], from, fromRadius + 4)) first++;
+  while (
+    beyond > first &&
+    within(route[beyond - 1], to, toRadius + arrow + 4)
+  ) {
+    beyond--;
+  }
+  const via = route.slice(first, beyond);
+  if (via.length === 0) {
+    return starEdge(from, to, fromRadius, toRadius, 0, arrow);
+  }
   const rim = (centre: Point, towards: Point, radius: number) => {
     const dx = towards.x - centre.x;
     const dy = towards.y - centre.y;

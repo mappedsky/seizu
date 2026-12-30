@@ -182,12 +182,19 @@ export function foldGraph(
 ): FoldedGraph {
   const stackMin = compact ? COMPACT_STACK_MIN : STACK_MIN;
   const known = new Set(nodes.map((n) => String(n.id)));
-  const drawn: DrawnLink[] = links.flatMap((link, i) => {
+  const seen = new Map<string, number>();
+  const drawn: DrawnLink[] = links.flatMap((link) => {
     const [source, target] = linkEnds(link);
     if (!known.has(source) || !known.has(target)) return [];
+    // Named for what it is, not where it came in the results, so a selection
+    // holds when they are refreshed in another order.
+    const own = link.neo4j_id ?? link.id ?? null;
+    const key = JSON.stringify([source, link.type ?? null, target, own]);
+    const nth = seen.get(key) ?? 0;
+    seen.set(key, nth + 1);
     return [
       {
-        id: `edge-${i}`,
+        id: `edge:${key}${nth > 0 ? `:${nth}` : ''}`,
         source,
         target,
         type: link.type,
@@ -372,17 +379,160 @@ export interface LayeredLayout {
   height: number;
 }
 
+/**
+ * Most work to give dagre, which runs while the page waits: its nodes, and every
+ * layer a relationship crosses, since it sets a stand-in on each.
+ */
+const DAGRE_MAX_WORK = 900;
+
+/** Each node's layer: one past the furthest of those that lead to it. */
+function rankNodes(ids: string[], links: DrawnLink[]): Map<string, number> {
+  const next = new Map<string, string[]>(ids.map((id) => [id, []]));
+  for (const l of links) {
+    if (l.source !== l.target) next.get(l.source)?.push(l.target);
+  }
+  // Depth first, without recursion. A link to a node still open closes a cycle
+  // and is left out, so what remains has an order: the reverse of finishing.
+  const state = new Map<string, 'open' | 'done'>();
+  const ahead = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const finished: string[] = [];
+  for (const root of ids) {
+    if (state.has(root)) continue;
+    state.set(root, 'open');
+    const path = [{ id: root, at: 0 }];
+    while (path.length > 0) {
+      const here = path[path.length - 1];
+      const target = next.get(here.id)![here.at++];
+      if (target === undefined) {
+        state.set(here.id, 'done');
+        finished.push(here.id);
+        path.pop();
+      } else if (state.get(target) !== 'open') {
+        ahead.get(here.id)!.push(target);
+        if (!state.has(target)) {
+          state.set(target, 'open');
+          path.push({ id: target, at: 0 });
+        }
+      }
+    }
+  }
+  const ranks = new Map(ids.map((id) => [id, 0]));
+  for (const id of finished.reverse()) {
+    for (const target of ahead.get(id)!) {
+      ranks.set(target, Math.max(ranks.get(target)!, ranks.get(id)! + 1));
+    }
+  }
+  return ranks;
+}
+
+/**
+ * Each node's distance from where its relationships start. A tangle has a long
+ * way round to most nodes, so the shortest keeps the layers few.
+ */
+function distances(ids: string[], links: DrawnLink[]): Map<string, number> {
+  const next = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const led = new Set<string>();
+  for (const l of links) {
+    if (l.source === l.target) continue;
+    next.get(l.source)?.push(l.target);
+    led.add(l.target);
+  }
+  const found = new Map<string, number>();
+  const spread = (starts: string[]) => {
+    starts.forEach((id) => found.set(id, 0));
+    for (let here = starts; here.length > 0; ) {
+      const further: string[] = [];
+      for (const id of here) {
+        for (const target of next.get(id)!) {
+          if (found.has(target)) continue;
+          found.set(target, found.get(id)! + 1);
+          further.push(target);
+        }
+      }
+      here = further;
+    }
+  };
+  spread(ids.filter((id) => !led.has(id)));
+  // What only leads round to itself starts from its busiest node.
+  const busiest = [...ids].sort(
+    (a, b) => next.get(b)!.length - next.get(a)!.length,
+  );
+  for (const id of busiest) if (!found.has(id)) spread([id]);
+  return found;
+}
+
+/** Layers for a graph too tangled for dagre: near neighbours, no routes. */
+function simpleCentres(
+  sizes: Map<string, Size>,
+  links: DrawnLink[],
+  ranksep: number,
+): Map<string, Point> {
+  const ranks = distances([...sizes.keys()], links);
+  const layers = [
+    ...groupBy([...sizes.keys()], (id) => String(ranks.get(id))).values(),
+  ].sort((a, b) => ranks.get(a[0])! - ranks.get(b[0])!);
+  const near = new Map<string, string[]>(
+    [...sizes.keys()].map((id) => [id, []]),
+  );
+  for (const l of links) {
+    near.get(l.source)?.push(l.target);
+    near.get(l.target)?.push(l.source);
+  }
+  // A few sweeps that put each node level with the average of its neighbours.
+  const level = new Map<string, number>();
+  const number = (layer: string[]) =>
+    layer.forEach((id, i) => level.set(id, i - (layer.length - 1) / 2));
+  layers.forEach(number);
+  for (let sweep = 0; sweep < 4; sweep++) {
+    for (const layer of layers) {
+      const pull = new Map(
+        layer.map((id) => {
+          const own = near.get(id)!;
+          const sum = own.reduce((total, n) => total + level.get(n)!, 0);
+          return [id, own.length > 0 ? sum / own.length : level.get(id)!];
+        }),
+      );
+      layer.sort((a, b) => pull.get(a)! - pull.get(b)!);
+      number(layer);
+    }
+  }
+  const centres = new Map<string, Point>();
+  let left = 0;
+  for (const layer of layers) {
+    const width = Math.max(...layer.map((id) => sizes.get(id)!.width));
+    layer.forEach((id) =>
+      centres.set(id, {
+        x: left + width / 2,
+        y: level.get(id)! * (sizes.get(id)!.height + CARD_GAP),
+      }),
+    );
+    left += width + ranksep;
+  }
+  return centres;
+}
+
 export function layeredLayout(
   sizes: Map<string, Size>,
   links: DrawnLink[],
   labelled: boolean,
 ): LayeredLayout {
+  const ranks = rankNodes([...sizes.keys()], links);
+  const span = links.reduce(
+    (sum, l) =>
+      sum + Math.abs((ranks.get(l.target) ?? 0) - (ranks.get(l.source) ?? 0)),
+    0,
+  );
+  const ranksep = labelled ? 170 : 140;
+  if (sizes.size + span > DAGRE_MAX_WORK) {
+    return measure(sizes, simpleCentres(sizes, links, ranksep), new Map());
+  }
+
   const g = new dagre.graphlib.Graph({ multigraph: true });
   g.setGraph({
     rankdir: 'LR',
     nodesep: CARD_GAP,
     edgesep: 4,
-    ranksep: labelled ? 170 : 140,
+    ranksep,
   });
   g.setDefaultEdgeLabel(() => ({}));
   sizes.forEach((size, id) => g.setNode(id, { ...size }));
@@ -392,20 +542,9 @@ export function layeredLayout(
   dagre.layout(g);
 
   const centres = new Map<string, Point>();
-  const perLayer = new Map<number, number>();
-  let left = Infinity;
-  let right = -Infinity;
-  let top = Infinity;
-  let bottom = -Infinity;
-  sizes.forEach((size, id) => {
+  sizes.forEach((_, id) => {
     const { x, y } = g.node(id) as unknown as Point;
     centres.set(id, { x, y });
-    const layer = Math.round(x);
-    perLayer.set(layer, (perLayer.get(layer) ?? 0) + 1);
-    left = Math.min(left, x - size.width / 2);
-    right = Math.max(right, x + size.width / 2);
-    top = Math.min(top, y - size.height / 2);
-    bottom = Math.max(bottom, y + size.height / 2);
   });
   const routes = new Map<string, Point[]>();
   for (const l of links) {
@@ -418,6 +557,29 @@ export function layeredLayout(
     const via = points?.slice(1, -1) ?? [];
     if (via.length > 1) routes.set(l.id, via);
   }
+  return measure(sizes, centres, routes);
+}
+
+/** A layout's extent, from where its nodes are. */
+function measure(
+  sizes: Map<string, Size>,
+  centres: Map<string, Point>,
+  routes: Map<string, Point[]>,
+): LayeredLayout {
+  const perLayer = new Map<number, number>();
+  let left = Infinity;
+  let right = -Infinity;
+  let top = Infinity;
+  let bottom = -Infinity;
+  sizes.forEach((size, id) => {
+    const { x, y } = centres.get(id)!;
+    const layer = Math.round(x);
+    perLayer.set(layer, (perLayer.get(layer) ?? 0) + 1);
+    left = Math.min(left, x - size.width / 2);
+    right = Math.max(right, x + size.width / 2);
+    top = Math.min(top, y - size.height / 2);
+    bottom = Math.max(bottom, y + size.height / 2);
+  });
   return {
     centres,
     routes,

@@ -138,6 +138,12 @@ describe('GraphCanvas', () => {
     const node = container.querySelector('[data-id="repo"]')!;
     fireEvent.keyDown(node, { key: 'Enter' });
     expect(screen.getByRole('complementary', { name: 'Details' })).toBeTruthy();
+    // From inside the details as well as from the chart.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Close details' }), {
+      key: 'Escape',
+    });
+    expect(screen.queryByRole('complementary')).toBeNull();
+    fireEvent.keyDown(node, { key: 'Enter' });
     fireEvent.keyDown(node, { key: 'Escape' });
     expect(screen.queryByRole('complementary')).toBeNull();
   });

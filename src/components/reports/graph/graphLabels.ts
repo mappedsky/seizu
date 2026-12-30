@@ -232,13 +232,15 @@ function boxOverlap(a: LabelBox, b: LabelBox): number {
  * edge has the fewest places to put one: each takes the first position along
  * its edge that clears the labels already placed and the nodes. A label with
  * no clear position is shown only while its edge is selected, rather than
- * printed over another.
+ * printed over another. Edges that are not `wanted` are passed over, since
+ * placing thousands takes long enough to feel.
  */
 export function placeEdgeLabels(
   graphLinks: GraphLink[],
   centres: Map<string, { x: number; y: number }>,
   diameters: Map<string, number> = new Map(),
   obstacles: LabelBox[] = [],
+  wanted: (index: number) => boolean = () => true,
 ): Array<{ label: string | undefined; labelT: number; labelHidden: boolean }> {
   const endpoints = graphLinks.map(linkEnds);
   const pairKey = ([a, b]: string[]) =>
@@ -287,7 +289,7 @@ export function placeEdgeLabels(
   };
   const order = results
     .map((_, i) => i)
-    .filter((i) => results[i].label !== undefined)
+    .filter((i) => results[i].label !== undefined && wanted(i))
     .sort((a, b) => lengthOf(a) - lengthOf(b));
 
   // The node names already drawn: a relationship label may not cover one.
