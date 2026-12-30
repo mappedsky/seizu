@@ -163,15 +163,18 @@ export interface GraphView {
   layout: GraphLayout | null;
   selected: { kind: 'node' | 'link'; id: string } | null;
   folding: Folding;
-  /** The reader would rather wait for a large graph than go without it. */
-  drawAnyway: boolean;
+  /**
+   * The large graph the reader chose to wait for. Results that replace it may be
+   * larger still, so they are asked about again.
+   */
+  drawAnyway: GraphData | null;
 }
 
 export const INITIAL_VIEW: GraphView = {
   layout: null,
   selected: null,
   folding: NO_FOLDING,
-  drawAnyway: false,
+  drawAnyway: null,
 };
 
 // ─── Nodes ───────────────────────────────────────────────────────────────────
@@ -1098,7 +1101,8 @@ function Canvas({
     () => (foldable ? refold(view.folding) : EMPTY_FOLD),
     [foldable, refold, view.folding],
   );
-  const tooLarge = !foldable || overBudget(wantedFold, view.drawAnyway);
+  const drawAnyway = view.drawAnyway === graph;
+  const tooLarge = !foldable || overBudget(wantedFold, drawAnyway);
   const maxHeight = phone ? 1600 : fillHeight ? 1050 : 640;
   const wanted = useMemo(() => {
     if (tooLarge) return null;
@@ -1557,8 +1561,7 @@ function Canvas({
     if (stack) {
       const open = (only: boolean) =>
         withOpened(view.folding, new Set([id]), refold, only);
-      const fits = (next: Folding) =>
-        !overBudget(refold(next), view.drawAnyway);
+      const fits = (next: Folding) => !overBudget(refold(next), drawAnyway);
       let next = open(phone);
       if (!phone && !fits(next)) next = open(true);
       if (fits(next)) folding = next;
@@ -1778,7 +1781,7 @@ function Canvas({
             <Button onClick={foldStacks}>Fold stacks</Button>
           ) : null}
           {drawable ? (
-            <Button onClick={() => onViewChange({ drawAnyway: true })}>
+            <Button onClick={() => onViewChange({ drawAnyway: graph })}>
               Draw anyway
             </Button>
           ) : null}

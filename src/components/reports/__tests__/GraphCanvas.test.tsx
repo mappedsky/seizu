@@ -28,11 +28,15 @@ const GRAPH = {
 function Harness({
   graph = GRAPH,
   initial = INITIAL_VIEW,
+  away = false,
 }: {
   graph?: GraphData;
   initial?: GraphView;
+  /** Another tab is shown, while the panel keeps the view. */
+  away?: boolean;
 }) {
   const [view, setView] = useState<GraphView>(initial);
+  if (away) return null;
   return (
     <GraphCanvas
       graph={graph}
@@ -428,6 +432,21 @@ describe('a large graph', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Draw anyway' }));
     FakeWorker.made[0].answer();
     expect(drawn(container)).toHaveLength(600);
+  });
+
+  it('asks again for new results, but not on return to the same ones', () => {
+    const graph = chain(600);
+    const { rerender } = render(<Harness graph={graph} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Draw anyway' }));
+    rerender(<Harness graph={graph} away />);
+    rerender(<Harness graph={graph} />);
+    expect(screen.queryByText(/too many to draw/)).toBeNull();
+
+    const before = FakeWorker.made.length;
+    rerender(<Harness graph={chain(1400)} />);
+    expect(screen.getByRole('button', { name: 'Draw anyway' })).toBeTruthy();
+    expect(FakeWorker.made).toHaveLength(before);
+    expect(FakeWorker.made.every((w) => w.stopped)).toBe(true);
   });
 
   it('is not folded when that would take too long', () => {
