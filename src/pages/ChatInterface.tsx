@@ -20,7 +20,6 @@ import {
   Typography,
 } from '@mui/material';
 import KeyboardDoubleArrowDown from '@mui/icons-material/KeyboardDoubleArrowDown';
-import SmartToy from '@mui/icons-material/SmartToy';
 import Person from '@mui/icons-material/Person';
 import Check from '@mui/icons-material/Check';
 import ContentCopy from '@mui/icons-material/ContentCopy';
@@ -60,6 +59,7 @@ import type {
 } from 'src/hooks/useChatElicitations';
 import { useChatHumanInputResume } from 'src/hooks/useChatHumanInputResume';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
+import SeizuGlyph from 'src/components/SeizuGlyph';
 import { CHAT_LANDING_PATH, chatSessionPath } from 'src/utils/chatPaths';
 import { pageContentSx } from 'src/theme/layout';
 import { fontFamilyMono } from 'src/theme/typography';
@@ -348,7 +348,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           {message.role === 'user' ? (
             <Person fontSize="small" />
           ) : (
-            <SmartToy fontSize="small" />
+            <SeizuGlyph />
           )}
           <Typography variant="caption">
             {message.role === 'user' ? 'You' : 'Assistant'}

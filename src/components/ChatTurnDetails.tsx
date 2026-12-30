@@ -523,10 +523,7 @@ function StepGroups({
           data-step-heading
           tabIndex={-1}
           sx={{
-            alignItems: 'center',
             bgcolor: 'background.default',
-            display: 'flex',
-            gap: 1,
             outline: 'none',
             position: 'sticky',
             py: 0.5,
@@ -535,12 +532,11 @@ function StepGroups({
             zIndex: 1,
           }}
         >
-          {group.step ? <StateIcon state={group.step.state} size={14} /> : null}
           <Typography
             noWrap
             title={group.step?.goal}
             variant="caption"
-            sx={{ fontWeight: 600, minWidth: 0 }}
+            sx={{ display: 'block', fontWeight: 600 }}
           >
             {group.step
               ? `${group.step.number}. ${group.step.goal}`
