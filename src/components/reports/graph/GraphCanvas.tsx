@@ -1544,23 +1544,31 @@ function Canvas({
     setHovered(null);
     onViewChange({ selected: null });
   };
-  /** Selects a node wherever it is, opening the stack it is folded into. */
+  /**
+   * Selects a node wherever it is, opening the stack it is folded into. Where
+   * that would be too much to draw only the node leaves it, and where even that
+   * would be, the stack is shown in its place.
+   */
   const goTo = (id: string) => {
     // As asked for, which may not be on screen yet.
+    const stack = wantedFold.stackOf.get(id);
     let folding = view.folding;
-    if (wantedFold.stackOf.has(id)) {
-      const ids = new Set([id]);
-      folding = withOpened(view.folding, ids, refold, phone);
-      // Only the node itself, where the whole stack would be too much to draw.
-      if (!phone && overBudget(refold(folding), view.drawAnyway)) {
-        folding = withOpened(view.folding, ids, refold, true);
-      }
+    let shownAs = id;
+    if (stack) {
+      const open = (only: boolean) =>
+        withOpened(view.folding, new Set([id]), refold, only);
+      const fits = (next: Folding) =>
+        !overBudget(refold(next), view.drawAnyway);
+      let next = open(phone);
+      if (!phone && !fits(next)) next = open(true);
+      if (fits(next)) folding = next;
+      else shownAs = stack;
     }
     setLegendFocus(null);
     setHovered(null);
     onViewChange({ selected: { kind: 'node', id }, folding });
     heldRef.current = true;
-    setDestination({ id, how: 'centre' });
+    setDestination({ id: shownAs, how: 'centre' });
   };
   /** Keeps the view on a node through a fold; a small screen fits it all. */
   const frame = (id: string) => {
@@ -1712,10 +1720,19 @@ function Canvas({
   ) : null;
 
   const foldStacks =
-    foldable && view.folding.open.length + view.folding.split.length > 0
+    foldable &&
+    (view.folding.open.length + view.folding.split.length > 0 ||
+      view.folding.folds.some((f) => f.except))
       ? () =>
           onViewChange({
-            folding: { ...view.folding, open: [], split: [] },
+            folding: {
+              open: [],
+              split: [],
+              folds: view.folding.folds.map((f) => ({
+                ...f,
+                except: undefined,
+              })),
+            },
             selected: null,
           })
       : undefined;

@@ -51,6 +51,8 @@ export interface RelationFold {
   node: string;
   type: string;
   outgoing: boolean;
+  /** Neighbours taken out of it since. */
+  except?: string[];
 }
 
 /** What the reader has changed about how a graph folds. */
@@ -85,8 +87,10 @@ export interface FoldedGraph {
   stackOf: Map<string, string>;
 }
 
+const foldKey = ({ node, type, outgoing }: RelationFold) =>
+  JSON.stringify([node, type, outgoing]);
 const sameFold = (a: RelationFold, b: RelationFold) =>
-  a.node === b.node && a.type === b.type && a.outgoing === b.outgoing;
+  foldKey(a) === foldKey(b);
 
 /** The nodes at the far end of what a fold covers, other than its own. */
 export function foldedNeighbours(
@@ -240,6 +244,7 @@ export function foldGraph(
 
   for (const fold of folds) {
     const far = foldedNeighbours(fold, drawn);
+    fold.except?.forEach((id) => far.delete(id));
     const byGroup = groupBy(nodes, (node) => {
       const id = String(node.id);
       return far.has(id) && !stackOf.has(id) ? groupOf(node) : undefined;
@@ -337,15 +342,35 @@ export function withOpened(
     graph.stacks.filter((s) => s.members.some((m) => of.has(String(m.id))));
   let next = folding;
   let wanted = ids;
-  // Each pass either drops a fold or opens nodes, so this ends.
+  // Each pass takes nodes out of a fold, drops one or opens nodes, so this ends.
   for (;;) {
-    const stacks = holding(refold(next), wanted);
+    const graph = refold(next);
+    const stacks = holding(graph, wanted);
     if (stacks.length === 0) return next;
     const members = only
       ? [...ids]
       : stacks.flatMap((s) => s.members.map((m) => String(m.id)));
     wanted = new Set([...wanted, ...members]);
     const own = stacks.flatMap((s) => (s.fold ? [s.fold] : []));
+    if (only && own.length > 0) {
+      const inside = groupBy(
+        graph.stacks.filter((s) => s.fold),
+        (s) => foldKey(s.fold!),
+      );
+      next = {
+        ...next,
+        folds: next.folds.flatMap((f) => {
+          if (!own.some((o) => sameFold(f, o))) return [f];
+          const left = inside
+            .get(foldKey(f))!
+            .some((s) => s.members.some((m) => !ids.has(String(m.id))));
+          return left
+            ? [{ ...f, except: [...new Set([...(f.except ?? []), ...ids])] }]
+            : [];
+        }),
+      };
+      continue;
+    }
     next =
       own.length > 0
         ? {

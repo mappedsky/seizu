@@ -356,6 +356,63 @@ describe('a large graph', () => {
     expect(drawn(container)).toContain('dep-799');
   });
 
+  it('takes only the match out of a fold the reader made', () => {
+    // A relationship of its own to itself keeps each from folding unasked.
+    const deps = hub(400);
+    const graph = {
+      nodes: deps.nodes,
+      links: [
+        ...deps.links,
+        ...deps.nodes.slice(1).map(({ id }) => ({
+          source: id,
+          target: id,
+          type: 'SELF',
+        })),
+      ],
+    };
+    const fold = { node: 'repo', type: 'REQUIRES', outgoing: true };
+    const { container } = render(
+      <Harness
+        graph={graph}
+        initial={{
+          ...INITIAL_VIEW,
+          folding: { ...INITIAL_VIEW.folding, folds: [fold] },
+        }}
+      />,
+    );
+    const field = screen.getByLabelText('Find a node');
+    fireEvent.change(field, { target: { value: 'dep-399' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(drawn(container)).toHaveLength(3);
+    expect(drawn(container)).toContain('dep-399');
+    fireEvent.click(screen.getByRole('button', { name: 'Fold stacks' }));
+    expect(drawn(container)).toHaveLength(2);
+  });
+
+  it('shows the stack of a match there is no room to take out', () => {
+    const line = chain(498);
+    const deps = hub(12);
+    const { container } = render(
+      <Harness
+        graph={{
+          nodes: [...line.nodes, ...deps.nodes],
+          links: [...line.links, ...deps.links],
+        }}
+      />,
+    );
+    FakeWorker.made[0].answer();
+    const before = drawn(container);
+    const field = screen.getByLabelText('Find a node');
+    fireEvent.change(field, { target: { value: 'dep-7' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.queryByText(/too many to draw/)).toBeNull();
+    expect(drawn(container)).toEqual(before);
+    const details = screen.getByRole('complementary', { name: 'Details' });
+    expect(within(details).getByRole('heading', { level: 4 }).textContent).toBe(
+      'dep-7',
+    );
+  });
+
   it('counts nodes and relationships against one budget', () => {
     const { unmount } = render(<Harness graph={chain(500)} />);
     expect(FakeWorker.made).toHaveLength(1);
