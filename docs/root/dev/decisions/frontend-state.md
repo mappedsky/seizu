@@ -13,6 +13,7 @@ Decisions behind how the React app holds state. Primary code: `src/index.tsx`,
 | [UI-005](ui/ui-005.md) | The query console's run is state, and the address bar is an event |
 | [UI-006](ui/ui-006.md) | A feature configures itself at the foot of its own panel |
 | [UI-007](ui/ui-007.md) | The query box has no modes |
+| [UI-008](ui/ui-008.md) | A graph is drawn in layers when they read, and as stars when not |
 <!-- /decision-index -->
 
 ```{toctree}

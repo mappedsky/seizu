@@ -443,7 +443,7 @@ The panel has three tabs:
 - **Table** — tabular view of the raw results. Always available. Columns are auto-detected from the result shape.
 - **Raw** — JSON dump of the full API response. Always available.
 
-Clicking a node or relationship opens a collapsible detail panel on the right showing its properties. Clicking the canvas background deselects and returns to a graph summary view. The detail panel can also be toggled via the info icon at the top of the toggle handle.
+Selecting a node or relationship opens its details; clicking the canvas background closes them. See [Graph View](query-console.md#graph-view) for the layouts, stacks and search.
 
 The **Graph** tab supports two query return formats:
 
@@ -457,6 +457,8 @@ WITH
   collect({source: id(org), target: id(repo), type: 'OWNER'}) AS links
 RETURN {nodes: nodes, links: links}
 ```
+
+Give a link an ``id`` as well, such as ``id: elementId(r)``, for its details to stay open when the panel refreshes.
 
 **Option 2 — `RETURN path`** (simplest; labels use the ``node_label`` property, defaulting to ``name`` then node id):
 

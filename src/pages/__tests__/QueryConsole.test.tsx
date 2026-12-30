@@ -18,6 +18,8 @@ import QueryConsole from 'src/pages/QueryConsole';
 import { AuthConfigContext } from 'src/authConfig.context';
 import { FeaturesContext } from 'src/features.context';
 import * as usePermissionsModule from 'src/hooks/usePermissions';
+import * as schemaPanelModule from 'src/components/QueryConsoleSchemaPanel';
+import * as cypherGraphModule from 'src/components/reports/CypherGraph';
 import * as generateQueryApi from 'src/hooks/useGenerateQuery';
 import type {
   QueryHistoryItem,
@@ -26,6 +28,17 @@ import type {
 import * as historyApi from 'src/hooks/useQueryHistory';
 import type { HistoryTab } from 'src/components/reports/CypherGraph';
 import type { QueryConsoleModelOptions } from 'src/hooks/useGenerateQuery';
+
+// Module mocks outlive their file when specs share a process, so the real
+// exports are kept to put back at the end.
+const realPermissions = { ...usePermissionsModule };
+const realSchemaPanel = { ...schemaPanelModule };
+const realCypherGraph = { ...cypherGraphModule };
+afterAll(() => {
+  jest.mock('src/hooks/usePermissions', () => realPermissions);
+  jest.mock('src/components/QueryConsoleSchemaPanel', () => realSchemaPanel);
+  jest.mock('src/components/reports/CypherGraph', () => realCypherGraph);
+});
 
 interface PanelProps {
   onNewQuery: () => void;

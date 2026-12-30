@@ -1,20 +1,19 @@
 import { type Edge, type Node } from '@xyflow/react';
+import { extractGraphData, graphNodeHoverId } from '../graph/graphData';
 import {
   applyFocusOpacity,
   applyGroupFocus,
-  dotDiameter,
-  placeNodeLabels,
-  buildXyEdges,
-  placeEdgeLabels,
-  relationshipTypes,
+  applySetFocus,
   applyTypeFocus,
-  closestEdgeHandles,
-  computeLayout,
-  extractGraphData,
-  graphNodeHoverId,
-  pointToSegmentDistance,
+} from '../graph/graphFocus';
+import {
+  dotDiameter,
+  lightNodeLabels,
+  placeEdgeLabels,
+  placeNodeLabels,
   relationshipLabelTransform,
-} from '../CypherGraph';
+  relationshipTypes,
+} from '../graph/graphLabels';
 
 const EDGE_COLOR = '#aaaaaa';
 
@@ -53,92 +52,6 @@ const EDGES = [
   makeEdge('edge-1', 'a', 'c', 'REL_AC'),
   makeEdge('edge-2', 'c', 'd', 'REL_CD'),
 ];
-
-function distance(
-  positions: Map<string, { x: number; y: number }>,
-  a: string,
-  b: string,
-): number {
-  const pa = positions.get(a)!;
-  const pb = positions.get(b)!;
-  return Math.sqrt((pb.x - pa.x) ** 2 + (pb.y - pa.y) ** 2);
-}
-
-describe('computeLayout', () => {
-  it('returns an empty layout for malformed graph data', () => {
-    expect(computeLayout({ length: 1 }, { length: 1 }, 800, 450).size).toBe(0);
-  });
-
-  it('spreads disconnected components farther apart as repulsion increases', () => {
-    const graphNodes = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }];
-    const graphLinks = [
-      { source: 'a', target: 'b', type: 'AB' },
-      { source: 'c', target: 'd', type: 'CD' },
-    ];
-
-    const compact = computeLayout(graphNodes, graphLinks, 800, 450, 0.5);
-    const spread = computeLayout(graphNodes, graphLinks, 800, 450, 2);
-
-    expect(distance(spread, 'a', 'c')).toBeGreaterThan(
-      distance(compact, 'a', 'c'),
-    );
-  });
-
-  it('stays on the canvas around a node with many neighbours', () => {
-    const graphNodes = [
-      { id: 'hub' },
-      ...Array.from({ length: 150 }, (_, i) => ({ id: `n${i}` })),
-    ];
-    const graphLinks = graphNodes
-      .slice(1)
-      .map((node) => ({ source: 'hub', target: node.id, type: 'HAS' }));
-
-    for (const repulsion of [0.5, 1, 4]) {
-      const positions = computeLayout(
-        graphNodes,
-        graphLinks,
-        800,
-        450,
-        repulsion,
-      );
-      for (const { x, y } of positions.values()) {
-        expect(Math.abs(x)).toBeLessThan(10_000);
-        expect(Math.abs(y)).toBeLessThan(10_000);
-      }
-    }
-  });
-});
-
-describe('pointToSegmentDistance', () => {
-  it('measures distance to the interior of a relationship segment', () => {
-    expect(
-      pointToSegmentDistance(
-        { x: 50, y: 12 },
-        { x: 0, y: 0 },
-        { x: 100, y: 0 },
-      ),
-    ).toMatchObject({
-      distance: 12,
-      closestX: 50,
-      closestY: 0,
-      t: 0.5,
-    });
-  });
-
-  it('clamps distance checks to segment endpoints', () => {
-    expect(
-      pointToSegmentDistance(
-        { x: 120, y: 5 },
-        { x: 0, y: 0 },
-        { x: 100, y: 0 },
-      ),
-    ).toMatchObject({
-      closestX: 100,
-      closestY: 0,
-      t: 1,
-    });
-  });
-});
 
 describe('extractGraphData', () => {
   it('rejects explicit graph maps whose nodes or links are not arrays', () => {
@@ -338,122 +251,6 @@ describe('graphNodeHoverId', () => {
         id: 'rendered-id',
       }),
     ).toBe('rendered-id');
-  });
-});
-
-describe('buildXyEdges', () => {
-  it('draws relationship labels without a background box', () => {
-    const result = buildXyEdges(
-      [
-        {
-          source: 'a',
-          target: 'b',
-          type: 'REL_AB',
-        },
-      ],
-      EDGE_COLOR,
-    );
-
-    expect(result[0].label).toBe('REL_AB');
-    expect(result[0].type).toBe('relationship');
-    expect(result[0].labelShowBg).toBe(false);
-    expect(result[0].labelStyle).toMatchObject({
-      color: EDGE_COLOR,
-      fontSize: 11,
-      fontWeight: 500,
-      opacity: 1,
-    });
-    expect(result[0].style).toMatchObject({
-      stroke: EDGE_COLOR,
-      strokeWidth: 1.2,
-      opacity: 1,
-    });
-  });
-
-  it('uses the closest source and target handles when positions are available', () => {
-    const result = buildXyEdges(
-      [
-        {
-          source: 'a',
-          target: 'b',
-          type: 'REL_AB',
-        },
-      ],
-      EDGE_COLOR,
-      new Map([
-        ['a', { x: 0, y: 0 }],
-        ['b', { x: 100, y: 10 }],
-      ]),
-    );
-
-    expect(result[0].sourceHandle).toBe('source-right');
-    expect(result[0].targetHandle).toBe('target-left');
-  });
-
-  it('uses diagonal handles when the edge direction is diagonal', () => {
-    const result = buildXyEdges(
-      [
-        {
-          source: 'a',
-          target: 'b',
-          type: 'REL_AB',
-        },
-      ],
-      EDGE_COLOR,
-      new Map([
-        ['a', { x: 0, y: 0 }],
-        ['b', { x: 100, y: 100 }],
-      ]),
-    );
-
-    expect(result[0].sourceHandle).toBe('source-bottom-right');
-    expect(result[0].targetHandle).toBe('target-top-left');
-  });
-});
-
-describe('closestEdgeHandles', () => {
-  it('chooses horizontal handles for mostly horizontal edges', () => {
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: 100, y: 10 })).toEqual({
-      sourceHandle: 'source-right',
-      targetHandle: 'target-left',
-    });
-    expect(closestEdgeHandles({ x: 100, y: 0 }, { x: 0, y: 10 })).toEqual({
-      sourceHandle: 'source-left',
-      targetHandle: 'target-right',
-    });
-  });
-
-  it('chooses vertical handles for mostly vertical edges', () => {
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: 10, y: 100 })).toEqual({
-      sourceHandle: 'source-bottom',
-      targetHandle: 'target-top',
-    });
-    expect(closestEdgeHandles({ x: 0, y: 100 }, { x: 10, y: 0 })).toEqual({
-      sourceHandle: 'source-top',
-      targetHandle: 'target-bottom',
-    });
-  });
-
-  it('chooses diagonal handles for diagonal edges', () => {
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: 100, y: 100 })).toEqual({
-      sourceHandle: 'source-bottom-right',
-      targetHandle: 'target-top-left',
-    });
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: -100, y: -100 })).toEqual({
-      sourceHandle: 'source-top-left',
-      targetHandle: 'target-bottom-right',
-    });
-  });
-
-  it('chooses intermediate handles between cardinal and diagonal directions', () => {
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: 100, y: 40 })).toEqual({
-      sourceHandle: 'source-right-lower',
-      targetHandle: 'target-left-upper',
-    });
-    expect(closestEdgeHandles({ x: 0, y: 0 }, { x: 40, y: 100 })).toEqual({
-      sourceHandle: 'source-bottom-right-lower',
-      targetHandle: 'target-top-left-upper',
-    });
   });
 });
 
@@ -787,8 +584,38 @@ describe('placeNodeLabels', () => {
   const centres = (entries: Array<[string, number, number]>) =>
     new Map(entries.map(([id, x, y]) => [id, { x, y }]));
 
+  /** Stars close enough together that most names have to give way. */
+  const crowd = (count: number) => {
+    const ids = Array.from({ length: count }, (_, i) => `n${i}`);
+    return {
+      nodes: ids.map((id, i) => ({ id, label: `name-${i}`, degree: i % 9 })),
+      at: centres(
+        ids.map((id, i) => [
+          id,
+          Math.sqrt(i) * 25 * Math.cos(i * 2.4),
+          Math.sqrt(i) * 25 * Math.sin(i * 2.4),
+        ]),
+      ),
+    };
+  };
+  const noNameCovered = (places: ReturnType<typeof lightNodeLabels>) => {
+    const boxes = [...places.values()].flatMap((p) => p.box ?? []);
+    const pairs = boxes.flatMap((a, i) =>
+      boxes.slice(i + 1).map((other) => [a, other]),
+    );
+    expect(
+      pairs.filter(
+        ([a, o]) =>
+          a.left < o.right &&
+          a.right > o.left &&
+          a.top < o.bottom &&
+          a.bottom > o.top,
+      ),
+    ).toEqual([]);
+  };
+
   it('names every star that has room, to its right first', () => {
-    const placed = placeNodeLabels(
+    const { places: placed } = placeNodeLabels(
       [
         { id: 'a', label: 'FastAPI', degree: 3 },
         { id: 'b', label: 'Report store', degree: 1 },
@@ -804,9 +631,30 @@ describe('placeNodeLabels', () => {
   });
 
   it('lets the less connected name give way in a crowd', () => {
-    // The hub and the leaf place first; the star crowded between them finds
-    // its right side on the leaf's dot and its left on the hub's name.
-    const placed = placeNodeLabels(
+    // The hub places first; the star under its name finds a dot on every side.
+    const { places: placed } = placeNodeLabels(
+      [
+        { id: 'hub', label: 'severity-hub', degree: 9 },
+        { id: 'leaf', label: 'leaf-node-name', degree: 1 },
+        { id: 'over', label: 'o', degree: 1 },
+        { id: 'under', label: 'u', degree: 1 },
+        { id: 'mid', label: 'middle-name', degree: 0 },
+      ],
+      centres([
+        ['hub', 0, 0],
+        ['leaf', 180, 0],
+        ['over', 110, -18],
+        ['under', 110, 18],
+        ['mid', 110, 0],
+      ]),
+      new Map(),
+    );
+    expect(placed.get('hub')?.side).toBe('right');
+    expect(placed.get('mid')?.side).toBeNull();
+  });
+
+  it('puts a name above or below when both sides are taken', () => {
+    const { places: placed } = placeNodeLabels(
       [
         { id: 'hub', label: 'severity-hub', degree: 9 },
         { id: 'leaf', label: 'leaf-node-name', degree: 1 },
@@ -819,8 +667,54 @@ describe('placeNodeLabels', () => {
       ]),
       new Map(),
     );
-    expect(placed.get('hub')?.side).toBe('right');
-    expect(placed.get('mid')?.side).toBeNull();
+    expect(placed.get('mid')?.side).toBe('below');
+  });
+
+  it('names what is lit before what is better connected', () => {
+    const nodes = [
+      { id: 'hub', label: 'severity-hub', degree: 2 },
+      { id: 'leaf', label: 'leaf', degree: 1 },
+    ];
+    const at = centres([
+      ['hub', 0, 0],
+      ['leaf', 60, 0],
+    ]);
+    const names = placeNodeLabels(nodes, at, new Map());
+    const lit = lightNodeLabels(names, new Set(['leaf']));
+    expect(lit.get('leaf')?.side).toBe('right');
+  });
+
+  it('leaves the other names where they were when some are lit', () => {
+    const { nodes, at } = crowd(300);
+    const names = placeNodeLabels(nodes, at, new Map());
+    const lit = new Set(['n3', 'n40', 'n200']);
+    const after = lightNodeLabels(names, lit);
+    expect(after.size).toBe(nodes.length);
+    for (const [id, { side }] of after) {
+      if (lit.has(id) || side === null) continue;
+      expect(side).toBe(names.places.get(id)!.side);
+    }
+    noNameCovered(after);
+    expect(lightNodeLabels(names, new Set())).toBe(names.places);
+  });
+
+  it('never covers a name, nor a dot but for a landmark', () => {
+    const { nodes, at } = crowd(300);
+    const { places } = placeNodeLabels(nodes, at, new Map());
+    noNameCovered(places);
+    const named = [...places].filter(([, p]) => p.box);
+    expect(named.length).toBeGreaterThan(20);
+    const covering = named.filter(([id, { box }]) =>
+      [...at].some(
+        ([other, c]) =>
+          other !== id &&
+          box!.left < c.x + 7 &&
+          box!.right > c.x - 7 &&
+          box!.top < c.y + 7 &&
+          box!.bottom > c.y - 7,
+      ),
+    );
+    expect(covering.length).toBeLessThanOrEqual(6);
   });
 });
 
@@ -901,5 +795,24 @@ describe('applyFocusOpacity on a hub', () => {
     const { edges: e } = applyFocusOpacity(nodes, edges, 'hub', EDGE_COLOR);
     expect(e[0].data?.labelMuted).toBe(false);
     expect(e.slice(1).every((x) => x.data?.labelMuted === true)).toBe(true);
+  });
+});
+
+describe('applySetFocus', () => {
+  it('lights the set and what joins it, leaving groups as they were', () => {
+    const nodes = NODES.map((n) => ({ ...n, data: { group: 'Repo' } }));
+    const result = applySetFocus(nodes, EDGES, new Set(['a', 'b']), EDGE_COLOR);
+    expect(result.nodes.map((n) => n.data['focused'])).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(result.edges.map((e) => e.data?.['focused'])).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(result.nodes[0].data['group']).toBe('Repo');
   });
 });

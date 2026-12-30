@@ -8,7 +8,10 @@ import {
   TableRow,
   Typography,
 } from '@mui/material';
-import type { GraphNode, GraphLink } from 'src/components/reports/CypherGraph';
+import type {
+  GraphNode,
+  GraphLink,
+} from 'src/components/reports/graph/graphData';
 
 // XyFlow internal node properties — exclude from display.
 export const GRAPH_INTERNAL_PROPS = new Set([

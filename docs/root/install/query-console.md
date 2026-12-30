@@ -102,8 +102,22 @@ The graph view is the same panel used in reports. It supports:
 - **`RETURN path`** queries — Neo4j path objects are automatically unpacked into nodes and relationships.
 - **Explicit map format** — `RETURN {nodes: [...], links: [...]}` with any alias (or none).
 
-When a node or relationship is clicked, a detail panel slides in from the right showing its properties.
-Clicking the canvas background deselects the item and shows a graph summary (node counts by label, relationship counts by type).
+The graph opens in one of two layouts, and the switch at the bottom left changes between them:
+
+- **Layers** — cards set out left to right along the direction of the relationships. Used when the cards would be readable.
+- **Stars** — dots that settle by how they are connected, larger the more relationships they have. Used for larger graphs. The lines of a node with many relationships gather into branches; select a node to trace its own. More names appear as you zoom in.
+
+Eight or more nodes of the same kind with the same relationships are drawn as one **stack** with its count. Select a stack to show its nodes; **Fold stacks** puts them back.
+
+On a phone, layers run from top to bottom, and more is folded so that the cards stay readable: three alike make a stack, and in a larger graph so do nodes of the same kind with the same kinds of relationship. Selecting one of those stacks opens it into its nodes, or into smaller stacks of those alike.
+
+To choose what is folded, select a node: under **Connections**, each relationship it has to two or more nodes of the same kind has **Fold** and **Expand**. Folding draws those nodes as a stack for each kind, still joined to everything they were.
+
+The strip above the graph counts every node group and relationship type; select an entry to light it. **Find a node** lights the nodes whose name or id matches, and Enter goes to each match in turn. In a narrow panel the strip shows only the totals: the filter button opens the counts, and the magnifier opens the search.
+
+A large graph takes a moment to lay out; Table and Raw can be used meanwhile. Above about 500 nodes and 500 relationships, counted after folding, the tab gives the totals instead of a graph, with **Draw anyway** for up to 1,500 nodes and 3,000 relationships; the page may not respond for a few seconds while it does, and new results ask again. A relationship counts as half a node, so fewer of one leaves room for more of the other. Results of more than 10,000 nodes and relationships together are not folded, and also give only the totals.
+
+Selecting a node or relationship opens its details, with what a node is connected to and its properties. Select a connection to move to that node. Clicking the background, or pressing Escape, closes the details. On a small screen they open as a strip under the graph: tap it or drag it up for the rest, and swipe it down to close. Nodes can also be reached with Tab and opened with Enter.
 
 ## Table View
 

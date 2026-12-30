@@ -2,7 +2,13 @@ import fc from 'fast-check';
 import { buildBarDataset } from '../CypherBar';
 import { buildPieData } from '../CypherPie';
 import { calculateProgressPercent } from '../CypherProgress';
-import { extractGraphData, computeLayout } from '../CypherGraph';
+import { extractGraphData } from '../graph/graphData';
+import {
+  cardSize,
+  foldGraph,
+  layeredLayout,
+  starLayout,
+} from '../graph/graphLayout';
 import { flattenRecord, formatValue } from '../CypherTable';
 
 const safeKey = fc
@@ -158,17 +164,20 @@ describe('Cypher-backed panel data fuzzing', () => {
           expect(nodeIds.has(String(link.target))).toBe(true);
         }
 
-        const positions = computeLayout(
-          graph!.nodes,
-          graph!.links,
-          800,
-          450,
-          1,
-        );
-        expect(positions.size).toBe(graph!.nodes.length);
-        for (const position of positions.values()) {
-          expect(Number.isFinite(position.x)).toBe(true);
-          expect(Number.isFinite(position.y)).toBe(true);
+        const { links } = foldGraph(graph!.nodes, graph!.links, () => 'g');
+        const ids = graph!.nodes.map((node) => String(node.id));
+        const layered = layeredLayout(
+          new Map(ids.map((id) => [id, cardSize(id, 'g')])),
+          links,
+          true,
+        ).centres;
+        const stars = starLayout(new Map(ids.map((id) => [id, 20])), links);
+        for (const positions of [layered, stars]) {
+          expect(positions.size).toBe(graph!.nodes.length);
+          for (const position of positions.values()) {
+            expect(Number.isFinite(position.x)).toBe(true);
+            expect(Number.isFinite(position.y)).toBe(true);
+          }
         }
       }),
       { numRuns: 50 },

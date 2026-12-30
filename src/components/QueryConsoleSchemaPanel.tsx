@@ -22,7 +22,7 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import History from '@mui/icons-material/History';
 import SearchIcon from '@mui/icons-material/Search';
 import { useGraphSchema, type GraphIndex } from 'src/hooks/useGraphSchema';
-import { colorForGroup } from 'src/components/reports/CypherGraph';
+import { colorForGroup } from 'src/components/reports/graph/graphData';
 import { chartPalette } from 'src/theme/brand';
 import QueryConsoleHistoryPanel from 'src/components/QueryConsoleHistoryPanel';
 import {
