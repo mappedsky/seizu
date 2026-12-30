@@ -458,6 +458,8 @@ WITH
 RETURN {nodes: nodes, links: links}
 ```
 
+Give a link an ``id`` as well, such as ``id: elementId(r)``, for its details to stay open when the panel refreshes.
+
 **Option 2 — `RETURN path`** (simplest; labels use the ``node_label`` property, defaulting to ``name`` then node id):
 
 ```cypher

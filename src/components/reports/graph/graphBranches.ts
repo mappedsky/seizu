@@ -1,7 +1,13 @@
-import type { Point } from './graphLayout';
+import { groupBy, type Point } from './graphLayout';
 
 /** Fewest neighbours whose lines are worth gathering into branches. */
 const BRANCH_MIN = 12;
+/**
+ * Most neighbours whose lines are gathered. Every join looks at each branch
+ * left, so the work grows with the square of this; past it, and past where
+ * branches can still be told apart, lines run straight.
+ */
+export const BRANCH_MAX = 600;
 /** How sharply two branches may turn towards each other: cot of 25 degrees. */
 const TURN = 2.14;
 /** Widest angle two branches meet across. */
@@ -60,11 +66,12 @@ function branchesOf(
     }))
     .sort((a, b) => a.angle - b.angle);
 
+  // Where each branch meets the next one round. A join changes two of these.
+  const meetings = ring.map((b, i) => meeting(b, ring[(i + 1) % ring.length]));
   while (ring.length > 1) {
     let best = -1;
     let at = { r: hubRadius + TRUNK, angle: 0, spread: 0 };
-    ring.forEach((branch, i) => {
-      const next = meeting(branch, ring[(i + 1) % ring.length]);
+    meetings.forEach((next, i) => {
       if (next.spread < MAX_SPREAD && next.r > at.r) {
         best = i;
         at = next;
@@ -100,7 +107,13 @@ function branchesOf(
       leaves: [...extend(a), ...extend(b)],
       radius: 0,
     };
-    ring.splice((best + 1) % ring.length, 1);
+    const gone = (best + 1) % ring.length;
+    ring.splice(gone, 1);
+    meetings.splice(gone, 1);
+    const joined = gone < best ? best - 1 : best;
+    for (const i of [(joined + ring.length - 1) % ring.length, joined]) {
+      meetings[i] = meeting(ring[i], ring[(i + 1) % ring.length]);
+    }
   }
   return new Map(
     ring.flatMap((b) => b.leaves.map(({ id, way }) => [id, way] as const)),
@@ -111,7 +124,7 @@ function branchesOf(
  * The points each relationship passes through, by its id, from source to
  * target. A hub's many lines gather into branches instead of each running
  * straight. Relationships that share their two nodes with another, or join no
- * hub, are left out and run straight.
+ * hub or one with too many, are left out and run straight.
  */
 export function branchRoutes(
   centres: Map<string, Point>,
@@ -136,21 +149,21 @@ export function branchRoutes(
   const degree = (id: string) => neighbours.get(id)?.size ?? 0;
   const radius = (id: string) => (diameters.get(id) ?? 0) / 2;
 
-  const spokes = new Map<string, Array<{ id: string; leaf: string }>>();
+  const own: Array<{ hub: string; id: string; leaf: string }> = [];
   const outward = new Map<string, boolean>();
   for (const { id, source, target } of links) {
     if (source === target || perPair.get(pairOf(source, target)) !== 1)
       continue;
     const out = degree(source) >= degree(target);
     const [hub, leaf] = out ? [source, target] : [target, source];
-    if (degree(hub) < BRANCH_MIN) continue;
+    if (degree(hub) < BRANCH_MIN || degree(hub) > BRANCH_MAX) continue;
     outward.set(id, out);
-    spokes.set(hub, [...(spokes.get(hub) ?? []), { id, leaf }]);
+    own.push({ hub, id, leaf });
   }
 
   const routes = new Map<string, Point[]>();
-  spokes.forEach((own, hub) => {
-    const leaves = own.map(({ id, leaf }) => ({
+  groupBy(own, ({ hub }) => hub).forEach((spokes, hub) => {
+    const leaves = spokes.map(({ id, leaf }) => ({
       id,
       at: centres.get(leaf)!,
       radius: radius(leaf),

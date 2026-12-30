@@ -1,6 +1,6 @@
 import dagre from '@dagrejs/dagre';
 import type { GraphLink, GraphNode } from '../graph/graphData';
-import { branchRoutes } from '../graph/graphBranches';
+import { BRANCH_MAX, branchRoutes } from '../graph/graphBranches';
 import {
   branchEdge,
   carried,
@@ -76,20 +76,42 @@ describe('foldGraph', () => {
     expect(foldGraph(nodes, [], groupOf).stacks).toEqual([]);
   });
 
-  it('names a relationship alike whatever order the results are in', () => {
+  describe('naming relationships', () => {
     const { nodes } = fan(2);
-    const links = ['A', 'B', 'B'].map((type) => ({
-      source: 'repo',
-      target: 'dep-0',
-      type,
-    }));
-    const ids = (of: GraphLink[]) =>
-      new Map(foldGraph(nodes, of, groupOf).links.map((l) => [l.id, l.type]));
-    const before = ids(links);
-    expect(before.size).toBe(3);
-    ids([...links].reverse()).forEach((type, id) =>
-      expect(before.get(id)).toBe(type),
-    );
+    // As a refresh gives them: new objects each time.
+    const result = (ids: Array<number | undefined>) =>
+      ids.map((id, i) => ({
+        source: 'repo',
+        target: 'dep-0',
+        type: 'B',
+        ...(id !== undefined && { id }),
+        properties: { nth: i },
+      }));
+    const named = (links: GraphLink[]) =>
+      foldGraph(nodes, links, groupOf).links.map((l) => l.id);
+
+    it('keeps the name of one with its own id, whatever the order', () => {
+      const before = named(result([1, 2]));
+      expect(new Set(before).size).toBe(2);
+      expect(named(result([2, 1]))).toEqual([...before].reverse());
+    });
+
+    it('never gives a name to another when they have no ids', () => {
+      const links = result([undefined, undefined]);
+      const before = named(links);
+      expect(new Set(before).size).toBe(2);
+      // Folding the same results again changes nothing.
+      expect(named(links)).toEqual(before);
+      for (const id of named(result([undefined, undefined]))) {
+        expect(before).not.toContain(id);
+      }
+    });
+
+    it('does not trust an id that two share', () => {
+      const before = named(result([1, 1]));
+      expect(new Set(before).size).toBe(2);
+      for (const id of named(result([1]))) expect(before).not.toContain(id);
+    });
   });
 
   it('drops links to nodes the graph does not hold', () => {
@@ -271,6 +293,25 @@ describe('branchRoutes', () => {
     );
   });
 
+  it('leaves a hub with too many straight, and the others gathered', () => {
+    const { centres, links, diameters } = spokes(BRANCH_MAX + 1);
+    const small = spokes(30);
+    small.centres.forEach((at, id) => {
+      centres.set(`other-${id}`, { x: at.x + 9000, y: at.y });
+      diameters.set(`other-${id}`, 12);
+    });
+    const others = small.links.map(({ id, target }) => ({
+      id: `other-${id}`,
+      source: 'other-hub',
+      target: `other-${target}`,
+    }));
+    const routes = branchRoutes(centres, diameters, [...links, ...others]);
+    expect(routes.size).toBeGreaterThan(0);
+    expect([...routes.keys()].filter((id) => !id.startsWith('other-'))).toEqual(
+      [],
+    );
+  });
+
   it('ignores points that would turn the arrow back on itself', () => {
     const from = { x: 0, y: 0 };
     const to = { x: 200, y: 0 };
@@ -390,6 +431,7 @@ describe('choosing a layout', () => {
     expect(preferredLayout({ ...fits, layers: 1 }, 640)).toBe('stars');
     expect(preferredLayout({ ...fits, width: 4000 }, 640)).toBe('stars');
     expect(mayLayer(500, 900)).toBe(false);
+    expect(mayLayer(60, 840)).toBe(false);
     expect(mayLayer(5, 0)).toBe(false);
   });
 });

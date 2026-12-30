@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,6 +10,7 @@ import {
 import {
   Box,
   Button,
+  CircularProgress,
   Divider,
   IconButton,
   InputAdornment,
@@ -82,7 +84,6 @@ import GraphDetailSheet, {
   SHEET_PEEK,
   type SheetStop,
 } from './GraphDetailSheet';
-import { branchRoutes } from './graphBranches';
 import {
   applyFocusOpacity,
   applyGroupFocus,
@@ -92,13 +93,12 @@ import {
 } from './graphFocus';
 import {
   DOT_MIN,
-  dotDiameter,
   EDGE_ARROW_LENGTH,
   LABEL_CHAR_WIDTH,
+  lightNodeLabels,
   type LabelSide,
   NODE_LABEL_FONT_SIZE,
   NODE_LABEL_GAP,
-  nodeDegrees,
   placeEdgeLabels,
   placeNodeLabels,
   RELATIONSHIP_LABEL_FONT_SIZE,
@@ -111,22 +111,20 @@ import {
   type DrawnLink,
   foldedNeighbours,
   foldGraph,
+  type FoldedGraph,
   type Folding,
   type GraphLayout,
   type GraphStack,
-  layCards,
-  layCardsDown,
+  groupBy,
   LAYER_GAP,
   type DownRoute,
   NO_FOLDING,
-  mayLayer,
   type Point,
-  preferredLayout,
   type Size,
-  starLayout,
   withFold,
   withOpened,
 } from './graphLayout';
+import { useArrangement } from './useArrangement';
 
 /** Relationship types are mostly capitals, wider than a name's letters. */
 const CAPITAL_WIDTH = 7.5;
@@ -143,8 +141,12 @@ const NEAR_MIN_ZOOM = 0.6;
 const MOVE_MS = 240;
 const EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const DETAIL_WIDTH = 300;
-/** Diameter of a stack among the stars: room for its count. */
-const STACK_DIAMETER = 44;
+/**
+ * Most to draw at once. Past either the page itself is slow, however quickly
+ * the layout is worked out.
+ */
+const DRAW_MAX_NODES = 1500;
+const DRAW_MAX_LINKS = 3000;
 /**
  * Set on the flow's root: what a name is scaled by to hold its size on screen
  * while the chart is zoomed out.
@@ -584,7 +586,16 @@ function RelationshipEdge(props: EdgeProps) {
   );
 }
 
-const nodeTypes = { star: StarNode, card: CardNode };
+/** Focus rebuilds every node's data, but changes it for only a few. */
+const drawnAlike = ({ data: a }: NodeProps, { data: b }: NodeProps) =>
+  Object.keys({ ...a, ...b }).every(
+    // Read by the chart, not by the node.
+    (key) => key === 'focused' || a[key] === b[key],
+  );
+const nodeTypes = {
+  star: memo(StarNode, drawnAlike),
+  card: memo(CardNode, drawnAlike),
+};
 const edgeTypes = { relationship: RelationshipEdge };
 
 // ─── Building the chart ──────────────────────────────────────────────────────
@@ -630,11 +641,9 @@ function drawnNodes(
 function parallels(
   links: DrawnLink[],
 ): Map<string, { index: number; count: number; flip: boolean }> {
-  const pairs = new Map<string, DrawnLink[]>();
-  for (const l of links) {
-    const key = JSON.stringify([l.source, l.target].sort());
-    pairs.set(key, [...(pairs.get(key) ?? []), l]);
-  }
+  const pairs = groupBy(links, (l) =>
+    JSON.stringify([l.source, l.target].sort()),
+  );
   return new Map(
     [...pairs.values()].flatMap((list) =>
       list.map((l, index) => [
@@ -661,7 +670,11 @@ function fanLabels(
     JSON.stringify(['in', l.target, l.type]),
   ];
   for (const l of links) {
-    for (const key of keys(l)) fans.set(key, [...(fans.get(key) ?? []), l.id]);
+    for (const key of keys(l)) {
+      const fan = fans.get(key);
+      if (fan) fan.push(l.id);
+      else fans.set(key, [l.id]);
+    }
   }
   const named = new Map<string, number>();
   for (const l of links) {
@@ -673,6 +686,14 @@ function fanLabels(
   }
   return named;
 }
+
+const EMPTY_FOLD: FoldedGraph = {
+  nodes: [],
+  stacks: [],
+  links: [],
+  stackOf: new Map(),
+};
+const NO_NODES: Drawn[] = [];
 
 const linkLabel = (l: DrawnLink) =>
   l.type && l.count > 1 ? `${l.type} ×${l.count}` : l.type;
@@ -968,6 +989,38 @@ function GraphSearch({
   );
 }
 
+/** Over the chart while the next is worked out, or when it could not be. */
+function GraphStatus({ nodes, failed }: { nodes: number; failed: boolean }) {
+  return (
+    <Panel position="top-center" style={{ margin: 12 }}>
+      <Box
+        role="status"
+        sx={{
+          alignItems: 'center',
+          bgcolor: 'background.paper',
+          border: 1,
+          borderColor: 'divider',
+          borderRadius: 1.5,
+          display: 'flex',
+          gap: 1,
+          px: 1.5,
+          py: 0.75,
+          // Most are ready before anyone would read this.
+          animation: 'graph-status 150ms 250ms backwards',
+          '@keyframes graph-status': { from: { opacity: 0 } },
+        }}
+      >
+        {failed ? null : <CircularProgress size={14} />}
+        <Typography variant="body2">
+          {failed
+            ? 'The graph could not be laid out. Its results are in Table and Raw.'
+            : `Laying out ${nodes.toLocaleString()} nodes…`}
+        </Typography>
+      </Box>
+    </Panel>
+  );
+}
+
 // ─── Canvas ──────────────────────────────────────────────────────────────────
 
 interface GraphCanvasProps {
@@ -1025,44 +1078,67 @@ function Canvas({
       foldGraph(graph.nodes, graph.links, groupOf, folding, phone),
     [graph, groupOf, phone],
   );
-  const folded = useMemo(() => refold(view.folding), [refold, view.folding]);
-  const drawn = useMemo(
-    () => drawnNodes(folded.nodes, folded.stacks, nameOf, groupOf),
-    [folded, nameOf, groupOf],
+  const wantedFold = useMemo(
+    () => refold(view.folding),
+    [refold, view.folding],
   );
+  const tooLarge =
+    wantedFold.nodes.length + wantedFold.stacks.length > DRAW_MAX_NODES ||
+    wantedFold.links.length > DRAW_MAX_LINKS;
+  const maxHeight = phone ? 1600 : fillHeight ? 1050 : 640;
+  const wanted = useMemo(() => {
+    if (tooLarge) return null;
+    const { nodes, stacks, links } = wantedFold;
+    const drawn = drawnNodes(nodes, stacks, nameOf, groupOf);
+    return {
+      of: { graph, folded: wantedFold, drawn },
+      request: {
+        cards: drawn.map(({ id, name, group, members }) => ({
+          id,
+          name,
+          group,
+          members,
+        })),
+        links: links.map(({ id, source, target, type, count }) => ({
+          id,
+          source,
+          target,
+          type,
+          count,
+        })),
+        layout: view.layout,
+        labelled: links.length <= EDGE_LABEL_LIMIT,
+        phone,
+        maxHeight,
+      },
+    };
+  }, [
+    tooLarge,
+    graph,
+    wantedFold,
+    nameOf,
+    groupOf,
+    view.layout,
+    phone,
+    maxHeight,
+  ]);
+  const { settled, pending, failed } = useArrangement(wanted);
+  // What is on screen: until a chart is ready, the last one of these results.
+  const current = settled?.of.graph === graph && !tooLarge ? settled : null;
+  const folded = current?.of.folded ?? EMPTY_FOLD;
+  const drawn = current?.of.drawn ?? NO_NODES;
   const labelled = folded.links.length <= EDGE_LABEL_LIMIT;
-  const layered = useMemo(() => {
-    const wanted =
-      view.layout === 'layers' ||
-      (view.layout === null && mayLayer(drawn.length, folded.links.length));
-    if (!wanted) return null;
-    return phone
-      ? layCardsDown(drawn, folded.links)
-      : { ...layCards(drawn, folded.links, labelled), down: null };
-  }, [view.layout, drawn, folded, labelled, phone]);
-  const layout: GraphLayout =
-    view.layout ??
-    (layered
-      ? preferredLayout(layered, phone ? 1600 : fillHeight ? 1050 : 640)
-      : 'stars');
+  const arrangement = current?.arrangement ?? null;
+  const layout: GraphLayout = arrangement?.layout ?? view.layout ?? 'stars';
 
   const chart = useMemo(() => {
-    const degrees = nodeDegrees(
-      folded.links.map(({ source, target }) => ({ source, target })),
-    );
-    const cards = layout === 'layers' ? layered : null;
-    const diameters = new Map(
-      drawn.map((n) => [
-        n.id,
-        n.members > 0 ? STACK_DIAMETER : dotDiameter(degrees.get(n.id) ?? 0),
-      ]),
-    );
-    const centres = cards?.centres ?? starLayout(diameters, folded.links);
-    const branches =
-      cards || labelled ? null : branchRoutes(centres, diameters, folded.links);
+    if (!arrangement) return { nodes: [], edges: [] };
+    const { centres, degrees, diameters, sizes, routes, down } = arrangement;
+    const cards = sizes !== null;
+    const branches = !cards && routes !== null;
     const sizeOf = (id: string): Size => {
       const d = diameters.get(id) ?? DOT_MIN;
-      return cards?.sizes.get(id) ?? { width: d, height: d };
+      return sizes?.get(id) ?? { width: d, height: d };
     };
     // Tells this chart's nodes from those of the one it replaces.
     const id = {};
@@ -1099,8 +1175,8 @@ function Canvas({
       const bend = parallelBend(place.index, place.count);
       const from = centres.get(l.source)!;
       const to = centres.get(l.target)!;
-      const via = (cards?.routes ?? branches)?.get(l.id);
-      const down = cards?.down?.get(l.id);
+      const via = routes?.get(l.id);
+      const downRoute = down?.get(l.id);
       // Handles are on a card's sides, and at a star's centre.
       const side = (id: string) => (cards ? sizeOf(id).width / 2 : 0);
       return {
@@ -1108,7 +1184,7 @@ function Canvas({
         type: 'relationship',
         source: l.source,
         target: l.target,
-        label: down ? down.label : linkLabel(l),
+        label: downRoute ? downRoute.label : linkLabel(l),
         ariaLabel: `${l.type ?? 'Relationship'} from ${l.source} to ${l.target}`,
         style: {
           stroke: edgeColor,
@@ -1124,13 +1200,13 @@ function Canvas({
           rest: via && branches ? 0.5 : folded.links.length > 150 ? 0.3 : 0.55,
           fromRadius: (diameters.get(l.source) ?? DOT_MIN) / 2,
           toRadius: (diameters.get(l.target) ?? DOT_MIN) / 2,
-          layered: Boolean(cards),
-          down,
+          layered: cards,
+          down: downRoute,
           fromSize: sizeOf(l.source),
           toSize: sizeOf(l.target),
           labelHidden:
-            Boolean(cards) &&
-            !down &&
+            cards &&
+            !downRoute &&
             !(labelled && (named.has(l.id) || l.count > 1)),
           route: via && {
             from: { x: from.x + side(l.source), y: from.y },
@@ -1141,7 +1217,7 @@ function Canvas({
       };
     });
     return { nodes, edges };
-  }, [folded, drawn, layered, layout, types, colorOf, edgeColor, labelled]);
+  }, [arrangement, folded, drawn, types, colorOf, edgeColor, labelled]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(chart.nodes);
   useEffect(() => setNodes(chart.nodes), [chart, setNodes]);
@@ -1165,10 +1241,43 @@ function Canvas({
       .map((n) => String(n.id));
   }, [graph, search, nameOf]);
 
+  // A refresh may leave out what was selected; nothing is then.
+  const selection =
+    view.selected &&
+    (view.selected.kind === 'node'
+      ? nodesById.has(view.selected.id)
+      : wantedFold.links.some((l) => l.id === view.selected?.id))
+      ? view.selected
+      : null;
   const selectedDrawn =
-    view.selected && (folded.stackOf.get(view.selected.id) ?? view.selected.id);
+    selection && (folded.stackOf.get(selection.id) ?? selection.id);
   const focusId = selectedDrawn ?? hovered;
   const zoom = Math.min(1, useStore(zoomStep));
+
+  // Names are placed in screen pixels at the current zoom step, once for
+  // wherever the stars are: focus then moves only the few it lights.
+  const names = useMemo(() => {
+    if (layout === 'layers') return null;
+    const centres = new Map<string, Point>();
+    const diameters = new Map<string, number>();
+    for (const n of nodes) {
+      const d = Number(n.data['diameter'] ?? DOT_MIN);
+      centres.set(n.id, {
+        x: (n.position.x + d / 2) * zoom,
+        y: (n.position.y + d / 2) * zoom,
+      });
+      diameters.set(n.id, d * zoom);
+    }
+    return placeNodeLabels(
+      nodes.map((n) => ({
+        id: n.id,
+        label: String(n.data['label']),
+        degree: Number(n.data['degree']),
+      })),
+      centres,
+      diameters,
+    );
+  }, [nodes, layout, zoom]);
 
   const shown = useMemo(() => {
     let lit: { nodes: Node[]; edges: Edge[] };
@@ -1185,7 +1294,7 @@ function Canvas({
     const quiet =
       lit.edges.filter((e) => e.data?.['focused']).length > FOCUS_LABEL_LIMIT;
 
-    if (layout === 'layers') {
+    if (!names) {
       const lines = lit.edges
         .filter((e) => e.data?.['focused'])
         .map(({ id, source, target, data }) => ({
@@ -1239,26 +1348,10 @@ function Canvas({
 
     // Relationships stop short of the selected star's orbit.
     const orbit = (ORBIT_GAP + 2) / zoom;
-    // Names are placed in screen pixels at the current zoom step.
-    const centres = new Map<string, Point>();
-    const diameters = new Map<string, number>();
-    for (const n of nodes) {
-      const d = Number(n.data['diameter'] ?? DOT_MIN);
-      centres.set(n.id, {
-        x: (n.position.x + d / 2) * zoom,
-        y: (n.position.y + d / 2) * zoom,
-      });
-      diameters.set(n.id, d * zoom);
-    }
-    const names = placeNodeLabels(
-      lit.nodes.map((n) => ({
-        id: n.id,
-        label: String(n.data['label']),
-        degree: Number(n.data['degree']),
-        lit: Boolean(n.data['focused']),
-      })),
-      centres,
-      diameters,
+    const { centres, diameters } = names;
+    const places = lightNodeLabels(
+      names,
+      new Set(lit.nodes.filter((n) => n.data['focused']).map((n) => n.id)),
     );
     const labels = placeEdgeLabels(
       chart.edges.map((e) => ({
@@ -1268,7 +1361,7 @@ function Canvas({
       })),
       centres,
       diameters,
-      [...names.values()].flatMap((n) => (n.box ? [n.box] : [])),
+      [...places.values()].flatMap((n) => (n.box ? [n.box] : [])),
       // Past the limit only what is in focus shows its name, and only a few.
       (i) => labelled || (!quiet && Boolean(lit.edges[i].data?.['focused'])),
     );
@@ -1278,7 +1371,7 @@ function Canvas({
         data: {
           ...n.data,
           selected: n.id === selectedDrawn,
-          labelSide: names.get(n.id)?.side ?? null,
+          labelSide: places.get(n.id)?.side ?? null,
           landmark: Number(n.data['degree']) >= 8,
         },
       })),
@@ -1325,7 +1418,7 @@ function Canvas({
     focusId,
     selectedDrawn,
     folded,
-    layout,
+    names,
     zoom,
     labelled,
     edgeColor,
@@ -1347,7 +1440,7 @@ function Canvas({
     how: 'reveal' | 'centre' | 'frame';
   } | null>(null);
   useEffect(() => {
-    if (!destination) return undefined;
+    if (!destination || pending) return undefined;
     // Once the refit that follows opening a stack, or the resize that follows
     // opening the details, has settled.
     const id = setTimeout(() => {
@@ -1410,6 +1503,7 @@ function Canvas({
     return () => clearTimeout(id);
   }, [
     destination,
+    pending,
     placed,
     panelWidth,
     layout,
@@ -1511,7 +1605,7 @@ function Canvas({
     view.selected?.kind === 'node' ? nodesById.get(view.selected.id) : null;
   const selectedLink =
     view.selected?.kind === 'link'
-      ? folded.links.find((l) => l.id === view.selected?.id)?.original
+      ? wantedFold.links.find((l) => l.id === view.selected?.id)?.original
       : null;
   const connections = useMemo<ConnectionGroup[]>(() => {
     if (!selectedNode) return [];
@@ -1598,6 +1692,48 @@ function Canvas({
       <GraphDetailPanel type={detail.type} data={detail.data} />
     </>
   ) : null;
+
+  const foldStacks =
+    view.folding.open.length + view.folding.split.length > 0
+      ? () =>
+          onViewChange({
+            folding: { ...view.folding, open: [], split: [] },
+            selected: null,
+          })
+      : undefined;
+
+  if (tooLarge) {
+    const count = (n: number) => n.toLocaleString();
+    return (
+      <Box
+        role="status"
+        sx={{
+          alignItems: 'center',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1,
+          justifyContent: 'center',
+          p: 3,
+          textAlign: 'center',
+          ...(fillHeight ? { flex: 1, minHeight: 0 } : { height: 450 }),
+        }}
+      >
+        <Typography variant="body1">
+          {count(wantedFold.nodes.length + wantedFold.stacks.length)} nodes and{' '}
+          {count(wantedFold.links.length)} relationships are too many to draw
+        </Typography>
+        <Typography
+          variant="body2"
+          sx={{ color: 'text.secondary', maxWidth: '52ch' }}
+        >
+          {foldStacks
+            ? 'Fold the stacks again to go back to the graph, or see everything in Table or Raw.'
+            : 'See the results in Table or Raw, or return fewer of them to get a graph.'}
+        </Typography>
+        {foldStacks ? <Button onClick={foldStacks}>Fold stacks</Button> : null}
+      </Box>
+    );
+  }
 
   return (
     <>
@@ -1706,19 +1842,11 @@ function Canvas({
               skip={destination !== null && destination.how !== 'reveal'}
             />
             <GraphControls
-              layout={layout}
+              layout={view.layout ?? layout}
               onLayout={(next) => onViewChange({ layout: next })}
               onFit={fit}
               duration={duration}
-              onFold={
-                view.folding.open.length + view.folding.split.length > 0
-                  ? () =>
-                      onViewChange({
-                        folding: { ...view.folding, open: [], split: [] },
-                        selected: null,
-                      })
-                  : undefined
-              }
+              onFold={foldStacks}
             />
             {mapped ? (
               <MiniMap
@@ -1745,6 +1873,12 @@ function Canvas({
               gap={24}
               size={1.5}
             />
+            {pending || failed ? (
+              <GraphStatus
+                nodes={wantedFold.nodes.length + wantedFold.stacks.length}
+                failed={failed}
+              />
+            ) : null}
           </ReactFlow>
         </Box>
 

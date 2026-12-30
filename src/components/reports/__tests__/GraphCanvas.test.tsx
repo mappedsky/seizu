@@ -1,9 +1,16 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import GraphDetailSheet, {
   settle,
   type SheetStop,
 } from '../graph/GraphDetailSheet';
+import {
+  arrange,
+  type Arrangement,
+  type ArrangeRequest,
+} from '../graph/graphArrange';
+import type { GraphData } from '../graph/graphData';
+import { foldGraph } from '../graph/graphLayout';
 import GraphCanvas, {
   type GraphView,
   INITIAL_VIEW,
@@ -18,11 +25,17 @@ const GRAPH = {
   links: deps.map((id) => ({ source: 'repo', target: id, type: 'REQUIRES' })),
 };
 
-function Harness() {
-  const [view, setView] = useState<GraphView>(INITIAL_VIEW);
+function Harness({
+  graph = GRAPH,
+  initial = INITIAL_VIEW,
+}: {
+  graph?: GraphData;
+  initial?: GraphView;
+}) {
+  const [view, setView] = useState<GraphView>(initial);
   return (
     <GraphCanvas
-      graph={GRAPH}
+      graph={graph}
       nodeLabelKey="label"
       nodeColorByKey="group"
       fillHeight={false}
@@ -176,5 +189,133 @@ describe('GraphCanvas', () => {
     expect(container.querySelector('.react-flow__node-card')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Stars' }));
     expect(container.querySelector('.react-flow__node-star')).toBeTruthy();
+  });
+});
+
+describe('selecting a relationship across a refresh', () => {
+  const parallel = (ids: Array<number | undefined>): GraphData => ({
+    nodes: [
+      { id: 'a', group: 'A' },
+      { id: 'b', group: 'B' },
+    ],
+    links: ids.map((id, i) => ({
+      source: 'a',
+      target: 'b',
+      type: 'USES',
+      ...(id !== undefined && { id }),
+      properties: { note: `note-${id ?? i}` },
+    })),
+  });
+  /** A canvas with the graph's first relationship selected. */
+  const selectFirst = (graph: GraphData) => {
+    const { links } = foldGraph(graph.nodes, graph.links, (n) =>
+      String(n.group),
+    );
+    return (
+      <Harness
+        graph={graph}
+        initial={{
+          ...INITIAL_VIEW,
+          selected: { kind: 'link', id: links[0].id },
+        }}
+      />
+    );
+  };
+
+  it('keeps one with an id, whatever the order', () => {
+    const { rerender } = render(selectFirst(parallel([1, 2])));
+    expect(screen.getByText('note-1')).toBeTruthy();
+    rerender(<Harness graph={parallel([2, 1])} />);
+    expect(screen.getByText('note-1')).toBeTruthy();
+  });
+
+  it('lets go of one without, rather than show another', () => {
+    const { rerender } = render(selectFirst(parallel([undefined, undefined])));
+    expect(screen.getByText('note-0')).toBeTruthy();
+    rerender(<Harness graph={parallel([undefined, undefined])} />);
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+});
+
+describe('a large graph', () => {
+  const chain = (count: number): GraphData => {
+    const ids = Array.from({ length: count }, (_, i) => `n${i}`);
+    return {
+      nodes: ids.map((id) => ({ id, group: 'G' })),
+      links: ids
+        .slice(1)
+        .map((target, i) => ({ source: ids[i], target, type: 'NEXT' })),
+    };
+  };
+
+  class FakeWorker {
+    static made: FakeWorker[] = [];
+    onmessage: ((event: { data: Arrangement }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    request: ArrangeRequest | null = null;
+    stopped = false;
+    constructor() {
+      FakeWorker.made.push(this);
+    }
+    postMessage(request: ArrangeRequest) {
+      this.request = structuredClone(request);
+    }
+    terminate() {
+      this.stopped = true;
+    }
+    answer() {
+      const data = arrange(this.request!);
+      act(() => this.onmessage?.({ data }));
+    }
+  }
+  const RealWorker = globalThis.Worker;
+  beforeEach(() => {
+    FakeWorker.made = [];
+    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  });
+  afterEach(() => {
+    globalThis.Worker = RealWorker;
+  });
+
+  it('is laid out in a worker, and shown when that is done', () => {
+    const { container } = render(<Harness graph={chain(50)} />);
+    expect(screen.getByText('Laying out 50 nodes…')).toBeTruthy();
+    expect(drawn(container)).toEqual([]);
+    FakeWorker.made[0].answer();
+    expect(drawn(container)).toHaveLength(50);
+    expect(screen.queryByText('Laying out 50 nodes…')).toBeNull();
+    expect(FakeWorker.made[0].stopped).toBe(true);
+  });
+
+  it('stops a layout that is no longer wanted', () => {
+    const { container, rerender, unmount } = render(
+      <Harness graph={chain(50)} />,
+    );
+    rerender(<Harness graph={chain(60)} />);
+    expect(FakeWorker.made.map((w) => w.stopped)).toEqual([true, false]);
+    FakeWorker.made[1].answer();
+    expect(drawn(container)).toHaveLength(60);
+
+    // The chart stays while another layout of it is worked out.
+    fireEvent.click(screen.getByRole('button', { name: 'Layers' }));
+    expect(drawn(container)).toHaveLength(60);
+    expect(FakeWorker.made).toHaveLength(3);
+    unmount();
+    expect(FakeWorker.made[2].stopped).toBe(true);
+  });
+
+  it('says so when it could not be laid out', () => {
+    render(<Harness graph={chain(50)} />);
+    act(() => FakeWorker.made[0].onerror?.());
+    expect(screen.getByText(/could not be laid out/)).toBeTruthy();
+  });
+
+  it('is not drawn past what the page can show', () => {
+    const { container } = render(<Harness graph={chain(1600)} />);
+    expect(FakeWorker.made).toEqual([]);
+    expect(container.querySelector('.react-flow')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain(
+      '1,600 nodes and 1,599 relationships are too many to draw',
+    );
   });
 });

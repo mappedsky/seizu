@@ -39,110 +39,176 @@ export function shortNodeLabel(
   return name.length > max ? `${name.slice(0, max - 1)}…` : name;
 }
 
+/** A cell of the grid names are placed on: around the size of a short name. */
+const GRID_WIDTH = 64;
+const GRID_HEIGHT = 24;
+
 /** Best-connected nodes whose name is drawn even over a smaller dot. */
 const LANDMARKS = 6;
 /** Fewest relationships that make a node a landmark. */
 const LANDMARK_DEGREE = 3;
 
+/** Boxes by the cells they touch, so a new one is held to its neighbours only. */
+class BoxGrid {
+  private readonly cells = new Map<
+    number,
+    Array<{ id: string; box: LabelBox }>
+  >();
+
+  /** Calls `visit` for each cell a box touches, until it returns true. */
+  private some(box: LabelBox, visit: (cell: number) => boolean): boolean {
+    const right = Math.floor(box.right / GRID_WIDTH);
+    const bottom = Math.floor(box.bottom / GRID_HEIGHT);
+    for (let x = Math.floor(box.left / GRID_WIDTH); x <= right; x++) {
+      for (let y = Math.floor(box.top / GRID_HEIGHT); y <= bottom; y++) {
+        // Two cells may share a number; what is in them is compared anyway.
+        if (visit(x * 65537 + y)) return true;
+      }
+    }
+    return false;
+  }
+
+  add(id: string, box: LabelBox): void {
+    this.some(box, (cell) => {
+      const held = this.cells.get(cell);
+      if (held) held.push({ id, box });
+      else this.cells.set(cell, [{ id, box }]);
+      return false;
+    });
+  }
+
+  /** Whether a box covers any here, other than `except`'s own. */
+  covers(box: LabelBox, except?: string): boolean {
+    return this.some(box, (cell) =>
+      Boolean(
+        this.cells
+          .get(cell)
+          ?.some((o) => o.id !== except && boxOverlap(box, o.box) > 0),
+      ),
+    );
+  }
+}
+
+/** Where a node's name goes: a side of its dot, or null when none is clear. */
+export interface NamePlace {
+  side: LabelSide | null;
+  box?: LabelBox;
+}
+
+interface Named {
+  id: string;
+  label: string;
+  degree: number;
+}
+
+/** Names placed with nothing lit, and what it takes to light some of them. */
+export interface PlacedNames {
+  places: Map<string, NamePlace>;
+  /** Best connected first. */
+  order: Named[];
+  dots: BoxGrid;
+  centres: Map<string, { x: number; y: number }>;
+  diameters: Map<string, number>;
+}
+
+/** Where a name could go around its dot, best first. */
+function nameCandidates(
+  label: string,
+  c: { x: number; y: number },
+  r: number,
+): Array<{ side: LabelSide; box: LabelBox }> {
+  const width = shortNodeLabel(label).length * NODE_LABEL_CHAR_WIDTH + 4;
+  const half = NODE_LABEL_FONT_SIZE / 2 + 2;
+  const beside = { top: c.y - half, bottom: c.y + half };
+  const across = { left: c.x - width / 2, right: c.x + width / 2 };
+  const right = c.x + r + NODE_LABEL_GAP;
+  const left = c.x - r - NODE_LABEL_GAP;
+  const below = c.y + r + 2;
+  const above = c.y - r - 2;
+  return [
+    { side: 'right', box: { ...beside, left: right, right: right + width } },
+    { side: 'left', box: { ...beside, left: left - width, right: left } },
+    { side: 'below', box: { ...across, top: below, bottom: below + 2 * half } },
+    { side: 'above', box: { ...across, top: above - 2 * half, bottom: above } },
+  ];
+}
+
+/** Places `nodes` in the order given, adding each name's box to `placed`. */
+function placeInOrder(
+  nodes: Named[],
+  { dots, centres, diameters }: Omit<PlacedNames, 'places' | 'order'>,
+  placed: BoxGrid,
+): Map<string, NamePlace> {
+  return new Map(
+    nodes.map((node, rank): [string, NamePlace] => {
+      const c = centres.get(node.id);
+      if (!c) return [node.id, { side: null }];
+      const r = (diameters.get(node.id) ?? DOT_MIN) / 2;
+      const uncovered = nameCandidates(node.label, c, r).filter(
+        ({ box }) => !placed.covers(box),
+      );
+      const clear = uncovered.find(({ box }) => !dots.covers(box, node.id));
+      const landmark = rank < LANDMARKS && node.degree >= LANDMARK_DEGREE;
+      const place = clear ?? (landmark ? uncovered[0] : undefined);
+      if (place) placed.add(node.id, place.box);
+      return [node.id, place ?? { side: null }];
+    }),
+  );
+}
+
 /**
  * Which side of each dot its name goes on, or null when no side is clear.
  * Everything is in screen pixels: names keep their size as the chart zooms, so
- * zooming in clears room for more of them. Lit nodes are placed first, then
- * the best connected. A name never covers another name, nor another dot unless
- * it is a landmark's.
+ * zooming in clears room for more of them. The best connected are placed
+ * first. A name never covers another name, nor another dot unless it is a
+ * landmark's.
  */
 export function placeNodeLabels(
-  nodes: Array<{ id: string; label: string; degree: number; lit?: boolean }>,
+  nodes: Named[],
   centres: Map<string, { x: number; y: number }>,
   diameters: Map<string, number>,
-): Map<string, { side: LabelSide | null; box?: LabelBox }> {
-  const dots: Array<{ id: string; box: LabelBox }> = nodes.flatMap((n) => {
-    const c = centres.get(n.id);
-    const r = (diameters.get(n.id) ?? DOT_MIN) / 2;
-    return c
-      ? [
-          {
-            id: n.id,
-            box: {
-              left: c.x - r,
-              right: c.x + r,
-              top: c.y - r,
-              bottom: c.y + r,
-            },
-          },
-        ]
-      : [];
-  });
-  const placed: LabelBox[] = [];
-  const result = new Map<string, { side: LabelSide | null; box?: LabelBox }>();
-  const order = [...nodes].sort(
-    (a, b) =>
-      Number(b.lit ?? false) - Number(a.lit ?? false) ||
-      b.degree - a.degree ||
-      a.label.length - b.label.length,
-  );
-  for (const [rank, node] of order.entries()) {
-    const c = centres.get(node.id);
-    if (!c) {
-      result.set(node.id, { side: null });
-      continue;
+): PlacedNames {
+  const dots = new BoxGrid();
+  for (const { id } of nodes) {
+    const c = centres.get(id);
+    const r = (diameters.get(id) ?? DOT_MIN) / 2;
+    if (c) {
+      dots.add(id, {
+        left: c.x - r,
+        right: c.x + r,
+        top: c.y - r,
+        bottom: c.y + r,
+      });
     }
-    const r = (diameters.get(node.id) ?? DOT_MIN) / 2;
-    const width = shortNodeLabel(node.label).length * NODE_LABEL_CHAR_WIDTH + 4;
-    const half = NODE_LABEL_FONT_SIZE / 2 + 2;
-    const candidates: Array<[LabelSide, LabelBox]> = [
-      [
-        'right',
-        {
-          left: c.x + r + NODE_LABEL_GAP,
-          right: c.x + r + NODE_LABEL_GAP + width,
-          top: c.y - half,
-          bottom: c.y + half,
-        },
-      ],
-      [
-        'left',
-        {
-          left: c.x - r - NODE_LABEL_GAP - width,
-          right: c.x - r - NODE_LABEL_GAP,
-          top: c.y - half,
-          bottom: c.y + half,
-        },
-      ],
-      [
-        'below',
-        {
-          left: c.x - width / 2,
-          right: c.x + width / 2,
-          top: c.y + r + 2,
-          bottom: c.y + r + 2 + 2 * half,
-        },
-      ],
-      [
-        'above',
-        {
-          left: c.x - width / 2,
-          right: c.x + width / 2,
-          top: c.y - r - 2 - 2 * half,
-          bottom: c.y - r - 2,
-        },
-      ],
-    ];
-    const uncovered = candidates.filter(([, box]) =>
-      placed.every((other) => boxOverlap(box, other) === 0),
-    );
-    const clear = uncovered.find(([, box]) =>
-      dots.every((dot) => dot.id === node.id || boxOverlap(box, dot.box) === 0),
-    );
-    const landmark = rank < LANDMARKS && node.degree >= LANDMARK_DEGREE;
-    const place = clear ?? (landmark ? uncovered[0] : undefined);
-    const chosen: { side: LabelSide | null; box?: LabelBox } = place
-      ? { side: place[0], box: place[1] }
-      : { side: null };
-    if (place) placed.push(place[1]);
-    result.set(node.id, chosen);
   }
-  return result;
+  const order = [...nodes].sort(
+    (a, b) => b.degree - a.degree || a.label.length - b.label.length,
+  );
+  const field = { dots, centres, diameters };
+  return { ...field, order, places: placeInOrder(order, field, new BoxGrid()) };
+}
+
+/**
+ * The same names with some lit. Those are placed first; the rest stay where
+ * they were, and go only where a lit name now is.
+ */
+export function lightNodeLabels(
+  names: PlacedNames,
+  lit: ReadonlySet<string>,
+): Map<string, NamePlace> {
+  if (lit.size === 0) return names.places;
+  const taken = new BoxGrid();
+  const places = placeInOrder(
+    names.order.filter(({ id }) => lit.has(id)),
+    names,
+    taken,
+  );
+  names.places.forEach((place, id) => {
+    if (lit.has(id)) return;
+    const covered = place.box && taken.covers(place.box);
+    places.set(id, covered ? { side: null } : place);
+  });
+  return places;
 }
 
 // The type floor (fontSizeMin), in px: the offset below is arithmetic on it.
@@ -252,7 +318,10 @@ export function placeEdgeLabels(
     const key = pairKey(ends);
     if (!pairOwner.has(key)) pairOwner.set(key, i);
     const type = graphLinks[i].type;
-    if (type) pairLabels.set(key, [...(pairLabels.get(key) ?? []), type]);
+    if (!type) return;
+    const held = pairLabels.get(key);
+    if (held) held.push(type);
+    else pairLabels.set(key, [type]);
   });
   const labelFor = (i: number): string | undefined => {
     const key = pairKey(endpoints[i]);

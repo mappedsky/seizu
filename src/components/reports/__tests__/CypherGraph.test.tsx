@@ -8,6 +8,7 @@ import {
 } from '../graph/graphFocus';
 import {
   dotDiameter,
+  lightNodeLabels,
   placeEdgeLabels,
   placeNodeLabels,
   relationshipLabelTransform,
@@ -583,8 +584,38 @@ describe('placeNodeLabels', () => {
   const centres = (entries: Array<[string, number, number]>) =>
     new Map(entries.map(([id, x, y]) => [id, { x, y }]));
 
+  /** Stars close enough together that most names have to give way. */
+  const crowd = (count: number) => {
+    const ids = Array.from({ length: count }, (_, i) => `n${i}`);
+    return {
+      nodes: ids.map((id, i) => ({ id, label: `name-${i}`, degree: i % 9 })),
+      at: centres(
+        ids.map((id, i) => [
+          id,
+          Math.sqrt(i) * 25 * Math.cos(i * 2.4),
+          Math.sqrt(i) * 25 * Math.sin(i * 2.4),
+        ]),
+      ),
+    };
+  };
+  const noNameCovered = (places: ReturnType<typeof lightNodeLabels>) => {
+    const boxes = [...places.values()].flatMap((p) => p.box ?? []);
+    const pairs = boxes.flatMap((a, i) =>
+      boxes.slice(i + 1).map((other) => [a, other]),
+    );
+    expect(
+      pairs.filter(
+        ([a, o]) =>
+          a.left < o.right &&
+          a.right > o.left &&
+          a.top < o.bottom &&
+          a.bottom > o.top,
+      ),
+    ).toEqual([]);
+  };
+
   it('names every star that has room, to its right first', () => {
-    const placed = placeNodeLabels(
+    const { places: placed } = placeNodeLabels(
       [
         { id: 'a', label: 'FastAPI', degree: 3 },
         { id: 'b', label: 'Report store', degree: 1 },
@@ -601,7 +632,7 @@ describe('placeNodeLabels', () => {
 
   it('lets the less connected name give way in a crowd', () => {
     // The hub places first; the star under its name finds a dot on every side.
-    const placed = placeNodeLabels(
+    const { places: placed } = placeNodeLabels(
       [
         { id: 'hub', label: 'severity-hub', degree: 9 },
         { id: 'leaf', label: 'leaf-node-name', degree: 1 },
@@ -623,7 +654,7 @@ describe('placeNodeLabels', () => {
   });
 
   it('puts a name above or below when both sides are taken', () => {
-    const placed = placeNodeLabels(
+    const { places: placed } = placeNodeLabels(
       [
         { id: 'hub', label: 'severity-hub', degree: 9 },
         { id: 'leaf', label: 'leaf-node-name', degree: 1 },
@@ -642,15 +673,48 @@ describe('placeNodeLabels', () => {
   it('names what is lit before what is better connected', () => {
     const nodes = [
       { id: 'hub', label: 'severity-hub', degree: 2 },
-      { id: 'leaf', label: 'leaf', degree: 1, lit: true },
+      { id: 'leaf', label: 'leaf', degree: 1 },
     ];
     const at = centres([
       ['hub', 0, 0],
       ['leaf', 60, 0],
     ]);
-    expect(placeNodeLabels(nodes, at, new Map()).get('leaf')?.side).toBe(
-      'right',
+    const names = placeNodeLabels(nodes, at, new Map());
+    const lit = lightNodeLabels(names, new Set(['leaf']));
+    expect(lit.get('leaf')?.side).toBe('right');
+  });
+
+  it('leaves the other names where they were when some are lit', () => {
+    const { nodes, at } = crowd(300);
+    const names = placeNodeLabels(nodes, at, new Map());
+    const lit = new Set(['n3', 'n40', 'n200']);
+    const after = lightNodeLabels(names, lit);
+    expect(after.size).toBe(nodes.length);
+    for (const [id, { side }] of after) {
+      if (lit.has(id) || side === null) continue;
+      expect(side).toBe(names.places.get(id)!.side);
+    }
+    noNameCovered(after);
+    expect(lightNodeLabels(names, new Set())).toBe(names.places);
+  });
+
+  it('never covers a name, nor a dot but for a landmark', () => {
+    const { nodes, at } = crowd(300);
+    const { places } = placeNodeLabels(nodes, at, new Map());
+    noNameCovered(places);
+    const named = [...places].filter(([, p]) => p.box);
+    expect(named.length).toBeGreaterThan(20);
+    const covering = named.filter(([id, { box }]) =>
+      [...at].some(
+        ([other, c]) =>
+          other !== id &&
+          box!.left < c.x + 7 &&
+          box!.right > c.x - 7 &&
+          box!.top < c.y + 7 &&
+          box!.bottom > c.y - 7,
+      ),
     );
+    expect(covering.length).toBeLessThanOrEqual(6);
   });
 });
 

@@ -105,7 +105,7 @@ export function foldedNeighbours(
 }
 
 /** `items` by key, without those that have none. */
-function groupBy<T>(
+export function groupBy<T>(
   items: T[],
   keyOf: (item: T) => string | undefined,
 ): Map<string, T[]> {
@@ -118,6 +118,16 @@ function groupBy<T>(
     else groups.set(key, [item]);
   }
   return groups;
+}
+
+const linkSerials = new WeakMap<GraphLink, number>();
+let lastSerial = 0;
+
+/** A number for a relationship object, the same for as long as it is held. */
+function linkSerial(link: GraphLink): number {
+  const serial = linkSerials.get(link) ?? ++lastSerial;
+  linkSerials.set(link, serial);
+  return serial;
 }
 
 /** Sets of nodes of one kind to stack so that a graph fits a phone. */
@@ -168,6 +178,10 @@ function looseSets(
  * `open`. Nodes with no relationships are never folded: nothing says they
  * belong together. Links to nodes the graph does not hold are dropped.
  *
+ * A relationship with an id of its own keeps its drawn id when the results are
+ * refreshed, in any order. One without, or that shares its id with another, is
+ * named for these results alone: nothing says which of the next it is.
+ *
  * `compact` is for a phone: fewer alike make a stack, and if that still leaves
  * more cards than fit, so do nodes of one group with the same kinds of
  * relationship, largest set first, until it does. What folds that way depends on
@@ -182,19 +196,21 @@ export function foldGraph(
 ): FoldedGraph {
   const stackMin = compact ? COMPACT_STACK_MIN : STACK_MIN;
   const known = new Set(nodes.map((n) => String(n.id)));
-  const seen = new Map<string, number>();
+  const keyOf = (link: GraphLink) => {
+    const own = link.neo4j_id ?? link.id;
+    return own === undefined || own === null
+      ? undefined
+      : JSON.stringify([...linkEnds(link), link.type ?? null, own]);
+  };
+  const sharing = groupBy(links, keyOf);
   const drawn: DrawnLink[] = links.flatMap((link) => {
     const [source, target] = linkEnds(link);
     if (!known.has(source) || !known.has(target)) return [];
-    // Named for what it is, not where it came in the results, so a selection
-    // holds when they are refreshed in another order.
-    const own = link.neo4j_id ?? link.id ?? null;
-    const key = JSON.stringify([source, link.type ?? null, target, own]);
-    const nth = seen.get(key) ?? 0;
-    seen.set(key, nth + 1);
+    const key = keyOf(link);
+    const stable = key !== undefined && sharing.get(key)!.length === 1;
     return [
       {
-        id: `edge:${key}${nth > 0 ? `:${nth}` : ''}`,
+        id: stable ? `edge:${key}` : `edge:#${linkSerial(link)}`,
         source,
         target,
         type: link.type,
@@ -224,13 +240,10 @@ export function foldGraph(
 
   for (const fold of folds) {
     const far = foldedNeighbours(fold, drawn);
-    const byGroup = new Map<string, GraphNode[]>();
-    for (const node of nodes) {
+    const byGroup = groupBy(nodes, (node) => {
       const id = String(node.id);
-      if (!far.has(id) || stackOf.has(id)) continue;
-      const group = groupOf(node);
-      byGroup.set(group, [...(byGroup.get(group) ?? []), node]);
-    }
+      return far.has(id) && !stackOf.has(id) ? groupOf(node) : undefined;
+    });
     for (const [group, members] of byGroup) {
       if (members.length < 2) continue;
       stack(
@@ -380,8 +393,8 @@ export interface LayeredLayout {
 }
 
 /**
- * Most work to give dagre, which runs while the page waits: its nodes, and every
- * layer a relationship crosses, since it sets a stand-in on each.
+ * Most work to give dagre: its nodes, and every layer a relationship crosses,
+ * since it sets a stand-in on each.
  */
 const DAGRE_MAX_WORK = 900;
 
@@ -727,12 +740,22 @@ export function layCardsDown(
 
 /** Most nodes worth trying in layers unasked. */
 const LAYERS_MAX_NODES = 120;
+/**
+ * Most relationships worth trying in layers unasked. The lines take room of
+ * their own between the cards, so with more than this the chart is always too
+ * tall, and working that out is slow.
+ */
+const LAYERS_MAX_LINKS = 160;
 /** Widest chart of layers that still reads in one panel. */
 const LAYERS_MAX_WIDTH = 1500;
 
 /** Whether a graph is small enough for layers to be worth working out. */
 export function mayLayer(nodeCount: number, linkCount: number): boolean {
-  return linkCount > 0 && nodeCount <= LAYERS_MAX_NODES;
+  return (
+    linkCount > 0 &&
+    nodeCount <= LAYERS_MAX_NODES &&
+    linkCount <= LAYERS_MAX_LINKS
+  );
 }
 
 /** The layout a graph opens in: layers whenever its cards would be readable. */

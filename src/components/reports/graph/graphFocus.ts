@@ -2,6 +2,10 @@ import type { Edge, Node } from '@xyflow/react';
 
 const DIM_OPACITY = 0.35;
 const FULL_OPACITY = 1;
+/** Most nodes and relationships to fade; more at once stalls the page. */
+const FADE_MAX = 250;
+const fade = (nodes: Node[], edges: Edge[]) =>
+  nodes.length + edges.length > FADE_MAX ? 'none' : 'opacity 0.2s';
 const MATCHED = 'matched';
 const UNMATCHED = 'unmatched';
 /** Lit nodes draw above the relationship plates that may cross them. */
@@ -15,7 +19,7 @@ export function applyFocusOpacity(
   focusedId: string | null,
   edgeColor: string,
 ): { nodes: Node[]; edges: Edge[] } {
-  const transition = 'opacity 0.2s';
+  const transition = fade(nodes, edges);
 
   if (focusedId === null) {
     return {
@@ -137,7 +141,7 @@ export function applyGroupFocus(
   edgeColor: string,
 ): { nodes: Node[]; edges: Edge[] } {
   if (group === null) return applyFocusOpacity(nodes, edges, null, edgeColor);
-  const transition = 'opacity 0.2s';
+  const transition = fade(nodes, edges);
   const inGroup = new Set(
     nodes.filter((n) => n.data?.['group'] === group).map((n) => n.id),
   );
@@ -182,7 +186,7 @@ export function applyTypeFocus(
   edgeColor: string,
 ): { nodes: Node[]; edges: Edge[] } {
   if (type === null) return applyFocusOpacity(nodes, edges, null, edgeColor);
-  const transition = 'opacity 0.2s';
+  const transition = fade(nodes, edges);
   const lit = (e: Edge) => e.data?.['relType'] === type;
   const ends = new Set(edges.filter(lit).flatMap((e) => [e.source, e.target]));
   return {
