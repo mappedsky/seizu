@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The graph panel has two layouts and reads at any size.** Results with a direction open as **Layers** of named cards;
+  larger graphs open as **Stars**, whose names keep their size and multiply as you zoom in. Nodes that differ only in
+  name fold into a stack with its count, **Find a node** searches the graph, and a node's details list what it is
+  connected to, with **Fold** and **Expand** for each relationship. A hub's many lines gather into branches. On a phone,
+  layers run down the page and more is folded, so cards stay readable. The controls that spread nodes apart are gone.
 - **External MCP tool lists are stored in PostgreSQL and refreshed in the background.** Every worker shares them, and
   opening chat refreshes them ahead of the first message, so turns rarely wait for a gateway to list its tools.
   `MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` (now 60, was 0) sets how often an active user's lists are refreshed, and the new
