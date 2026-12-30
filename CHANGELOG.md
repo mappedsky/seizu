@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A chat turn's details are split into Plan, Tool calls and Thinking tabs** (#483). The block opens on the plan, which
+  shows every step's state as the turn works, including steps not started yet, and why a step failed. Each step links to
+  its own tool calls and thinking, and the block's header gives progress when it is closed.
 - **The graph panel has two layouts and reads at any size.** Results with a direction open as **Layers** of named cards;
   larger graphs open as **Stars**, whose names keep their size and multiply as you zoom in. Nodes that differ only in
   name fold into a stack with its count, **Find a node** searches the graph, and a node's details list what it is
@@ -32,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A plan step skipped for budget no longer shows as completed** when a chat is reloaded.
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
   tools of every gateway again each time a turn needed them. Gateways are now asked at the same time, a failing one is
   asked once per stage of a turn, and planning no longer lists everything twice.

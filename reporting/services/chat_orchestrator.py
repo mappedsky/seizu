@@ -802,17 +802,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     if run_errors:
         # Beside the plan, as well as in the finished message's metadata.
         body = f"{body}\n\nPlan diagnostics: " + "; ".join(run_errors)
-    _emit(
-        writer,
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": s["id"], "goal": s["goal"], "depends_on": s["depends_on"]} for s in plan],
-            "body": body,
-        },
-        "plan",
-    )
+    _emit(writer, {**_plan_detail_data(plan), "body": body}, "plan")
     return {
         "plan": plan,
         "step_results": [],
@@ -1483,18 +1473,32 @@ def _materialize(
     logger.info("chat dispatcher: expanded step %s into %d steps", parent["id"], len(children))
 
 
+def _plan_detail_data(plan: list[dict[str, Any]]) -> dict[str, Any]:
+    """The plan as a detail entry, for the live stream and history replay alike.
+
+    A step carries ``status`` only when no ``step`` entry will report it:
+    ``skipped`` never runs, and ``expanded`` is replaced by the steps whose
+    ``parent_id`` names it. Every other state is read from the step's own entry.
+    """
+    steps: list[dict[str, Any]] = []
+    for step in plan:
+        entry: dict[str, Any] = {"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]}
+        if step.get("status") in ("skipped", "expanded"):
+            entry["status"] = step["status"]
+        if step.get("map_parent"):
+            entry["parent_id"] = step["map_parent"]
+        steps.append(entry)
+    return {
+        "kind": "plan",
+        "title": "Plan",
+        "status": "completed",
+        "steps": steps,
+        "body": _plan_summary(plan),
+    }
+
+
 def _emit_plan(writer: Any, plan: list[dict[str, Any]]) -> None:
-    _emit(
-        writer,
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]} for step in plan],
-            "body": _plan_summary(plan),
-        },
-        "plan",
-    )
+    _emit(writer, _plan_detail_data(plan), "plan")
 
 
 async def dispatcher_node(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
@@ -1579,6 +1583,9 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
                     ],
                 )
 
+    if controller is not None and controller.degraded and any(step["status"] == "skipped" for step in plan):
+        _emit_plan(writer, plan)
+
     if controller is not None and controller.finalizing:
         for step in plan:
             if step["status"] in ("pending", "failed"):
@@ -1594,6 +1601,7 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
                         )
                     ],
                 )
+        _emit_plan(writer, plan)
         _refresh_remaining_estimate(controller, plan)
         return {"plan": plan, "step_results": results, "iteration": iteration, **_budget_state(config)}
 
@@ -4258,15 +4266,7 @@ def _terminal_errors(
 def _orchestration_details(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rebuild the orchestration trace for history replay from persisted state."""
     results_by_id = {result["step_id"]: result for result in results}
-    details: list[dict[str, Any]] = [
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]} for step in plan],
-            "body": _plan_summary(plan),
-        }
-    ]
+    details: list[dict[str, Any]] = [_plan_detail_data(plan)]
     for step in plan:
         if step.get("status") == "expanded":
             continue  # replaced by its children, which follow it in the plan
@@ -4276,6 +4276,8 @@ def _orchestration_details(plan: list[dict[str, Any]], results: list[dict[str, A
             step_status = "awaiting"
         elif result.get("blocked") or result.get("execution_error"):
             step_status = "blocked"
+        elif step.get("status") == "skipped":
+            step_status = "skipped"
         else:
             step_status = "completed"
         details.append(

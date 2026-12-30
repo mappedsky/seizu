@@ -25,6 +25,7 @@ Primary code: `reporting/services/chat_turns.py`,
 | [AGT-008](agt/agt-008.md) | An interactive turn is detached from the connection watching it |
 | [AGT-044](agt/agt-044.md) | Thinking is streamed as a detail, and filed by the phase that produced it |
 | [AGT-058](agt/agt-058.md) | Console query generation is one model call, not a headless chat turn |
+| [AGT-066](agt/agt-066.md) | A turn's details open on its plan, with calls and thinking in their own tabs |
 <!-- /decision-index -->
 
 ## Tools, confirmation and elicitation

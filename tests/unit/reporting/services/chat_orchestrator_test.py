@@ -1493,6 +1493,25 @@ def test_orchestration_details_carry_step_hierarchy():
     assert s1_verify["status"] == "completed"
 
 
+def test_plan_detail_names_what_no_step_entry_reports():
+    plan = [
+        _step("s1", "passed"),
+        _step("s2", "expanded", depends_on=["s1"]),
+        {**_step("s2-api", "passed"), "map_parent": "s2"},
+        _step("s3", "skipped"),
+    ]
+    details = chat_orchestrator._orchestration_details(plan, [])
+    steps = {step["id"]: step for step in details[0]["steps"]}
+
+    assert "status" not in steps["s1"]
+    assert steps["s2"]["status"] == "expanded"
+    assert steps["s2-api"]["parent_id"] == "s2"
+    assert steps["s3"]["status"] == "skipped"
+    # A step that never ran must not replay as one that completed.
+    replayed = {d["step_id"]: d["status"] for d in details if d["kind"] == "step"}
+    assert replayed == {"s1": "completed", "s2-api": "completed", "s3": "skipped"}
+
+
 def test_orchestration_details_replay_tool_details_with_children():
     """When a step persisted full tool_details (incl. subagent children), the
     reconstructed trace replays them verbatim instead of name-only — so a reloaded
