@@ -1667,7 +1667,15 @@ async def _handle_delegate(args: dict[str, Any], current_user: CurrentUser | Non
     )
     # Refused before a sandbox is opened, and handed back to the caller, which can
     # drive the approval. The result discloses these tools to it (SBX-023).
-    if approval_only := await _approval_only_tools(current_user, requested_tools):
+    # One deadline covers this lookup and the delegation itself.
+    deadline = asyncio.get_running_loop().time() + settings.SANDBOX_TIMEOUT_SECONDS
+    timed_out = {"error": f"Sandbox task timed out after {settings.SANDBOX_TIMEOUT_SECONDS}s"}
+    try:
+        async with asyncio.timeout_at(deadline):
+            approval_only = await _approval_only_tools(current_user, requested_tools)
+    except TimeoutError:
+        return timed_out
+    if approval_only:
         return {
             "error": (
                 f"Not started: {', '.join(approval_only)} needs the user's approval, which a sandbox agent cannot "
@@ -1852,9 +1860,9 @@ async def _handle_delegate(args: dict[str, Any], current_user: CurrentUser | Non
             return await _agent_over(backend)
 
     try:
-        output = await asyncio.wait_for(_run(), timeout=settings.SANDBOX_TIMEOUT_SECONDS)
+        output = await asyncio.wait_for(_run(), timeout=deadline - asyncio.get_running_loop().time())
     except TimeoutError:
-        return {"error": f"Sandbox task timed out after {settings.SANDBOX_TIMEOUT_SECONDS}s"}
+        return timed_out
     except chat_budget.BudgetExceeded as exc:
         # Expected, not a fault: the step spent its allowance mid-delegation.
         # The generic handler logged this as a crash with a full traceback and

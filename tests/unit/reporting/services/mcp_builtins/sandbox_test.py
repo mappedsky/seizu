@@ -1,5 +1,6 @@
 """Tests for the ``sandbox__delegate`` MCP built-in."""
 
+import asyncio
 import json
 from contextlib import ExitStack, asynccontextmanager
 from types import SimpleNamespace
@@ -909,6 +910,27 @@ async def test_a_delegation_naming_a_gated_tool_is_refused_before_a_sandbox_open
 
     assert result["call_directly"] == ["spaces__create"]
     assert "spaces__create" in result["error"]
+    opened.assert_not_called()
+
+
+async def test_a_slow_tool_listing_counts_against_the_delegation_timeout() -> None:
+    async def slow_listing(*_args: Any, **_kwargs: Any) -> list[Tool]:
+        await asyncio.sleep(30)
+        return []
+
+    opened = MagicMock()
+    with (
+        patch("reporting.settings.SANDBOX_ENABLED", True),
+        patch("reporting.settings.CHAT_LLM_PROVIDER", "anthropic"),
+        patch("reporting.settings.SANDBOX_TIMEOUT_SECONDS", 0.05),
+        patch("reporting.services.mcp_runtime.list_tools_for_user", slow_listing),
+        patch("reporting.services.mcp_builtins.sandbox.open_backend", opened),
+    ):
+        result = await asyncio.wait_for(
+            _handle_delegate({"task": "t", "tools": ["spaces__create"]}, _current_user()), timeout=5
+        )
+
+    assert "timed out" in result["error"]
     opened.assert_not_called()
 
 
