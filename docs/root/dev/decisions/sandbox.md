@@ -33,6 +33,7 @@ Primary code: `reporting/services/mcp_builtins/sandbox.py`,
 | [SBX-020](sbx/sbx-020.md) | Caching a duplicate tool result was built, measured and reverted |
 | [SBX-021](sbx/sbx-021.md) | Bedrock runs the sandbox on AgentCore Runtime, through a protocol Seizu owns and an image it does not build |
 | [SBX-022](sbx/sbx-022.md) | The coding agent runs on Bedrock on a runtime of its own, through polled `exec` commands |
+| [SBX-023](sbx/sbx-023.md) | A delegation that names a gated tool is refused, and the caller gets the tool |
 <!-- /decision-index -->
 
 ```{toctree}

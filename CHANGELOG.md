@@ -35,6 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
   tools of every gateway again each time a turn needed them. Gateways are now asked at the same time, a failing one is
   asked once per stage of a turn, and planning no longer lists everything twice.
+- **Chat no longer gets stuck delegating a change that needs your approval.** The sandbox agent cannot ask for approval,
+  so it could work for minutes without making the change. The assistant now makes that call itself and asks you.
 - **Chat answers show when they finished, not when they began** (#476). An answer still being written shows no time.
 - **`MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` reaches the containers** when it is set in `.env` for the Compose stack.
 

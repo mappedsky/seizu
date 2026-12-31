@@ -885,6 +885,52 @@ async def test_build_seizu_tools_requests_confirmation_gated_excluded() -> None:
     assert list_mock.await_args.kwargs["chat_safe_only"] is True
 
 
+def _gated_listing() -> AsyncMock:
+    """A user who may query the graph, and may create a space with approval."""
+    return AsyncMock(
+        return_value=[
+            Tool(name=name, description=name, input_schema={"type": "object", "properties": {}})
+            for name in ("graph__query", "spaces__create")
+        ]
+    )
+
+
+async def test_a_delegation_naming_a_gated_tool_is_refused_before_a_sandbox_opens() -> None:
+    opened = MagicMock()
+    with (
+        patch("reporting.settings.SANDBOX_ENABLED", True),
+        patch("reporting.settings.CHAT_LLM_PROVIDER", "anthropic"),
+        patch("reporting.services.mcp_runtime.list_tools_for_user", _gated_listing()),
+        patch("reporting.services.mcp_builtins.sandbox.open_backend", opened),
+    ):
+        result = await _handle_delegate(
+            {"task": "create a space", "tools": ["graph__query", "spaces__create"]}, _current_user()
+        )
+
+    assert result["call_directly"] == ["spaces__create"]
+    assert "spaces__create" in result["error"]
+    opened.assert_not_called()
+
+
+async def test_only_a_tool_the_user_could_call_with_approval_is_refused() -> None:
+    from reporting.services.mcp_builtins.sandbox import _approval_only_tools
+
+    with patch("reporting.services.mcp_runtime.list_tools_for_user", _gated_listing()):
+        assert await _approval_only_tools(_current_user(), ["graph__query", "no_such__tool"]) == []
+        assert await _approval_only_tools(_current_user(), []) == []
+
+
+async def test_the_real_catalog_refuses_a_gated_builtin() -> None:
+    from reporting.services.mcp_builtins.sandbox import _approval_only_tools
+
+    with (
+        patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", AsyncMock(return_value=[])),
+        patch("reporting.services.external_mcp.list_tools_for_user", AsyncMock(return_value=[])),
+    ):
+        user = _current_user()
+        assert await _approval_only_tools(user, ["spaces__create", "spaces__list"]) == ["spaces__create"]
+
+
 async def test_build_seizu_tools_bounds_tool_results() -> None:
     """Seizu tools handed to the subagent bound their results (rows/bytes) and
     byte-cap the text, so a huge graph__query result can't blow up the inner model."""

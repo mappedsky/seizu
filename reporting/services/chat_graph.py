@@ -67,6 +67,7 @@ from reporting.services.chat_messages import (
     strip_chat_ui_markers,
     tag_message,
 )
+from reporting.services.mcp_builtins.sandbox import CALL_DIRECTLY_KEY
 from reporting.services.mcp_runtime import ChatBlockReason
 from reporting.services.untrusted import fenced_within
 from reporting.utils.sql import build_database_url
@@ -951,7 +952,7 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
             response = _blocked_tool_call_response(blocked_results)
             break
         if progressive_disclosure:
-            newly_disclosed = _disclosed_tool_names_from_skill_results(results)
+            newly_disclosed = _newly_disclosed_tool_names(results)
             if newly_disclosed:
                 disclosed_tool_names.update(newly_disclosed)
                 if not tools:
@@ -2824,6 +2825,7 @@ async def _run_tool_call(
         request=request,
         content=_idempotent_success_content(request, outcome.text),
         blocked=outcome.blocked,
+        tools_required=_tools_to_call_directly(request, outcome.text),
     )
 
 
@@ -3267,12 +3269,25 @@ def _is_create_action(request: ToolCallRequest) -> bool:
     return action == "create" or action.startswith("create_")
 
 
-def _disclosed_tool_names_from_skill_results(results: list[ToolCallResult]) -> set[str]:
+def _newly_disclosed_tool_names(results: list[ToolCallResult]) -> set[str]:
+    """Tools these results put in reach: a rendered skill's, or a refused delegation's."""
     disclosed: set[str] = set()
     for result in results:
-        if result.request.spec.kind == "skill" and result.blocked is None:
+        if result.blocked is None:
             disclosed.update(result.tools_required)
     return disclosed
+
+
+def _tools_to_call_directly(request: ToolCallRequest, content: str) -> tuple[str, ...]:
+    """The tools a refused ``sandbox__delegate`` told its caller to call itself (SBX-023)."""
+    if request.name != "sandbox__delegate":
+        return ()
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return ()
+    names = data.get(CALL_DIRECTLY_KEY) if isinstance(data, dict) else None
+    return tuple(name for name in names if isinstance(name, str)) if isinstance(names, list) else ()
 
 
 def skill_declared_tool_names(model: Any, tools: list[Tool], declared: frozenset[str]) -> set[str]:
