@@ -2042,79 +2042,25 @@ async def _run_llm_tool_turn_inner(
 
 
 def _strip_reasoning_context(message: AIMessage) -> AIMessage:
-    """Normalize an assistant message before it is reused as model context.
+    """Drop the reasoning from an assistant message that ends a loop.
 
-    LiteLLM surfaces reasoning two ways: ``additional_kwargs["reasoning_content"]``
-    (DeepSeek/OpenAI shape) and injected ``{"type": "thinking"}`` blocks in list
-    content (Anthropic shape). During streaming, chunk-merge concatenates the
-    list-shaped reasoning with the plain-string answer delta into a *mixed* list
-    (thinking dicts plus bare answer-text strings). Some providers reject that
-    when it is re-sent in the tool loop — e.g. DeepSeek's content-list-to-str
-    conversion calls ``.get("text")`` on every element and crashes on a bare str.
-
-    Reasoning is normally a UI-only diagnostic (streamed separately as a thinking
-    detail), but a tool-calling assistant message has to be replayed with its
-    reasoning intact, in whichever shape the provider uses: DeepSeek thinking
-    mode needs the original ``reasoning_content``, and Anthropic extended
-    thinking needs the signed ``thinking_blocks`` -- a tool-use turn replayed
-    without them is rejected outright.
-
-    Therefore: flatten list content back to the plain answer text for every
-    provider, strip reasoning from normal assistant messages, and preserve both
-    reasoning shapes only on assistant tool-call messages.
-
-    **Anthropic + reasoning + tool loops is unverified here.** This deployment
-    runs DeepSeek, so the ``thinking_blocks`` path is written to what litellm
-    reads rather than to an observed failure; verify it against a real Anthropic
-    key before recommending reasoning on Anthropic (AGT-019).
+    A message that calls tools keeps it, because the next call in the loop sends
+    it back: DeepSeek refuses the turn without ``reasoning_content``, and Claude
+    carries on from its signed ``thinking_blocks`` (AGT-067).
     """
-    has_tool_calls = bool(message.tool_calls or message.additional_kwargs.get("tool_calls"))
-    reasoning_content = _chunk_reasoning_delta(message)
-    additional_kwargs = dict(message.additional_kwargs)
-    if has_tool_calls:
-        if reasoning_content:
-            additional_kwargs["reasoning_content"] = reasoning_content
-        # Anthropic's half of the same requirement, and it is *not* the same
-        # field. Extended thinking makes the signed ``thinking`` blocks part of
-        # the assistant turn, and a tool-use turn replayed without them is
-        # rejected -- litellm reads them from this key on the message
-        # (``prompt_templates/factory.py``) and prepends them to the content it
-        # rebuilds. The content list below is flattened to plain text, which
-        # would destroy them and their signatures, so they are kept here where
-        # the flattening cannot reach.
-        blocks = message.additional_kwargs.get("thinking_blocks")
-        if blocks:
-            additional_kwargs["thinking_blocks"] = blocks
-    else:
-        additional_kwargs.pop("reasoning_content", None)
-        # Dropped off a plain answer for the same reason reasoning_content is:
-        # it is a UI diagnostic there, and re-sending it only costs context.
-        additional_kwargs.pop("thinking_blocks", None)
-    message.additional_kwargs = additional_kwargs
-    if isinstance(message.content, list):
-        message.content = message_text(message.content)
+    if not message.tool_calls:
+        message.additional_kwargs = {
+            key: value
+            for key, value in message.additional_kwargs.items()
+            if key not in ("reasoning_content", "thinking_blocks")
+        }
     return message
 
 
 def _chunk_reasoning_delta(chunk: Any) -> str:
     additional_kwargs = getattr(chunk, "additional_kwargs", None)
-    if isinstance(additional_kwargs, dict):
-        reasoning_content = additional_kwargs.get("reasoning_content")
-        if isinstance(reasoning_content, str):
-            return reasoning_content
-    content = getattr(chunk, "content", None)
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") not in ("thinking", "reasoning"):
-                continue
-            text = item.get("text") or item.get("thinking") or item.get("content")
-            if isinstance(text, str):
-                parts.append(text)
-        return "".join(parts)
-    return ""
+    reasoning = additional_kwargs.get("reasoning_content") if isinstance(additional_kwargs, dict) else None
+    return reasoning if isinstance(reasoning, str) else ""
 
 
 _OUTPUT_LIMIT_NOTICE = (
@@ -2147,17 +2093,15 @@ def _effective_finish_reason(
 ) -> str | None:
     """Correct a provider's finish reason against the output cap we requested.
 
-    ``finish_reason`` is the provider's *word* for why generation stopped, and
-    some are wrong: DeepSeek via LiteLLM reports ``stop`` on answers it cut at
-    ``max_tokens``. Everything downstream keys on that word — ``_auto_continue_answer``
-    never resumes and ``_append_output_limit_notice`` adds nothing — so the user
-    silently receives an answer that ends mid-sentence.
+    A backstop for a stream that ends without a reason, or with a wrong one.
+    Everything downstream keys on that word: ``_auto_continue_answer`` resumes
+    and ``_append_output_limit_notice`` warns only on an output limit, so
+    without one the user silently gets an answer that ends mid-sentence.
 
-    The token count is a fact we hold rather than a claim we are told: a turn
-    that emitted its entire allowance was cut off, because a model finishing
-    naturally stops short of the cap. Only usable when we set an explicit cap
-    (otherwise the provider's own default applies and we do not know it) and when
-    usage came from the provider rather than our own estimator.
+    A turn that emitted its entire allowance was cut off, because a model
+    finishing naturally stops short of the cap. Only usable when we set an
+    explicit cap and when usage came from the provider rather than our own
+    estimator.
 
     A model that genuinely ends on the cap's last token is misread as truncated;
     that costs one continuation turn that appends nothing, which the no-progress

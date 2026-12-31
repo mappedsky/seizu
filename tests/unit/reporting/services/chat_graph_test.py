@@ -108,14 +108,10 @@ class _ToolCallingFakeModel:
         yield self.responses[index]
 
 
-def test_chunk_reasoning_delta_reads_both_litellm_reasoning_shapes():
-    # LiteLLM surfaces DeepSeek/OpenAI-shape reasoning in additional_kwargs...
-    kwargs_chunk = AIMessageChunk(content="", additional_kwargs={"reasoning_content": "checked tools"})
-    assert chat_graph._chunk_reasoning_delta(kwargs_chunk) == "checked tools"
-
-    # ...and Anthropic-shape reasoning as an injected thinking content block.
-    thinking_chunk = AIMessageChunk(content=[{"type": "thinking", "thinking": "weighing options"}])
-    assert chat_graph._chunk_reasoning_delta(thinking_chunk) == "weighing options"
+def test_chunk_reasoning_delta_reads_the_reasoning_content():
+    chunk = AIMessageChunk(content="", additional_kwargs={"reasoning_content": "checked tools"})
+    assert chat_graph._chunk_reasoning_delta(chunk) == "checked tools"
+    assert chat_graph._chunk_reasoning_delta(AIMessageChunk(content="answer")) == ""
 
 
 def test_litellm_model_id_namespaces_legacy_provider(mocker):
@@ -137,33 +133,6 @@ def test_provider_prompt_note_uses_the_resolved_stage_model(mocker):
 
     assert "For Claude" in note
     assert "For DeepSeek" not in note
-
-
-def test_strip_reasoning_context_flattens_mixed_list_content_to_text():
-    # Mirrors LiteLLM's streamed+merged shape: thinking dicts concatenated with a
-    # bare answer-text string in one list. This is the shape that crashed
-    # DeepSeek's content-list-to-str conversion when re-sent in the tool loop.
-    message = AIMessage(
-        content=[{"type": "thinking", "thinking": "hidden"}, "Answer."],
-        additional_kwargs={"reasoning_content": "hidden"},
-    )
-    stripped = chat_graph._strip_reasoning_context(message)
-    assert "reasoning_content" not in stripped.additional_kwargs
-    assert stripped.content == "Answer."
-
-
-def test_strip_reasoning_context_preserves_tool_call_reasoning_for_deepseek():
-    message = AIMessage(
-        content=[{"type": "thinking", "thinking": "hidden"}, ""],
-        additional_kwargs={"reasoning_content": "hidden"},
-        tool_calls=[_tool_call("graph__schema", {}, "call_1")],
-    )
-
-    stripped = chat_graph._strip_reasoning_context(message)
-
-    assert stripped.additional_kwargs["reasoning_content"] == "hidden"
-    assert stripped.content == ""
-    assert [call["id"] for call in stripped.tool_calls] == ["call_1"]
 
 
 def test_ai_message_for_tool_results_preserves_reasoning_while_filtering_tool_calls():
@@ -4360,13 +4329,11 @@ def test_add_timestamped_messages_ignores_non_conversation_messages():
 
 
 async def test_a_tool_call_message_keeps_both_reasoning_shapes():
-    """A tool-calling turn is replayed to the provider, and the shape it needs
-    differs: DeepSeek wants `reasoning_content`, Anthropic wants the signed
-    `thinking_blocks`. Flattening the content list would destroy the blocks, so
-    they are kept in additional_kwargs where litellm reads them."""
+    """The next call in the loop sends the message back: DeepSeek needs
+    `reasoning_content` there, and Claude its signed `thinking_blocks`."""
     blocks = [{"type": "thinking", "thinking": "considering", "signature": "sig-abc"}]
     message = AIMessage(
-        content=[{"type": "thinking", "thinking": "considering"}, "the answer"],
+        content="checking",
         tool_calls=[{"name": "t__one", "args": {}, "id": "call_1"}],
         additional_kwargs={"reasoning_content": "considering", "thinking_blocks": blocks},
     )
@@ -4375,7 +4342,6 @@ async def test_a_tool_call_message_keeps_both_reasoning_shapes():
 
     assert result.additional_kwargs["thinking_blocks"] == blocks
     assert result.additional_kwargs["reasoning_content"] == "considering"
-    assert isinstance(result.content, str)
 
 
 async def test_a_plain_answer_drops_both_reasoning_shapes():

@@ -35,11 +35,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   query. Asking again changes the query in the editor. **New query** is now the **+** in the side panel's header.
 - **The chat model libraries are updated**: `langchain-litellm` 0.12.0, `litellm` 1.115.0, `langchain-core` 1.9.6,
   `langgraph` 1.3.6, `openai` 3.76.1 and `mcp` 2.4.1. Existing chats keep working and there is no migration.
+- **No temperature is sent with a call that asks for reasoning.** `CHAT_LLM_TEMPERATURE` still applies to other calls.
 
 ### Fixed
 
 - **Chat sees why a model stopped answering.** The previous `langchain-litellm` dropped the finish reason from streamed
   responses, so an answer cut off at its output limit was recognized only by counting tokens.
+- **Reasoning levels reach newer Claude models as chosen.** At the default output cap, `low` was sent as `high` and every
+  level above it as `xhigh`, so chats on those models thought, and cost, more than their profile said. If you raised or
+  lowered a level to compensate, set it again.
+- **A reasoning level the model does not accept no longer fails the call.** The closest one it accepts is sent, so routing
+  works on OpenAI models that cannot turn reasoning off, such as `gpt-5`.
+- **Claude keeps its reasoning between the tool calls of a turn** instead of starting over after each one.
 - **A plan step skipped for budget no longer shows as completed** when a chat is reloaded.
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
   tools of every gateway again each time a turn needed them. Gateways are now asked at the same time, a failing one is

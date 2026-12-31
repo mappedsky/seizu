@@ -236,32 +236,37 @@ def supports_cache_breakpoints(model: Any) -> bool:
     return "anthropic" in name or "claude" in name
 
 
-def _marked(message: Any) -> Any:
-    """The same message with a cache breakpoint on its text, or unchanged.
+def _as_blocks(message: Any) -> Any:
+    """The same message with string content as one text block.
 
-    Handles both shapes a message reaches us in: plain string content, and
-    content already rewritten into blocks (the sandbox sub-agent normalizes tool
-    results into text blocks before the call, so a string-only version silently
-    marked nothing on the very path that carries most of a turn's tokens).
-
-    An AI message mid-tool-call carries its payload in ``tool_calls`` rather
-    than ``content``, and rewriting those shapes risks more than a cache hit is
-    worth, so it is left alone.
+    Every message of a marked request goes out this way, marked or not. The
+    mark moves on each call, and Claude's thinking is replayed only when what
+    came before it is unchanged, so a message must not switch between a string
+    and a block as the mark passes it (AGT-067). Empty content is left alone: an
+    AI message mid-tool-call carries its payload in ``tool_calls``.
     """
     content = getattr(message, "content", None)
-    if isinstance(content, str):
-        if not content.strip():
-            return message
-        return message.model_copy(
-            update={"content": [{"type": "text", "text": content, "cache_control": _CACHE_CONTROL}]}
-        )
-    if isinstance(content, list) and content:
-        blocks = [dict(block) if isinstance(block, dict) else block for block in content]
-        for block in reversed(blocks):
-            if isinstance(block, dict) and block.get("type") == "text":
-                block["cache_control"] = _CACHE_CONTROL
-                return message.model_copy(update={"content": blocks})
+    if not isinstance(content, str) or not content.strip():
+        return message
+    return message.model_copy(update={"content": [{"type": "text", "text": content}]})
+
+
+def _marked(message: Any) -> Any:
+    """The same message with a cache breakpoint on its last text block, or unchanged."""
+    content = getattr(message, "content", None)
+    if not isinstance(content, list):
+        return message
+    blocks = [dict(block) if isinstance(block, dict) else block for block in content]
+    for block in reversed(blocks):
+        if isinstance(block, dict) and block.get("type") == "text":
+            block["cache_control"] = _CACHE_CONTROL
+            return message.model_copy(update={"content": blocks})
     return message
+
+
+def _with_marks(messages: list[Any], marks: set[int]) -> list[Any]:
+    blocks = [_as_blocks(message) for message in messages]
+    return [_marked(message) if index in marks else message for index, message in enumerate(blocks)]
 
 
 def with_message_cache_breakpoints(model: Any, messages: list[Any]) -> list[Any]:
@@ -280,8 +285,7 @@ def with_message_cache_breakpoints(model: Any, messages: list[Any]) -> list[Any]
     """
     if not supports_cache_breakpoints(model) or not messages:
         return messages
-    last = len(messages) - 1
-    return [_marked(message) if index == last else message for index, message in enumerate(messages)]
+    return _with_marks(messages, {len(messages) - 1})
 
 
 def with_cache_breakpoints(model: Any, system_prompt: str, messages: list[Any]) -> tuple[Any, list[Any]]:
@@ -316,8 +320,7 @@ def with_cache_breakpoints(model: Any, system_prompt: str, messages: list[Any]) 
             if index > 0:
                 marks.add(index - 1)
             break
-    marked = [_marked(message) if index in marks else message for index, message in enumerate(messages)]
-    return system_content, marked
+    return system_content, _with_marks(messages, marks)
 
 
 # Bounded, and hashes only -- never prompt content. Keyed by caller-supplied
