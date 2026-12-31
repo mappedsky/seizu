@@ -437,6 +437,58 @@ async def test_a_step_that_can_never_run_is_reported_live_as_it_is_on_reload(moc
     assert live["data"] in chat_orchestrator._orchestration_details(update["plan"], update["step_results"])
 
 
+async def test_a_step_behind_a_rejected_last_retry_is_reported(mocker):
+    """The verifier routes straight to synthesis once retries run out."""
+    mocker.patch("reporting.settings.CHAT_ORCHESTRATOR_MAX_ITERATIONS", 0)
+    model = _OrchestratorFakeModel(
+        plan_steps=[
+            _PlannedStep(id="s1", goal="never passes", success_criteria="impossible"),
+            _PlannedStep(id="s2", goal="needs it", depends_on=["s1"], success_criteria="any"),
+        ],
+        verdict_passed=False,
+        stream_text="best effort summary",
+    )
+    _patch_common(mocker, model)
+
+    chunks = await _run_graph(model, "thread-orch-unreachable")
+
+    (entry,) = [chunk["data"] for chunk in chunks if chunk["kind"] == "detail" and chunk["id"] == "step-s2"]
+    assert entry["status"] == "blocked"
+    assert "depends on s1 (failed)" in entry["body"]
+
+
+async def test_a_step_behind_a_denied_approval_is_reported_live_and_on_reload(mocker):
+    """A denial also skips the dispatcher's own sweep."""
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([], _ConfirmResolution("abort", "That action is not approved.")),
+    )
+    model = _OrchestratorFakeModel(stream_text="It was denied.")
+    mocker.patch("reporting.services.chat_orchestrator.get_chat_model", return_value=model)
+    events: list[dict[str, Any]] = []
+    mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=events.append)
+    resumed = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"]), _step("s3", "pending")],
+        [{"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True}],
+        0,
+        _user(),
+        "thread",
+        events.append,
+    )
+    state = {**resumed, "messages": [HumanMessage(content="go")]}
+    assert chat_orchestrator.route_from_dispatcher(state) == "synthesizer"
+
+    update = await chat_orchestrator.synthesizer_node(state, {"configurable": {}})
+
+    live = {event["id"]: event["data"] for event in events if event["kind"] == "detail"}
+    assert "depends on s1 (failed)" in live["step-s2"]["body"]
+    # Nothing blocked this one, so it must not claim that something did.
+    assert live["step-s3"]["body"] == "Step never ran: the run ended before it could start."
+    saved = update["messages"][-1].response_metadata["seizu_details"]
+    assert live["step-s2"] in saved and live["step-s3"] in saved
+
+
 def test_steps_in_flight_are_not_mistaken_for_unreachable_ones():
     plan = [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"])]
     assert chat_orchestrator._fail_unreachable_steps(plan, []) == []

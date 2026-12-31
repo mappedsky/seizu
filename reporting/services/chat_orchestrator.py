@@ -1660,13 +1660,7 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
 
     runnable = _runnable_steps(plan)
     if not runnable:
-        pending = {step["id"] for step in plan if step["status"] == "pending"}
-        results = _fail_unreachable_steps(plan, results)
-        results_by_id = {result["step_id"]: result for result in results}
-        for step in plan:
-            # No worker reports these, so their failure is announced here.
-            if step["id"] in pending and step["status"] == "failed":
-                _emit(writer, _step_detail_data(step, results_by_id[step["id"]]), _step_detail_id(str(step["id"])))
+        results = _report_unreachable_steps(writer, plan, results)
         _refresh_remaining_estimate(controller, plan)
         return {
             "plan": plan,
@@ -2498,10 +2492,23 @@ def _dependency_satisfied(dep: dict[str, Any] | None, plan: list[dict[str, Any]]
     return bool(children) and all(child.get("status") == "passed" for child in children)
 
 
+def _report_unreachable_steps(
+    writer: Any, plan: list[dict[str, Any]], results: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fail the steps that will never run, and emit them: no worker reports these."""
+    pending = {step["id"] for step in plan if step["status"] == "pending"}
+    results = _fail_unreachable_steps(plan, results)
+    results_by_id = {result["step_id"]: result for result in results}
+    for step in plan:
+        if step["id"] in pending and step["status"] == "failed":
+            _emit(writer, _step_detail_data(step, results_by_id[step["id"]]), _step_detail_id(str(step["id"])))
+    return results
+
+
 def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Record why a step that will never run never ran.
 
-    Called when nothing is runnable and nothing is in flight: each remaining
+    Called when nothing is in flight and nothing more will run: each remaining
     pending step is failed with the dependency that stopped short, so it reaches
     ``_terminal_errors`` instead of vanishing from the plan the synthesizer
     answers from (AGT-020).
@@ -2516,14 +2523,14 @@ def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, 
         unmet = [
             f"{dep} ({by_id[dep]['status']})" if dep in by_id else f"{dep} (unknown step)"
             for dep in (step.get("depends_on") or [])
-            if by_id.get(dep, {}).get("status") != "passed"
+            if not _dependency_satisfied(by_id.get(dep), plan)
         ]
         step["status"] = "failed"
         step["no_retry"] = True
         reason = (
             "Step never ran: it depends on " + ", ".join(unmet) + ", which did not complete."
             if unmet
-            else "Step never ran: nothing in the plan could make it runnable."
+            else "Step never ran: the run ended before it could start."
         )
         prior = next((result for result in results if result["step_id"] == step["id"]), None)
         results = _merge_results(
@@ -3880,10 +3887,12 @@ def route_from_verifier(state: ChatState) -> str:
 
 async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     """Integrate step results into the final, streamed answer."""
-    plan = state.get("plan") or []
-    results = state.get("step_results") or []
-    user_text = _last_user_request(state["messages"])
     writer = get_stream_writer()
+    # Every route ends here, including those that skip the dispatcher: a last
+    # retry rejected, or an approval denied.
+    plan = [dict(step) for step in state.get("plan") or []]
+    results = _report_unreachable_steps(writer, plan, list(state.get("step_results") or []))
+    user_text = _last_user_request(state["messages"])
     controller = _budget_controller(config)
     model = get_chat_model("synthesizer", economy=bool(controller and controller.degraded))
 
