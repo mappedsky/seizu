@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -415,6 +416,91 @@ def test_unreachable_steps_are_failed_rather_than_left_pending():
     by_id = {result["step_id"]: result for result in results}
     assert "s2 (failed)" in by_id["s3"]["execution_error"]
     assert by_id["s2"]["output"] == "half a result"  # untouched
+
+
+async def test_a_step_that_can_never_run_is_reported_live_as_it_is_on_reload(mocker):
+    events: list[dict[str, Any]] = []
+    mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=events.append)
+    plan = [_step("s1", "failed", no_retry=True), _step("s2", "pending", depends_on=["s1"])]
+    state = {
+        "messages": [HumanMessage(content="go")],
+        "plan": plan,
+        "step_results": [{"step_id": "s1", "output": "", "verified": False, "verify_reason": "No."}],
+    }
+
+    update = await chat_orchestrator._dispatch_batch_traced(state, {"configurable": {"current_user": _user()}})
+
+    (live,) = [event for event in events if event["data"]["kind"] == "step"]
+    assert live["id"] == "step-s2"
+    assert live["data"]["status"] == "blocked"
+    assert "depends on s1 (failed)" in live["data"]["body"]
+    assert live["data"] in chat_orchestrator._orchestration_details(update["plan"], update["step_results"])
+
+
+async def test_a_step_behind_a_rejected_last_retry_is_reported(mocker):
+    """The verifier routes straight to synthesis once retries run out."""
+    mocker.patch("reporting.settings.CHAT_ORCHESTRATOR_MAX_ITERATIONS", 0)
+    model = _OrchestratorFakeModel(
+        plan_steps=[
+            _PlannedStep(id="s1", goal="never passes", success_criteria="impossible"),
+            _PlannedStep(id="s2", goal="needs it", depends_on=["s1"], success_criteria="any"),
+        ],
+        verdict_passed=False,
+        stream_text="best effort summary",
+    )
+    _patch_common(mocker, model)
+
+    chunks = await _run_graph(model, "thread-orch-unreachable")
+
+    (entry,) = [chunk["data"] for chunk in chunks if chunk["kind"] == "detail" and chunk["id"] == "step-s2"]
+    assert entry["status"] == "blocked"
+    assert "depends on s1 (failed)" in entry["body"]
+
+
+async def test_a_step_behind_a_denied_approval_is_reported_live_and_on_reload(mocker):
+    """A denial also skips the dispatcher's own sweep."""
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([], _ConfirmResolution("abort", "That action is not approved.")),
+    )
+    model = _OrchestratorFakeModel(stream_text="It was denied.")
+    mocker.patch("reporting.services.chat_orchestrator.get_chat_model", return_value=model)
+    events: list[dict[str, Any]] = []
+    mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=events.append)
+    resumed = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"]), _step("s3", "pending")],
+        [{"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True}],
+        0,
+        _user(),
+        "thread",
+        events.append,
+    )
+    state = {**resumed, "messages": [HumanMessage(content="go")]}
+    assert chat_orchestrator.route_from_dispatcher(state) == "synthesizer"
+
+    update = await chat_orchestrator.synthesizer_node(state, {"configurable": {}})
+
+    live = {event["id"]: event["data"] for event in events if event["kind"] == "detail"}
+    assert "depends on s1 (failed)" in live["step-s2"]["body"]
+    # Nothing blocked this one, so it must not claim that something did.
+    assert live["step-s3"]["body"] == "Step never ran: the run ended before it could start."
+    saved = update["messages"][-1].response_metadata["seizu_details"]
+    assert live["step-s2"] in saved and live["step-s3"] in saved
+
+
+def test_a_retry_that_never_starts_keeps_the_verdict_on_the_attempt_that_did():
+    plan = [_step("s1", "pending")]
+    rejected = {"step_id": "s1", "output": "half", "verified": False, "verify_reason": "Two are missing."}
+    shown_live = chat_orchestrator._verify_detail_data(plan[0], rejected)
+
+    events: list[dict[str, Any]] = []
+    results = chat_orchestrator._report_unreachable_steps(events.append, plan, [rejected])
+
+    assert results[0]["verify_reason"] == "Two are missing."
+    assert events[0]["data"]["body"] == "The retry never ran: the run ended before it could start."
+    replayed = chat_orchestrator._orchestration_details(plan, results)
+    assert shown_live in replayed and events[0]["data"] in replayed
 
 
 def test_steps_in_flight_are_not_mistaken_for_unreachable_ones():
@@ -1555,6 +1641,47 @@ def test_orchestration_details_carry_step_hierarchy():
     assert s1_verify["status"] == "completed"
 
 
+def test_plan_detail_names_what_no_step_entry_reports():
+    plan = [
+        _step("s1", "passed"),
+        _step("s2", "expanded", depends_on=["s1"]),
+        {**_step("s2-api", "passed"), "map_parent": "s2"},
+        _step("s3", "skipped"),
+    ]
+    details = chat_orchestrator._orchestration_details(plan, [])
+    steps = {step["id"]: step for step in details[0]["steps"]}
+
+    assert "status" not in steps["s1"]
+    assert steps["s2"]["status"] == "expanded"
+    assert steps["s2-api"]["parent_id"] == "s2"
+    assert steps["s3"]["status"] == "skipped"
+    # A step that never ran must not replay as one that completed.
+    replayed = {d["step_id"]: d["status"] for d in details if d["kind"] == "step"}
+    assert replayed == {"s1": "completed", "s2-api": "completed", "s3": "skipped"}
+
+
+def test_orchestration_details_leave_out_steps_that_never_started():
+    plan = [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"])]
+    results = [{"step_id": "s1", "awaiting_confirmation": True}]
+    details = chat_orchestrator._orchestration_details(plan, results)
+
+    assert [step["id"] for step in details[0]["steps"]] == ["s1", "s2"]
+    assert [(d["step_id"], d["status"]) for d in details if d["kind"] == "step"] == [("s1", "awaiting")]
+
+
+def test_a_retry_supersedes_the_verdict_before_it():
+    events: list[dict[str, Any]] = []
+    results = [
+        {"step_id": "s1", "verified": False, "verify_reason": "incomplete"},
+        {"step_id": "s2", "verified": True, "verify_reason": "ok"},
+    ]
+    chat_orchestrator._emit_superseded_verdicts(events.append, [_step("s1"), _step("s2"), _step("s3")], results)
+
+    assert [(event["id"], event["data"]["status"], event["data"]["body"]) for event in events] == [
+        ("verify-s1", "superseded", "incomplete")
+    ]
+
+
 def test_orchestration_details_replay_tool_details_with_children():
     """When a step persisted full tool_details (incl. subagent children), the
     reconstructed trace replays them verbatim instead of name-only — so a reloaded
@@ -1853,8 +1980,9 @@ async def test_persistently_failing_step_terminates_within_iteration_budget(mock
     # being rejected for *different* reasons.
     streamed = "".join(chunk["content"] for chunk in chunks if chunk["kind"] == "token")
     assert "best effort summary" in streamed
-    verify_details = [c for c in chunks if c["kind"] == "detail" and c["data"]["kind"] == "verify"]
-    assert len(verify_details) == 2  # initial + one retry, then the repeat is terminal
+    verdicts = [c["data"]["status"] for c in chunks if c["kind"] == "detail" and c["data"]["kind"] == "verify"]
+    # Initial + one retry, which supersedes the first; then the repeat is terminal.
+    assert verdicts == ["blocked", "superseded", "blocked"]
 
 
 # --- Confirmation pause / resume (Phase 4) ------------------------------------
@@ -1899,6 +2027,78 @@ async def test_resume_awaiting_steps_runs_approved_action(mocker):
     assert result["confirmation_executed"] is True
 
 
+def _parked_call(detail_id: str, confirmation_id: str) -> dict[str, Any]:
+    return {
+        "kind": "tool",
+        "title": "Tool: spaces__create",
+        "status": "awaiting",
+        "detail_id": detail_id,
+        "confirmation_id": confirmation_id,
+        "arguments": '{"name": "x"}',
+        "body": json.dumps({"confirmation_id": confirmation_id}),
+        "step_id": "s1",
+    }
+
+
+def _parked_step(*details: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True, "tool_details": list(details)},
+    ]
+
+
+@pytest.mark.parametrize("stored_id", [True, False])
+async def test_an_approved_call_keeps_one_entry_live_and_on_reload(mocker, stored_id):
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([object()], _ConfirmResolution("run")),
+    )
+    outcome = {"kind": "tool", "title": "Tool: spaces__create", "confirmation_id": "c1", "status": "completed"}
+    mocker.patch(
+        "reporting.services.chat_orchestrator._execute_confirmations",
+        new_callable=AsyncMock,
+        return_value=([("spaces__create", "made")], [], [{**outcome, "body": "made"}]),
+    )
+    parked = _parked_call("call_1", "c1")
+    if not stored_id:
+        del parked["confirmation_id"]  # parked before entries carried it
+    results = _parked_step(parked, _parked_call("call_2", "c2"))
+
+    events: list[dict[str, Any]] = []
+    out = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting")], results, 0, _user(), "thread", events.append
+    )
+
+    live = {event["id"]: event["data"] for event in events if event["data"]["kind"] == "tool"}
+    assert live["call_1"]["status"] == "completed" and live["call_1"]["body"] == "made"
+    assert live["call_1"]["arguments"] == '{"name": "x"}'
+    # The other approved call was already claimed elsewhere, so it closes too.
+    assert live["call_2"]["status"] == "blocked"
+    replayed = chat_orchestrator._orchestration_details(out["plan"], out["step_results"])
+    assert [d for d in replayed if d["kind"] == "tool"] == [live["call_1"], live["call_2"]]
+
+
+async def test_an_approved_call_that_wants_input_is_still_waiting(mocker):
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([object()], _ConfirmResolution("run")),
+    )
+    asks = {"kind": "tool", "title": "t", "confirmation_id": "c1", "status": "blocked", "elicitation_ids": ["e1"]}
+    mocker.patch(
+        "reporting.services.chat_orchestrator._execute_confirmations",
+        new_callable=AsyncMock,
+        return_value=([], [], [{**asks, "body": "{}"}]),
+    )
+
+    out = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting")], _parked_step(_parked_call("call_1", "c1")), 0, _user(), "thread", lambda _d: None
+    )
+
+    (detail,) = out["step_results"][0]["tool_details"]
+    assert (detail["detail_id"], detail["status"], detail["elicitation_ids"]) == ("call_1", "awaiting", ["e1"])
+
+
 async def test_verify_step_auto_passes_executed_confirmation():
     # A step whose approved action executed must pass without re-judging the raw
     # tool output (and without a model call), so it is never retried.
@@ -1932,9 +2132,21 @@ async def test_resume_awaiting_steps_aborts_on_denied(mocker):
         return_value=([], _ConfirmResolution("abort", "That action is not approved, so Seizu did not run it.")),
     )
     plan = [_step("s1", "awaiting")]
-    results = [{"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True}]
+    results = _parked_step(_parked_call("call_1", "c1"))
 
-    out = await chat_orchestrator._resume_awaiting_steps(plan, results, 0, _user(), "thread", lambda _d: None)
+    events: list[dict[str, Any]] = []
+    out = await chat_orchestrator._resume_awaiting_steps(plan, results, 0, _user(), "thread", events.append)
+
+    # The step's own entry settles too, live and on replay, rather than waiting on.
+    assert events[-1]["id"] == "step-s1"
+    assert events[-1]["data"]["status"] == "blocked"
+    assert "not approved" in events[-1]["data"]["body"]
+    replayed = chat_orchestrator._orchestration_details(out["plan"], out["step_results"])
+    assert next(d for d in replayed if d["kind"] == "step")["status"] == "blocked"
+    # So does the call it declined.
+    call = next(event for event in events if event["id"] == "call_1")["data"]
+    assert call["status"] == "blocked" and "not approved" in call["body"]
+    assert call in replayed
 
     step = out["plan"][0]
     assert step["status"] == "failed"
@@ -1993,6 +2205,10 @@ async def test_confirmation_pause_then_resume_completes(mocker):
 
     streamed2 = "".join(chunk["content"] for chunk in chunks2 if chunk["kind"] == "token")
     assert "done after approval" in streamed2
+    # The resumed turn is a new message, so it shows the plan it continues.
+    details2 = [(chunk["id"], chunk["data"].get("status")) for chunk in chunks2 if chunk["kind"] == "detail"]
+    assert details2[0][0] == "plan"
+    assert [status for detail_id, status in details2 if detail_id == "step-s1"] == ["awaiting", "completed"]
     worker.assert_not_called()  # the resumed step is not re-run by a worker
     state2 = await graph.aget_state({"configurable": {"thread_id": "t-pause"}})
     assert state2.values.get("plan") == []  # cleared after synthesis

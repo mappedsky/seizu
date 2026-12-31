@@ -23,9 +23,9 @@ import ForumIcon from '@mui/icons-material/Forum';
 import HistoryIcon from '@mui/icons-material/History';
 import PersonIcon from '@mui/icons-material/Person';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import SmartToyIcon from '@mui/icons-material/SmartToy';
 import ConfirmDeleteDialog from 'src/components/ConfirmDeleteDialog';
 import ConstellationSpinner from 'src/components/ConstellationSpinner';
+import SeizuGlyph from 'src/components/SeizuGlyph';
 import ListPageHeader from 'src/components/ListPageHeader';
 import ListViewState from 'src/components/ListViewState';
 import RowMenu, { RowMenuAction } from 'src/components/RowMenu';
@@ -144,7 +144,7 @@ function RunMessage({ message }: { message: ScheduledChatTranscriptMessage }) {
         {message.role === 'user' ? (
           <PersonIcon fontSize="small" />
         ) : (
-          <SmartToyIcon fontSize="small" />
+          <SeizuGlyph />
         )}
         <Typography variant="caption">
           {message.role === 'user' ? 'Prompt' : 'Assistant'}

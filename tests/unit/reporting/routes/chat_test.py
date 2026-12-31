@@ -681,7 +681,16 @@ def test_history_message_metadata_keeps_orchestration_detail_kinds():
             "response_metadata": {
                 "seizu_details": [
                     {"kind": "routing", "title": "Routing", "status": "completed", "route": "orchestrate"},
-                    {"kind": "plan", "title": "Plan", "status": "completed"},
+                    {
+                        "kind": "plan",
+                        "title": "Plan",
+                        "status": "completed",
+                        "steps": [
+                            {"id": "s1", "goal": "gather", "depends_on": [], "internal": "dropped"},
+                            {"id": "s2", "goal": "sum up", "depends_on": ["s1", 3], "status": "skipped"},
+                            {"goal": "no id"},
+                        ],
+                    },
                     {"kind": "step", "title": "Step: gather", "status": "completed", "step_id": "s1"},
                     {
                         "kind": "tool",
@@ -702,6 +711,11 @@ def test_history_message_metadata_keeps_orchestration_detail_kinds():
     assert [d["kind"] for d in details] == ["routing", "plan", "step", "tool", "verify"]
     # step_id and route survive so the UI can rebuild the hierarchy on reload.
     assert details[0]["route"] == "orchestrate"
+    # So does the plan itself, which is what progress is read against.
+    assert details[1]["steps"] == [
+        {"id": "s1", "goal": "gather", "depends_on": []},
+        {"id": "s2", "goal": "sum up", "depends_on": ["s1"], "status": "skipped"},
+    ]
     assert details[2]["step_id"] == "s1"
     assert details[3]["step_id"] == "s1"
 

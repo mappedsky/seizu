@@ -76,6 +76,7 @@ from reporting.services.chat_graph import (
     _client_thread_id_from_config,
     _collect_confirmations_to_run,
     _confirmation_batch_id_for_requests,
+    _confirmation_id_from_content,
     _current_user_from_config,
     _execute_confirmations,
     _internal_action_transcript_leaked,
@@ -713,6 +714,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     # here was left by a turn the user is resuming on purpose -- ``router_node``
     # has already discarded an abandoned one.
     if _has_pending_plan(state):
+        _emit_retained_trace(get_stream_writer(), state.get("plan") or [], state.get("step_results") or [])
         return {}
 
     # The skill and tool listings below ask for the same external inventory (AGT-038).
@@ -816,17 +818,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     if run_errors:
         # Beside the plan, as well as in the finished message's metadata.
         body = f"{body}\n\nPlan diagnostics: " + "; ".join(run_errors)
-    _emit(
-        writer,
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": s["id"], "goal": s["goal"], "depends_on": s["depends_on"]} for s in plan],
-            "body": body,
-        },
-        "plan",
-    )
+    _emit(writer, {**_plan_detail_data(plan), "body": body}, "plan")
     return {
         "plan": plan,
         "step_results": [],
@@ -1497,18 +1489,63 @@ def _materialize(
     logger.info("chat dispatcher: expanded step %s into %d steps", parent["id"], len(children))
 
 
+def _plan_detail_data(plan: list[dict[str, Any]]) -> dict[str, Any]:
+    """The plan as a detail entry, for the live stream and history replay alike.
+
+    A step carries ``status`` only when no ``step`` entry will report it:
+    ``skipped`` never runs, and ``expanded`` is replaced by the steps whose
+    ``parent_id`` names it. Every other state is read from the step's own entry.
+    """
+    steps: list[dict[str, Any]] = []
+    for step in plan:
+        entry: dict[str, Any] = {"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]}
+        if step.get("status") in ("skipped", "expanded"):
+            entry["status"] = step["status"]
+        if step.get("map_parent"):
+            entry["parent_id"] = step["map_parent"]
+        steps.append(entry)
+    return {
+        "kind": "plan",
+        "title": "Plan",
+        "status": "completed",
+        "steps": steps,
+        "body": _plan_summary(plan),
+    }
+
+
 def _emit_plan(writer: Any, plan: list[dict[str, Any]]) -> None:
-    _emit(
-        writer,
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]} for step in plan],
-            "body": _plan_summary(plan),
-        },
-        "plan",
-    )
+    _emit(writer, _plan_detail_data(plan), "plan")
+
+
+def _emit_retained_trace(writer: Any, plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """Show a resumed plan as it stood, since resuming opens a new message."""
+    for detail in _orchestration_details(plan, results):
+        _emit(writer, detail, _stable_detail_id(detail))
+
+
+def _stable_detail_id(detail: dict[str, Any]) -> str | None:
+    """The id a replayed entry streams under, so later states of it replace it."""
+    kind, step_id = detail.get("kind"), str(detail.get("step_id") or "")
+    if kind == "plan":
+        return "plan"
+    if kind == "step":
+        return _step_detail_id(step_id)
+    if kind == "verify":
+        return _verify_detail_id(step_id)
+    return cast(str | None, detail.get("detail_id"))
+
+
+def _emit_superseded_verdicts(writer: Any, batch: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """Mark a retried step's last verdict as belonging to the attempt before."""
+    results_by_id = {result["step_id"]: result for result in results}
+    for step in batch:
+        result = results_by_id.get(step["id"], {})
+        if result.get("verified") is False:
+            _emit(
+                writer,
+                {**_verify_detail_data(step, result), "status": "superseded"},
+                _verify_detail_id(str(step["id"])),
+            )
 
 
 async def dispatcher_node(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
@@ -1593,6 +1630,9 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
                     ],
                 )
 
+    if controller is not None and controller.degraded and any(step["status"] == "skipped" for step in plan):
+        _emit_plan(writer, plan)
+
     if controller is not None and controller.finalizing:
         for step in plan:
             if step["status"] in ("pending", "failed"):
@@ -1608,6 +1648,7 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
                         )
                     ],
                 )
+        _emit_plan(writer, plan)
         _refresh_remaining_estimate(controller, plan)
         return {"plan": plan, "step_results": results, "iteration": iteration, **_budget_state(config)}
 
@@ -1633,7 +1674,7 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
 
     runnable = _runnable_steps(plan)
     if not runnable:
-        results = _fail_unreachable_steps(plan, results)
+        results = _report_unreachable_steps(writer, plan, results)
         _refresh_remaining_estimate(controller, plan)
         return {
             "plan": plan,
@@ -1644,6 +1685,7 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
         }
 
     batch = runnable[: max(1, settings.CHAT_ORCHESTRATOR_MAX_PARALLEL)]
+    _emit_superseded_verdicts(writer, batch, results)
     for step in batch:
         step["status"] = "ran"
 
@@ -2277,6 +2319,45 @@ def _settle_resumed_detail(result: dict[str, Any], detail: dict[str, Any]) -> di
     return detail
 
 
+def _awaited_confirmation(detail: dict[str, Any]) -> str | None:
+    """The confirmation a call's entry is still waiting on, if it is waiting on one."""
+    if detail.get("status") != "awaiting" or detail.get("elicitation_ids"):
+        return None
+    # Entries parked before they carried the id still have it in their body.
+    return detail.get("confirmation_id") or _confirmation_id_from_content(str(detail.get("body") or ""))
+
+
+def _settle_confirmed_call(
+    step: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Fold an approved call's outcome into the entry that was waiting for it.
+
+    The entry keeps its id and arguments, so the live row changes in place and a
+    reload shows the outcome. Returns the entries to emit.
+    """
+    details: list[dict[str, Any]] = result.setdefault("tool_details", [])
+    confirmation_id = outcome.get("confirmation_id")
+    settled: dict[str, Any] = {key: outcome[key] for key in ("body", "elicitation_ids") if key in outcome}
+    # The approved call may stop again, for input the external server wants.
+    settled["status"] = "awaiting" if outcome.get("elicitation_ids") else outcome["status"]
+    matched = [detail for detail in details if confirmation_id and _awaited_confirmation(detail) == confirmation_id]
+    if not matched:
+        matched = [{**outcome, "step_id": str(step["id"]), "detail_id": f"confirmation-{confirmation_id}"}]
+        details.extend(matched)
+    for detail in matched:
+        detail.update(settled)
+    return matched
+
+
+def _settle_unrun_calls(step: dict[str, Any], result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Close the entries of calls that will never run, once their step is settled."""
+    reason = result.get("verify_reason") if step["status"] == "failed" else None
+    closed = [detail for detail in result.get("tool_details") or [] if _awaited_confirmation(detail)]
+    for detail in closed:
+        detail.update(status="blocked", body=reason or "Seizu did not run this action.")
+    return closed
+
+
 async def _resume_awaiting_steps(
     plan: list[dict[str, Any]],
     results: list[dict[str, Any]],
@@ -2294,9 +2375,8 @@ async def _resume_awaiting_steps(
     checked confirmation helpers from ``chat_graph`` so resume rules cannot drift.
     """
     results_by_id = {result["step_id"]: result for result in results}
-    for step in plan:
-        if step["status"] != "awaiting":
-            continue
+    parked = [step for step in plan if step["status"] == "awaiting"]
+    for step in parked:
         result = results_by_id.setdefault(step["id"], {"step_id": step["id"]})
         if result.get("awaiting_elicitation") and current_user is not None:
             from reporting.services import chat_elicitations
@@ -2351,7 +2431,8 @@ async def _resume_awaiting_steps(
         if resolution.kind == "run":
             outcomes, errors, detail_events = await _execute_confirmations(to_run, current_user)
             for detail_data in detail_events:
-                _emit(writer, detail_data)
+                for settled in _settle_confirmed_call(step, result, detail_data):
+                    _emit(writer, settled, settled.get("detail_id"))
             elicitation_ids = [
                 detail["elicitation_ids"][0] for detail in detail_events if detail.get("elicitation_ids")
             ]
@@ -2387,18 +2468,13 @@ async def _resume_awaiting_steps(
             step["no_retry"] = True
             result["verify_reason"] = resolution.message
 
+    for step in parked:
+        result = results_by_id[step["id"]]
+        if step["status"] != "awaiting":
+            for closed in _settle_unrun_calls(step, result):
+                _emit(writer, closed, closed.get("detail_id"))
+        _emit(writer, _step_detail_data(step, result), _step_detail_id(str(step["id"])))
     return {"plan": plan, "step_results": list(results_by_id.values()), "iteration": iteration}
-
-
-def _confirmation_id_from_content(content: str) -> str | None:
-    try:
-        data = json.loads(content)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if isinstance(data, dict):
-        confirmation_id = data.get("confirmation_id")
-        return confirmation_id if isinstance(confirmation_id, str) else None
-    return None
 
 
 def _runnable_steps(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2430,10 +2506,23 @@ def _dependency_satisfied(dep: dict[str, Any] | None, plan: list[dict[str, Any]]
     return bool(children) and all(child.get("status") == "passed" for child in children)
 
 
+def _report_unreachable_steps(
+    writer: Any, plan: list[dict[str, Any]], results: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Fail the steps that will never run, and emit them: no worker reports these."""
+    pending = {step["id"] for step in plan if step["status"] == "pending"}
+    results = _fail_unreachable_steps(plan, results)
+    results_by_id = {result["step_id"]: result for result in results}
+    for step in plan:
+        if step["id"] in pending and step["status"] == "failed":
+            _emit(writer, _step_detail_data(step, results_by_id[step["id"]]), _step_detail_id(str(step["id"])))
+    return results
+
+
 def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Record why a step that will never run never ran.
 
-    Called when nothing is runnable and nothing is in flight: each remaining
+    Called when nothing is in flight and nothing more will run: each remaining
     pending step is failed with the dependency that stopped short, so it reaches
     ``_terminal_errors`` instead of vanishing from the plan the synthesizer
     answers from (AGT-020).
@@ -2448,16 +2537,20 @@ def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, 
         unmet = [
             f"{dep} ({by_id[dep]['status']})" if dep in by_id else f"{dep} (unknown step)"
             for dep in (step.get("depends_on") or [])
-            if by_id.get(dep, {}).get("status") != "passed"
+            if not _dependency_satisfied(by_id.get(dep), plan)
         ]
         step["status"] = "failed"
         step["no_retry"] = True
-        reason = (
-            "Step never ran: it depends on " + ", ".join(unmet) + ", which did not complete."
-            if unmet
-            else "Step never ran: nothing in the plan could make it runnable."
-        )
         prior = next((result for result in results if result["step_id"] == step["id"]), None)
+        # Judged once already, so it is only the retry that never ran, and the
+        # verdict it was given still stands.
+        judged = prior is not None and "verified" in prior
+        subject = "The retry" if judged else "Step"
+        reason = (
+            f"{subject} never ran: it depends on " + ", ".join(unmet) + ", which did not complete."
+            if unmet
+            else f"{subject} never ran: the run ended before it could start."
+        )
         results = _merge_results(
             results,
             [
@@ -2470,7 +2563,7 @@ def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, 
                     # (AGT-012).
                     **(prior or {}),
                     "execution_error": reason,
-                    "verify_reason": reason,
+                    **({} if judged else {"verify_reason": reason}),
                 }
             ],
         )
@@ -3606,17 +3699,7 @@ async def verifier_node(state: ChatState, config: RunnableConfig) -> dict[str, A
         step["status"] = "passed" if passed else "failed"
         result["verified"] = passed
         result["verify_reason"] = reason
-        _emit(
-            writer,
-            {
-                "kind": "verify",
-                "title": f"Verify: {step['goal']}",
-                "status": "completed" if passed else "blocked",
-                "step_id": str(step["id"]),
-                "body": reason,
-            },
-            _verify_detail_id(str(step["id"])),
-        )
+        _emit(writer, _verify_detail_data(step, result), _verify_detail_id(str(step["id"])))
     _refresh_remaining_estimate(_budget_controller(config), plan)
     return {"plan": plan, "step_results": results, **_budget_state(config)}
 
@@ -3822,10 +3905,12 @@ def route_from_verifier(state: ChatState) -> str:
 
 async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     """Integrate step results into the final, streamed answer."""
-    plan = state.get("plan") or []
-    results = state.get("step_results") or []
-    user_text = _last_user_request(state["messages"])
     writer = get_stream_writer()
+    # Every route ends here, including those that skip the dispatcher: a last
+    # retry rejected, or an approval denied.
+    plan = [dict(step) for step in state.get("plan") or []]
+    results = _report_unreachable_steps(writer, plan, list(state.get("step_results") or []))
+    user_text = _last_user_request(state["messages"])
     controller = _budget_controller(config)
     model = get_chat_model("synthesizer", economy=bool(controller and controller.degraded))
 
@@ -4269,38 +4354,52 @@ def _terminal_errors(
     return list(dict.fromkeys(errors))[:20]
 
 
+def _step_detail_data(step: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """A step's entry, read from where the plan and its result stand."""
+    failed = step.get("status") == "failed"
+    if not failed and (result.get("awaiting_confirmation") or result.get("awaiting_elicitation")):
+        status = "awaiting"
+    elif result.get("blocked") or result.get("execution_error") or (failed and "verified" not in result):
+        # A failure no verdict explains, such as a denied action.
+        status = "blocked"
+    elif step.get("status") == "skipped":
+        status = "skipped"
+    else:
+        status = "completed"
+    body = result.get("execution_error") or result.get("output", "")
+    if failed and "verified" not in result:
+        body = result.get("verify_reason") or body
+    return {
+        "kind": "step",
+        "title": f"Step: {step['goal']}",
+        "status": status,
+        "step_id": str(step["id"]),
+        "body": _truncate_text(str(body), 6000),
+    }
+
+
+def _verify_detail_data(step: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "verify",
+        "title": f"Verify: {step['goal']}",
+        "status": "completed" if result.get("verified") else "blocked",
+        "step_id": str(step["id"]),
+        "body": result.get("verify_reason", ""),
+    }
+
+
 def _orchestration_details(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rebuild the orchestration trace for history replay from persisted state."""
     results_by_id = {result["step_id"]: result for result in results}
-    details: list[dict[str, Any]] = [
-        {
-            "kind": "plan",
-            "title": "Plan",
-            "status": "completed",
-            "steps": [{"id": step["id"], "goal": step["goal"], "depends_on": step["depends_on"]} for step in plan],
-            "body": _plan_summary(plan),
-        }
-    ]
+    details: list[dict[str, Any]] = [_plan_detail_data(plan)]
     for step in plan:
         if step.get("status") == "expanded":
             continue  # replaced by its children, which follow it in the plan
+        if step.get("status") == "pending" and step["id"] not in results_by_id:
+            continue  # never started: the plan entry lists it, and nothing else to report
         step_id = str(step["id"])
         result = results_by_id.get(step["id"], {})
-        if result.get("awaiting_confirmation") or result.get("awaiting_elicitation"):
-            step_status = "awaiting"
-        elif result.get("blocked") or result.get("execution_error"):
-            step_status = "blocked"
-        else:
-            step_status = "completed"
-        details.append(
-            {
-                "kind": "step",
-                "title": f"Step: {step['goal']}",
-                "status": step_status,
-                "step_id": step_id,
-                "body": _truncate_text(str(result.get("execution_error") or result.get("output", "")), 6000),
-            }
-        )
+        details.append(_step_detail_data(step, result))
         # Prefer the full per-call trace (args/output and nested subagent children)
         # so a reloaded turn matches what streamed live; the entries already carry
         # step_id. Fall back to name-only for results persisted before tool_details.
@@ -4313,15 +4412,7 @@ def _orchestration_details(plan: list[dict[str, Any]], results: list[dict[str, A
                     {"kind": "tool", "title": f"Tool: {tool_name}", "status": "completed", "step_id": step_id}
                 )
         if "verified" in result:
-            details.append(
-                {
-                    "kind": "verify",
-                    "title": f"Verify: {step['goal']}",
-                    "status": "completed" if result.get("verified") else "blocked",
-                    "step_id": step_id,
-                    "body": result.get("verify_reason", ""),
-                }
-            )
+            details.append(_verify_detail_data(step, result))
     return details
 
 

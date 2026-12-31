@@ -156,7 +156,13 @@ Conversations are grouped into sessions listed in the chat sidebar; sessions can
 
 Every turn is timestamped when it is persisted. Assistant replies show the time beside their copy button; hovering your own message reveals its time and a copy button of its own. Messages persisted before timestamps were recorded simply show no time.
 
-Each assistant turn opens with a details block showing its thinking and tool calls (arguments and output). It is open by default and moves only when you click it; thinking appears while the model is still reasoning and is expanded, while a tool call starts collapsed. An orchestrated turn nests each step's thinking, tool calls and verification under that step. A plan step's thinking is shown live only — a reloaded turn replays its plan, calls and results, not the reasoning behind them — and a model that returns structured output natively exposes no thinking to show. Replies cut off by the output-token limit are auto-continued server-side and stitched into one response (bounded by `CHAT_LLM_MAX_CONTINUATIONS`); a manual **Continue response** action covers the rest.
+Each assistant turn opens with a **Details** block, whose header says how far the turn has got (**2 of 5 steps done, now on step 3**). It is open by default, and only your clicks open, close or change it. It has three tabs:
+
+- **Plan**, shown first, lists every step with its state: done, running, being checked, failed or not started. A failed step says why; open a step for its result and the check it was held to. A simple question has no plan, so the tab shows a single **Answer directly** row.
+- **Tool calls** lists each call under the step that made it. Open a call for its arguments and output.
+- **Thinking** shows the model's reasoning under the same steps, as it arrives. It is the place to look when a turn goes in circles or lacks a tool it needs.
+
+The **tool calls** and **Thinking** links on a step go straight to that step's entries. A plan step's thinking is shown live only — a reloaded turn replays its plan, calls and results, not the reasoning behind them — and a model that returns structured output natively exposes no thinking to show. Replies cut off by the output-token limit are auto-continued server-side and stitched into one response (bounded by `CHAT_LLM_MAX_CONTINUATIONS`); a manual **Continue response** action covers the rest.
 
 Sessions created by scheduled chats are excluded from the sidebar and are read-only; see [scheduled chats](chat-schedules.md).
 
