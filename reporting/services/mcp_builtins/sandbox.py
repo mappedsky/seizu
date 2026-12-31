@@ -66,6 +66,9 @@ GROUP = "sandbox"
 _SANDBOX_BUDGET_PHASE = "sandbox_subagent"
 
 
+#: Where a refused delegation names the tools its caller must call itself.
+CALL_DIRECTLY_KEY = "call_directly"
+
 _INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -92,7 +95,8 @@ _INPUT_SCHEMA: dict[str, Any] = {
                 "sub-agent instead of leaving it to work out which tool to use, "
                 "and keeps the rest out of its context. It can still search for "
                 "others if the task turns out to need them. Omit when the task "
-                "only processes data you are already passing in."
+                "only processes data you are already passing in. A tool that needs "
+                "the user's approval is refused here: call it yourself instead."
             ),
         },
     },
@@ -491,6 +495,26 @@ def _bound_tool_names(
     bound = {name for name in _core_tool_names() if name in names}
     asked = {name for name in (requested or []) if name in names}
     return bound | asked | {name for name in (disclosed or frozenset()) if name in names}
+
+
+async def _approval_only_tools(current_user: CurrentUser | None, requested: list[str]) -> list[str]:
+    """Which of the *requested* tools this user may call, but only with approval.
+
+    A name that is not a tool of theirs at all is left out, as it is when the
+    sub-agent's tools are bound.
+    """
+    if current_user is None or not requested:
+        return []
+    from reporting.services import mcp_runtime
+
+    tools = await mcp_runtime.list_tools_for_user(
+        current_user,
+        gate_permission=Permission.CHAT_TOOLS_CALL,
+        chat_safe_only=True,
+        include_chat_only=False,
+    )
+    asked = set(requested)
+    return sorted(tool.name for tool in tools if tool.name in asked and mcp_runtime.always_needs_approval(tool))
 
 
 _PROFILE_SAMPLE_ROWS = 20
@@ -947,7 +971,8 @@ def _skill_discovery_tools(
                 )
             return (
                 f"[unknown tool {name!r}. Call it directly if it is already in your tool list, "
-                "or use find_seizu_skills to find a skill that provides what you need.]"
+                "or use find_seizu_skills to find a skill that provides what you need. A tool that needs the "
+                "user's approval is never available here: report the change instead.]"
             )
         try:
             arguments = json.loads(arguments_json or "{}")
@@ -1020,7 +1045,8 @@ def _discovery_tools(undiscovered: list[Any], invoke: Any) -> list[Any]:
         if name not in by_name:
             return (
                 f"[unknown tool {name!r}. Call it directly if it is already in your tool list, "
-                "or use find_seizu_tools to see what else is available.]"
+                "or use find_seizu_tools to see what else is available. A tool that needs the user's approval "
+                "is never available here: report the change instead.]"
             )
         try:
             arguments = json.loads(arguments_json or "{}")
@@ -1428,6 +1454,10 @@ What the data looks like:
   listed to you as already saved are really there: read one instead of fetching its data \
   again. If a listed file turns out to be missing, fetch what you need and say so.
 __DISCOVERY__
+- Tools that need the user's approval, which is most that create, change or delete something \
+  in Seizu or a connected service, are never available to you, and no search, skill or query \
+  will provide one. If the task needs one, do the rest, then stop and report the change that \
+  is left and the exact values for it. The agent that called you can make it.
 
 How to work:
 - Query once, save what you get, and compute over it. Repeating a query to see more of it \
@@ -1635,6 +1665,25 @@ async def _handle_delegate(args: dict[str, Any], current_user: CurrentUser | Non
     requested_tools = (
         [str(name).strip() for name in raw_tools if str(name).strip()] if isinstance(raw_tools, list) else []
     )
+    # Refused before a sandbox is opened, and handed back to the caller, which can
+    # drive the approval. The result discloses these tools to it (SBX-023).
+    # One deadline covers this lookup and the delegation itself.
+    deadline = asyncio.get_running_loop().time() + settings.SANDBOX_TIMEOUT_SECONDS
+    timed_out = {"error": f"Sandbox task timed out after {settings.SANDBOX_TIMEOUT_SECONDS}s"}
+    try:
+        async with asyncio.timeout_at(deadline):
+            approval_only = await _approval_only_tools(current_user, requested_tools)
+    except TimeoutError:
+        return timed_out
+    if approval_only:
+        return {
+            "error": (
+                f"Not started: {', '.join(approval_only)} needs the user's approval, which a sandbox agent cannot "
+                "ask for. Call it directly yourself; it is now in your tools. Delegate only the work that does not "
+                "need it, leaving it out of `tools`."
+            ),
+            CALL_DIRECTLY_KEY: approval_only,
+        }
     disclosed = current_disclosed_tools()
 
     # Each delegation runs a fresh subagent that knows nothing of the previous
@@ -1811,9 +1860,9 @@ async def _handle_delegate(args: dict[str, Any], current_user: CurrentUser | Non
             return await _agent_over(backend)
 
     try:
-        output = await asyncio.wait_for(_run(), timeout=settings.SANDBOX_TIMEOUT_SECONDS)
+        output = await asyncio.wait_for(_run(), timeout=deadline - asyncio.get_running_loop().time())
     except TimeoutError:
-        return {"error": f"Sandbox task timed out after {settings.SANDBOX_TIMEOUT_SECONDS}s"}
+        return timed_out
     except chat_budget.BudgetExceeded as exc:
         # Expected, not a fault: the step spent its allowance mid-delegation.
         # The generic handler logged this as a crash with a full traceback and
@@ -2194,7 +2243,9 @@ def _delegate_description() -> str:
         "outputs. Use this when the task involves iterative computation, data transformation, chart or file "
         "generation, or scripting that cannot be expressed as a single MCP tool call. Direct the sub-agent: say what "
         "to produce, name the tools the task needs in `tools`, and name any already-saved file it should read rather "
-        "than re-fetching. It plans its own steps, so the less it has to infer, the less it spends."
+        "than re-fetching. It plans its own steps, so the less it has to infer, the less it spends. It cannot call "
+        "a tool that needs the user's approval, which is most that create, change or delete something in Seizu or a "
+        "connected service: call those directly, outside a delegation."
     )
     core = [name for name in (_s.SANDBOX_CORE_TOOLS or ()) if name]
     if core:

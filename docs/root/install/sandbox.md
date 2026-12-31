@@ -115,7 +115,8 @@ no confirmation prompt.
 
 The sandbox can call read-only tools on the user's behalf, but never
 confirmation-gated mutating ones: those stay with the chat assistant, where you
-approve them interactively.
+approve them interactively. If the assistant tries to delegate work that names
+one, the delegation is refused and the assistant makes the call itself.
 
 **Which tools it gets.** By default every delegation is given the read-only
 graph tools (`SANDBOX_CORE_TOOLS`), plus whatever the conversation has already

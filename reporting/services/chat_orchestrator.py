@@ -78,7 +78,6 @@ from reporting.services.chat_graph import (
     _confirmation_batch_id_for_requests,
     _confirmation_id_from_content,
     _current_user_from_config,
-    _disclosed_tool_names_from_skill_results,
     _execute_confirmations,
     _internal_action_transcript_leaked,
     _invoke_structured_output,
@@ -88,6 +87,7 @@ from reporting.services.chat_graph import (
     _list_chat_tools,
     _llm_tool_name,
     _mcp_tool_specs,
+    _newly_disclosed_tool_names,
     _resume_confirmation_id,
     _run_llm_tool_turn,
     _run_tool_call_batch,
@@ -262,7 +262,11 @@ _PLANNER_PROMPT = (
     " independent unless a real data dependency exists, so they can run in"
     " parallel. Mark each step priority as required, supporting, or optional,"
     " and complexity as small, medium, or large. Do not invent tools or mark a"
-    " live-data step as answer.\n"
+    " live-data step as answer."
+    " A sandbox delegation cannot call a tool that needs the user's approval,"
+    " which is most that create, change or delete something. Never plan such a"
+    " change as a sandbox__delegate step: use the tool that makes it as the"
+    " step's required_action.\n"
     "**Fetching many things is one step; investigating each of them is a mapped"
     " step. Decide which before you write either.**\n"
     "- When the per-item work is the same query or tool call with a different"
@@ -724,6 +728,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     # tools (tools the model can always reach without a skill unlock, e.g.
     # sandbox__delegate) so it can plan their use from the start.
     available_tools_for_capability: list[chat_graph.Tool] = []
+    approval_tools: list[str] = []
     if settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE:
         capability_tools = None
         # Plus whatever earlier turns unlocked. A tool a skill disclosed on a
@@ -733,9 +738,13 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
         # either plans around it or names it from memory without knowing it is
         # real.
         _visible_names = mcp_builtins.always_disclosed_tool_names() | set(state.get("disclosed_tools") or [])
-        if _visible_names:
-            _all_tools = await _list_chat_tools(current_user)
-            available_tools_for_capability = [t for t in _all_tools if t.name in _visible_names]
+        _all_tools = await _list_chat_tools(current_user)
+        available_tools_for_capability = [t for t in _all_tools if t.name in _visible_names]
+        # Names only: enough to plan the change as that tool, which discloses it
+        # to the step (SBX-023, AGT-002).
+        approval_tools = sorted(
+            t.name for t in _all_tools if t.name not in _visible_names and mcp_runtime.always_needs_approval(t)
+        )
     else:
         capability_tools = await _list_chat_tools(current_user)
     capability = build_capability_context(
@@ -748,6 +757,11 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
         for_planner=True,
     )
     planner_system = f"{_PLANNER_PROMPT}\n\n{capability}" if capability else _PLANNER_PROMPT
+    if approval_tools:
+        planner_system += (
+            "\n\nTools that need the user's approval, listed by name only. A step may use one as its"
+            f" required_action: {', '.join(approval_tools)}"
+        )
     # The planner is where a re-fetch becomes a step, so it is the earliest
     # point at which knowing the data already exists changes anything. It runs
     # in its own node with no ambient ledger, so this reads the thread's stored
@@ -3312,10 +3326,10 @@ async def _run_worker_step(
                 f"step-{step_id}",
             )
             break
-        # Surface any tools a rendered skill just disclosed so the next turn can
-        # call them. Looked up from the full worker tool universe, not re-fetched;
+        # Surface any tools a rendered skill or a refused delegation just
+        # disclosed so the next turn can call them. Looked up from the full worker tool universe, not re-fetched;
         # the names also propagate to dependent steps via the dispatcher.
-        newly_disclosed = _disclosed_tool_names_from_skill_results(batch_results)
+        newly_disclosed = _newly_disclosed_tool_names(batch_results)
         added = [spec for spec in tool_specs if spec.name in newly_disclosed and spec.name not in active_names]
         if added:
             active_specs.extend(added)

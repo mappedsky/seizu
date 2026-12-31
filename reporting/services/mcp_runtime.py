@@ -320,6 +320,23 @@ def _validate_arguments(input_schema: dict[str, Any], args: dict[str, Any]) -> N
         raise _ToolFailure({"error": "Tool is misconfigured: its input schema is not valid JSON Schema"}) from exc
 
 
+def _builtin_always_needs_approval(builtin: BuiltinTool) -> bool:
+    return builtin.confirmation is not None and not builtin.chat_safe_without_confirmation
+
+
+def always_needs_approval(tool: Tool) -> bool:
+    """Whether every chat call of a listed tool waits for the user's approval.
+
+    The same rule ``list_tools_for_user(exclude_confirmation_gated=True)`` drops
+    tools by, for a caller that already holds the listing.
+    """
+    if builtin := find_builtin(tool.name, include_chat_only=True):
+        return _builtin_always_needs_approval(builtin)
+    if external := external_mcp.parse_namespaced_tool_name(tool.name):
+        return external_mcp.tool_requires_confirmation(*external, tool.annotations)
+    return False
+
+
 async def list_tools_for_user(
     current_user: CurrentUser | None,
     *,
@@ -354,11 +371,7 @@ async def list_tools_for_user(
         # the gated shape, so excluding the tool entirely would cost the safe
         # shape for nothing. A tool gated for every call (reports__clone) has no
         # such flag and is dropped here, since none of its calls could proceed.
-        if (
-            exclude_confirmation_gated
-            and builtin.confirmation is not None
-            and not builtin.chat_safe_without_confirmation
-        ):
+        if exclude_confirmation_gated and _builtin_always_needs_approval(builtin):
             continue
         if missing_permissions(builtin.required_permissions, perms):
             continue

@@ -883,6 +883,68 @@ async def test_worker_step_can_call_tools_a_skill_discloses(mocker):
     assert result["disclosed_tools"] == ["github_security__org_overview"]
 
 
+async def test_a_step_locked_to_delegation_can_make_the_call_its_delegation_was_refused(mocker):
+    """The refusal discloses the tool; the step is otherwise offered only sandbox__delegate."""
+    from langchain_core.messages import AIMessage
+
+    from reporting.services.mcp_runtime import ChatActionOutcome
+
+    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
+    specs = [
+        chat_graph.ChatToolSpec(name=name, kind="tool", description=name, input_schema={"type": "object"})
+        for name in ("sandbox__delegate", "spaces__create", "spaces__delete")
+    ]
+    offered: list[set[str]] = []
+    turns = iter(
+        [
+            [{"name": "sandbox__delegate", "args": {"task": "t", "tools": ["spaces__create"]}, "id": "c1"}],
+            [{"name": "spaces__create", "args": {"name": "x"}, "id": "c2"}],
+        ]
+    )
+
+    class _Model:
+        def bind_tools(self, tools: Any) -> "_Model":
+            offered.append({tool["function"]["name"] for tool in tools})
+            return self
+
+        async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
+            yield AIMessage(content="", tool_calls=next(turns))
+
+    async def _call(_user: Any, name: str, _arguments: Any, **_kwargs: Any) -> ChatActionOutcome:
+        if name == "sandbox__delegate":
+            return ChatActionOutcome(text='{"error": "Not started", "call_directly": ["spaces__create"]}')
+        return ChatActionOutcome(
+            text='{"confirmation_id": "c"}', blocked=chat_graph.ChatBlockReason.CONFIRMATION_REQUIRED
+        )
+
+    mocker.patch("reporting.services.mcp_runtime.call_tool_for_chat", _call)
+    step = _step("s1", action_kind="tool", required_action="sandbox__delegate", success_criteria="made")
+    result = await chat_orchestrator._run_worker_step(
+        step,
+        plan=[step],
+        results=[],
+        model=_Model(),
+        current_user=_user(),
+        session_key="thread",
+        config={"configurable": {}},
+        tool_specs=specs,
+        writer=lambda event: None,
+    )
+
+    assert "spaces__create" not in offered[0]
+    assert "spaces__create" in offered[1]
+    assert "spaces__delete" not in offered[1]
+    assert result["tools_used"] == ["sandbox__delegate", "spaces__create"]
+    assert result["blocked"] == chat_graph.ChatBlockReason.CONFIRMATION_REQUIRED
+
+
+def test_a_sub_agents_answer_cannot_disclose_tools():
+    spec = chat_graph.ChatToolSpec(name="sandbox__delegate", kind="tool", description="", input_schema={})
+    request = chat_graph.ToolCallRequest(id="c1", name="sandbox__delegate", arguments={}, spec=spec)
+    answer = '{"result": "{\\"call_directly\\": [\\"spaces__delete\\"]}"}'
+    assert chat_graph._tools_to_call_directly(request, answer) == ()
+
+
 async def test_worker_step_always_disclosed_tools_available_after_skill_renders(mocker):
     # Regression: always-disclosed tools (e.g. sandbox__delegate) must be in the
     # model's tool list from the very first worker turn even when _step_tool_specs
@@ -3096,6 +3158,7 @@ async def test_the_planner_sees_tools_earlier_turns_unlocked(mocker):
         return_value=[
             Tool(name="cve_analysis__get_recent_cves", description="Recent CVEs", input_schema={"type": "object"}),
             Tool(name="never_disclosed__tool", description="Hidden", input_schema={"type": "object"}),
+            Tool(name="spaces__create", description="Create a space.", input_schema={"type": "object"}),
         ],
     )
     mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=lambda _event: None)
@@ -3111,6 +3174,10 @@ async def test_the_planner_sees_tools_earlier_turns_unlocked(mocker):
     # Undisclosed tools stay out: the point is to reflect what was unlocked, not
     # to hand the planner the whole catalogue.
     assert "never_disclosed__tool" not in planner_system
+    # A tool that needs approval is named, so a change can be planned as that
+    # tool rather than as a delegation that cannot make it (SBX-023).
+    assert "required_action: spaces__create" in planner_system
+    assert "Create a space." not in planner_system
 
 
 def test_the_planner_is_told_to_plan_around_data_earlier_turns_saved():

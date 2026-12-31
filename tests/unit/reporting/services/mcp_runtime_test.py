@@ -2387,3 +2387,17 @@ def test_an_external_proxy_cannot_claim_the_reserved_seizu_name(mocker):
     # Resolved internally, not through the proxy that took the name.
     assert resolved == ["reports__list"]
     assert missing == []
+
+
+async def test_always_needs_approval_is_the_rule_the_gated_listing_drops_by(mocker):
+    mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", mocker.AsyncMock(return_value=[]))
+    mocker.patch("reporting.services.external_mcp.list_tools_for_user", mocker.AsyncMock(return_value=[]))
+    current = _user(ALL_PERMISSIONS)
+    everything = await mcp_runtime.list_tools_for_user(current, chat_safe_only=True, include_chat_only=True)
+    ungated = await mcp_runtime.list_tools_for_user(
+        current, chat_safe_only=True, include_chat_only=True, exclude_confirmation_gated=True
+    )
+
+    gated = {tool.name for tool in everything if mcp_runtime.always_needs_approval(tool)}
+    assert gated == {tool.name for tool in everything} - {tool.name for tool in ungated}
+    assert "spaces__create" in gated
