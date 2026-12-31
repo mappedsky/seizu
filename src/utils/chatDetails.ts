@@ -189,6 +189,7 @@ export type StepState =
   | 'running'
   | 'retrying'
   | 'checking'
+  | 'unchecked'
   | 'awaiting'
   | 'done'
   | 'failed'
@@ -295,7 +296,12 @@ function stepState(
       return rejected ? 'failed' : 'skipped';
     case 'completed':
       if (rejected) return 'failed';
-      return (verify === undefined || superseded) && live ? 'checking' : 'done';
+      // Every result gets a verdict, so an ended turn without one was paused or
+      // stopped before the check, which may still reject it.
+      if (verify === undefined || superseded) {
+        return live ? 'checking' : 'unchecked';
+      }
+      return 'done';
     default:
       return 'failed';
   }
@@ -388,6 +394,9 @@ function planSummary(steps: TurnStep[], live: boolean): string {
       .filter((state) => count(state) > 0)
       .map((state) => `${count(state)} ${state}`),
   ];
+  if (count('unchecked') > 0) {
+    parts.push(`${count('unchecked')} not checked yet`);
+  }
   if (count('awaiting') > 0) parts.push('waiting for you');
   const running = work.filter((step) => ACTIVE_STATES.has(step.state));
   if (running.length === 1) parts.push(`now on step ${running[0].number}`);

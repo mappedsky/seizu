@@ -76,6 +76,7 @@ from reporting.services.chat_graph import (
     _client_thread_id_from_config,
     _collect_confirmations_to_run,
     _confirmation_batch_id_for_requests,
+    _confirmation_id_from_content,
     _current_user_from_config,
     _disclosed_tool_names_from_skill_results,
     _execute_confirmations,
@@ -1659,7 +1660,13 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
 
     runnable = _runnable_steps(plan)
     if not runnable:
+        pending = {step["id"] for step in plan if step["status"] == "pending"}
         results = _fail_unreachable_steps(plan, results)
+        results_by_id = {result["step_id"]: result for result in results}
+        for step in plan:
+            # No worker reports these, so their failure is announced here.
+            if step["id"] in pending and step["status"] == "failed":
+                _emit(writer, _step_detail_data(step, results_by_id[step["id"]]), _step_detail_id(str(step["id"])))
         _refresh_remaining_estimate(controller, plan)
         return {
             "plan": plan,
@@ -2304,6 +2311,45 @@ def _settle_resumed_detail(result: dict[str, Any], detail: dict[str, Any]) -> di
     return detail
 
 
+def _awaited_confirmation(detail: dict[str, Any]) -> str | None:
+    """The confirmation a call's entry is still waiting on, if it is waiting on one."""
+    if detail.get("status") != "awaiting" or detail.get("elicitation_ids"):
+        return None
+    # Entries parked before they carried the id still have it in their body.
+    return detail.get("confirmation_id") or _confirmation_id_from_content(str(detail.get("body") or ""))
+
+
+def _settle_confirmed_call(
+    step: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Fold an approved call's outcome into the entry that was waiting for it.
+
+    The entry keeps its id and arguments, so the live row changes in place and a
+    reload shows the outcome. Returns the entries to emit.
+    """
+    details: list[dict[str, Any]] = result.setdefault("tool_details", [])
+    confirmation_id = outcome.get("confirmation_id")
+    settled: dict[str, Any] = {key: outcome[key] for key in ("body", "elicitation_ids") if key in outcome}
+    # The approved call may stop again, for input the external server wants.
+    settled["status"] = "awaiting" if outcome.get("elicitation_ids") else outcome["status"]
+    matched = [detail for detail in details if confirmation_id and _awaited_confirmation(detail) == confirmation_id]
+    if not matched:
+        matched = [{**outcome, "step_id": str(step["id"]), "detail_id": f"confirmation-{confirmation_id}"}]
+        details.extend(matched)
+    for detail in matched:
+        detail.update(settled)
+    return matched
+
+
+def _settle_unrun_calls(step: dict[str, Any], result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Close the entries of calls that will never run, once their step is settled."""
+    reason = result.get("verify_reason") if step["status"] == "failed" else None
+    closed = [detail for detail in result.get("tool_details") or [] if _awaited_confirmation(detail)]
+    for detail in closed:
+        detail.update(status="blocked", body=reason or "Seizu did not run this action.")
+    return closed
+
+
 async def _resume_awaiting_steps(
     plan: list[dict[str, Any]],
     results: list[dict[str, Any]],
@@ -2377,7 +2423,8 @@ async def _resume_awaiting_steps(
         if resolution.kind == "run":
             outcomes, errors, detail_events = await _execute_confirmations(to_run, current_user)
             for detail_data in detail_events:
-                _emit(writer, {**detail_data, "step_id": str(step["id"])})
+                for settled in _settle_confirmed_call(step, result, detail_data):
+                    _emit(writer, settled, settled.get("detail_id"))
             elicitation_ids = [
                 detail["elicitation_ids"][0] for detail in detail_events if detail.get("elicitation_ids")
             ]
@@ -2414,19 +2461,12 @@ async def _resume_awaiting_steps(
             result["verify_reason"] = resolution.message
 
     for step in parked:
-        _emit(writer, _step_detail_data(step, results_by_id[step["id"]]), _step_detail_id(str(step["id"])))
+        result = results_by_id[step["id"]]
+        if step["status"] != "awaiting":
+            for closed in _settle_unrun_calls(step, result):
+                _emit(writer, closed, closed.get("detail_id"))
+        _emit(writer, _step_detail_data(step, result), _step_detail_id(str(step["id"])))
     return {"plan": plan, "step_results": list(results_by_id.values()), "iteration": iteration}
-
-
-def _confirmation_id_from_content(content: str) -> str | None:
-    try:
-        data = json.loads(content)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if isinstance(data, dict):
-        confirmation_id = data.get("confirmation_id")
-        return confirmation_id if isinstance(confirmation_id, str) else None
-    return None
 
 
 def _runnable_steps(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -103,6 +103,22 @@ describe('buildTurnDetails', () => {
     );
   });
 
+  it('does not count a result as done until it has been checked', () => {
+    // One step came back while another waits for approval: the turn ends
+    // before either is checked.
+    const paused = buildTurnDetails(
+      [plan(['a'], ['b']), step('a', 'completed'), step('b', 'awaiting')],
+      false,
+    );
+    expect(paused.steps.map((item) => item.state)).toEqual([
+      'unchecked',
+      'awaiting',
+    ]);
+    expect(paused.summary).toBe(
+      '0 of 2 steps done, 1 not checked yet, waiting for you',
+    );
+  });
+
   it("keeps a retry's result apart from the last attempt's verdict", () => {
     const old = verify('a', 'superseded', 'Two are missing.');
     const retrying = buildTurnDetails(
@@ -131,7 +147,9 @@ describe('buildTurnDetails', () => {
           ['b', ['a'], { status: 'skipped' }],
         ),
         step('a-x', 'completed'),
+        verify('a-x', 'completed'),
         step('a-y', 'completed'),
+        verify('a-y', 'completed'),
       ],
       false,
     );

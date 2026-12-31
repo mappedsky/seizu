@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -415,6 +416,25 @@ def test_unreachable_steps_are_failed_rather_than_left_pending():
     by_id = {result["step_id"]: result for result in results}
     assert "s2 (failed)" in by_id["s3"]["execution_error"]
     assert by_id["s2"]["output"] == "half a result"  # untouched
+
+
+async def test_a_step_that_can_never_run_is_reported_live_as_it_is_on_reload(mocker):
+    events: list[dict[str, Any]] = []
+    mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=events.append)
+    plan = [_step("s1", "failed", no_retry=True), _step("s2", "pending", depends_on=["s1"])]
+    state = {
+        "messages": [HumanMessage(content="go")],
+        "plan": plan,
+        "step_results": [{"step_id": "s1", "output": "", "verified": False, "verify_reason": "No."}],
+    }
+
+    update = await chat_orchestrator._dispatch_batch_traced(state, {"configurable": {"current_user": _user()}})
+
+    (live,) = [event for event in events if event["data"]["kind"] == "step"]
+    assert live["id"] == "step-s2"
+    assert live["data"]["status"] == "blocked"
+    assert "depends on s1 (failed)" in live["data"]["body"]
+    assert live["data"] in chat_orchestrator._orchestration_details(update["plan"], update["step_results"])
 
 
 def test_steps_in_flight_are_not_mistaken_for_unreachable_ones():
@@ -1879,6 +1899,78 @@ async def test_resume_awaiting_steps_runs_approved_action(mocker):
     assert result["confirmation_executed"] is True
 
 
+def _parked_call(detail_id: str, confirmation_id: str) -> dict[str, Any]:
+    return {
+        "kind": "tool",
+        "title": "Tool: spaces__create",
+        "status": "awaiting",
+        "detail_id": detail_id,
+        "confirmation_id": confirmation_id,
+        "arguments": '{"name": "x"}',
+        "body": json.dumps({"confirmation_id": confirmation_id}),
+        "step_id": "s1",
+    }
+
+
+def _parked_step(*details: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True, "tool_details": list(details)},
+    ]
+
+
+@pytest.mark.parametrize("stored_id", [True, False])
+async def test_an_approved_call_keeps_one_entry_live_and_on_reload(mocker, stored_id):
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([object()], _ConfirmResolution("run")),
+    )
+    outcome = {"kind": "tool", "title": "Tool: spaces__create", "confirmation_id": "c1", "status": "completed"}
+    mocker.patch(
+        "reporting.services.chat_orchestrator._execute_confirmations",
+        new_callable=AsyncMock,
+        return_value=([("spaces__create", "made")], [], [{**outcome, "body": "made"}]),
+    )
+    parked = _parked_call("call_1", "c1")
+    if not stored_id:
+        del parked["confirmation_id"]  # parked before entries carried it
+    results = _parked_step(parked, _parked_call("call_2", "c2"))
+
+    events: list[dict[str, Any]] = []
+    out = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting")], results, 0, _user(), "thread", events.append
+    )
+
+    live = {event["id"]: event["data"] for event in events if event["data"]["kind"] == "tool"}
+    assert live["call_1"]["status"] == "completed" and live["call_1"]["body"] == "made"
+    assert live["call_1"]["arguments"] == '{"name": "x"}'
+    # The other approved call was already claimed elsewhere, so it closes too.
+    assert live["call_2"]["status"] == "blocked"
+    replayed = chat_orchestrator._orchestration_details(out["plan"], out["step_results"])
+    assert [d for d in replayed if d["kind"] == "tool"] == [live["call_1"], live["call_2"]]
+
+
+async def test_an_approved_call_that_wants_input_is_still_waiting(mocker):
+    mocker.patch(
+        "reporting.services.chat_orchestrator._collect_confirmations_to_run",
+        new_callable=AsyncMock,
+        return_value=([object()], _ConfirmResolution("run")),
+    )
+    asks = {"kind": "tool", "title": "t", "confirmation_id": "c1", "status": "blocked", "elicitation_ids": ["e1"]}
+    mocker.patch(
+        "reporting.services.chat_orchestrator._execute_confirmations",
+        new_callable=AsyncMock,
+        return_value=([], [], [{**asks, "body": "{}"}]),
+    )
+
+    out = await chat_orchestrator._resume_awaiting_steps(
+        [_step("s1", "awaiting")], _parked_step(_parked_call("call_1", "c1")), 0, _user(), "thread", lambda _d: None
+    )
+
+    (detail,) = out["step_results"][0]["tool_details"]
+    assert (detail["detail_id"], detail["status"], detail["elicitation_ids"]) == ("call_1", "awaiting", ["e1"])
+
+
 async def test_verify_step_auto_passes_executed_confirmation():
     # A step whose approved action executed must pass without re-judging the raw
     # tool output (and without a model call), so it is never retried.
@@ -1912,7 +2004,7 @@ async def test_resume_awaiting_steps_aborts_on_denied(mocker):
         return_value=([], _ConfirmResolution("abort", "That action is not approved, so Seizu did not run it.")),
     )
     plan = [_step("s1", "awaiting")]
-    results = [{"step_id": "s1", "confirmation_id": "c1", "awaiting_confirmation": True}]
+    results = _parked_step(_parked_call("call_1", "c1"))
 
     events: list[dict[str, Any]] = []
     out = await chat_orchestrator._resume_awaiting_steps(plan, results, 0, _user(), "thread", events.append)
@@ -1923,6 +2015,10 @@ async def test_resume_awaiting_steps_aborts_on_denied(mocker):
     assert "not approved" in events[-1]["data"]["body"]
     replayed = chat_orchestrator._orchestration_details(out["plan"], out["step_results"])
     assert next(d for d in replayed if d["kind"] == "step")["status"] == "blocked"
+    # So does the call it declined.
+    call = next(event for event in events if event["id"] == "call_1")["data"]
+    assert call["status"] == "blocked" and "not approved" in call["body"]
+    assert call in replayed
 
     step = out["plan"][0]
     assert step["status"] == "failed"

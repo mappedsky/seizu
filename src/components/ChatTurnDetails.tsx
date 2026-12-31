@@ -56,6 +56,7 @@ const STATE_LABEL: Record<StepState, string> = {
   running: 'Running',
   retrying: 'Trying again',
   checking: 'Checking the result',
+  unchecked: 'Not checked yet',
   awaiting: 'Waiting for you',
   done: 'Done',
   failed: 'Failed',
@@ -78,6 +79,9 @@ function StateIcon({ state, size }: { state: StepState; size: number }) {
       break;
     case 'failed':
       icon = <ErrorOutlined sx={{ ...sx, color: 'error.main' }} />;
+      break;
+    case 'unchecked':
+      icon = <HourglassEmpty sx={{ ...sx, color: 'text.secondary' }} />;
       break;
     case 'awaiting':
       icon = <HourglassEmpty sx={{ ...sx, color: 'warning.main' }} />;

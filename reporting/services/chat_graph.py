@@ -3142,6 +3142,17 @@ def _context_model() -> Any:
         return None
 
 
+def _confirmation_id_from_content(content: str) -> str | None:
+    try:
+        data = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(data, dict):
+        confirmation_id = data.get("confirmation_id")
+        return confirmation_id if isinstance(confirmation_id, str) else None
+    return None
+
+
 def _tool_call_detail_data(result: ToolCallResult) -> dict[str, Any]:
     action = "Skill" if result.request.spec.kind == "skill" else "Tool"
     if result.blocked in {ChatBlockReason.CONFIRMATION_REQUIRED, ChatBlockReason.INPUT_REQUIRED}:
@@ -3158,6 +3169,9 @@ def _tool_call_detail_data(result: ToolCallResult) -> dict[str, Any]:
         "arguments": _truncate_text(_json_dump(result.request.arguments), _DETAIL_ARGUMENTS_MAX_CHARS),
         "body": _truncate_text(result.content, _DETAIL_BODY_MAX_CHARS),
     }
+    if result.blocked == ChatBlockReason.CONFIRMATION_REQUIRED:
+        # Kept beside the body, which may be cut: it names the entry an approval settles.
+        detail["confirmation_id"] = _confirmation_id_from_content(result.content)
     if result.blocked == ChatBlockReason.INPUT_REQUIRED:
         detail["elicitation_ids"] = json.loads(result.content)["elicitation_ids"]
     if result.request.spec.kind == "skill" and (inputs := skill_inputs_block(result.content)):
@@ -3227,6 +3241,7 @@ def _confirmation_tool_detail_data(confirmation: ActionConfirmation, content: st
         "kind": "tool",
         "title": f"Tool: {confirmation.tool_name}",
         "status": status,
+        "confirmation_id": confirmation.confirmation_id,
         "arguments": _truncate_text(_json_dump(confirmation.arguments), _DETAIL_ARGUMENTS_MAX_CHARS),
         "body": _truncate_text(content, _DETAIL_BODY_MAX_CHARS),
     }
