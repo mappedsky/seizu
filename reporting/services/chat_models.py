@@ -131,12 +131,13 @@ class ModelSpec:
 
 
 def warm_model_metadata() -> None:
-    """Import litellm now, rather than inside the first :func:`capability` call.
+    """Pay now, off the event loop, what the first :func:`capability` call would.
 
-    The import is the cost, not the lookup, so this needs no model id and works
-    whatever the deployment is configured with.
+    That is importing litellm, and for an Anthropic model fetching litellm's
+    beta-header config, which can block for seconds. Needs no configured model.
+    Never raises.
     """
-    import litellm  # noqa: F401
+    _transform_accepts("anthropic/claude", temperature=0.2)
 
 
 @lru_cache(maxsize=64)

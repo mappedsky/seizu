@@ -16,6 +16,7 @@ from reporting import (
     setup_logging,  # noqa:F401
 )
 from reporting.services import (
+    chat_models,
     chat_schedules,
     encryption,
     graph_sync_schedule,
@@ -100,6 +101,9 @@ async def _run_worker() -> None:
         await encryption.check_kms(session=False, delegated_token=True)
         await reporting_neo4j.check_engine_at_startup()
         telemetry.configure()
+        if settings.CHAT_ENABLED:
+            # Before polling: turns run here, and the lookup blocks the loop.
+            await asyncio.to_thread(chat_models.warm_model_metadata)
         client = await connect_temporal(
             _shutdown_event,
             logger,

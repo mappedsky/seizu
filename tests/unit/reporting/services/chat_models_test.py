@@ -353,3 +353,14 @@ def test_the_effort_on_the_wire_is_read_back_off_the_model():
     # Nothing configured, and a model that carries no kwargs at all.
     assert applied_reasoning_effort(SimpleNamespace(model_kwargs={})) == ""
     assert applied_reasoning_effort(SimpleNamespace()) == ""
+
+
+def test_warming_loads_the_beta_header_config(mocker):
+    """Otherwise the first Anthropic lookup fetches it on the event loop."""
+    from litellm import anthropic_beta_headers_manager as manager
+
+    mocker.patch.object(manager, "_BETA_HEADERS_CONFIG", None)
+
+    chat_models.warm_model_metadata()
+
+    assert manager._BETA_HEADERS_CONFIG
