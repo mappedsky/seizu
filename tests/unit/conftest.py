@@ -17,6 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 # whichever test imported litellm first -- so it moved around as the suite
 # changed. Set before any test module imports litellm.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# The same for its Anthropic beta-header config, which looking up an Anthropic
+# model's capabilities now fetches.
+os.environ.setdefault("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS", "True")
 
 # A developer's `.env` configures real external MCP proxies, and Compose passes
 # it into the test container. Settings read it at import, so tool/skill listing
