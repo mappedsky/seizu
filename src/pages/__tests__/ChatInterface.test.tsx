@@ -269,6 +269,11 @@ function renderChat(options: ChatRenderOptions = {}) {
   return render(chatTree(options));
 }
 
+/** Switch a turn's details block, the last one unless told otherwise. */
+function openDetailsTab(name: RegExp, index = -1) {
+  fireEvent.click(screen.getAllByRole('tab', { name }).at(index)!);
+}
+
 describe('ChatInterface', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -1424,17 +1429,16 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
-    // The panel is open by default; the rows inside it are not.
+    // The block is open by default; the rows inside it are not.
     expect(screen.getByText('Details')).toBeInTheDocument();
     expect(screen.getByText('Schema has CVEs.')).toBeInTheDocument();
-    expect(screen.getByText('Tool: graph__schema')).toBeVisible();
+    expect(screen.getByText('graph__schema')).toBeVisible();
     expect(screen.queryByText('{}')).not.toBeInTheDocument();
     expect(screen.queryByText('{"labels":["CVE"]}')).not.toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole('button', { name: /Tool: graph__schema/ }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /graph__schema/ }));
 
     await waitFor(
       () => {
@@ -1500,10 +1504,11 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/, 0);
 
     // The parked turn's own row, not the continuation's, which stays collapsed.
     fireEvent.click(
-      screen.getAllByRole('button', { name: /Tool: ext__demo__ask/ })[0],
+      screen.getAllByRole('button', { name: /ext__demo__ask/ })[0],
     );
 
     await waitFor(
@@ -1549,12 +1554,9 @@ describe('ChatInterface', () => {
     mockUseChat.mockReturnValue(chatResult('Starting'));
     const { rerender } = renderChat();
     await act(async () => {});
+    openDetailsTab(/Thinking/);
 
-    const region = screen
-      .getByRole('button', { name: 'Details 1' })
-      .closest('.MuiAccordion-root')!
-      .querySelector('.MuiAccordionDetails-root')!
-      .firstElementChild as HTMLElement;
+    const region = screen.getByRole('tabpanel');
     let height = 300;
     let top = 0;
     Object.defineProperties(region, {
@@ -1634,7 +1636,7 @@ describe('ChatInterface', () => {
     await act(async () => {});
 
     // Open by default.
-    expect(screen.getByRole('button', { name: 'Details 1' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^Details/ })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
@@ -1644,13 +1646,13 @@ describe('ChatInterface', () => {
     rerender(chatTree());
 
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'Details 1' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^Details/ })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Details 1' }));
-    expect(screen.getByRole('button', { name: 'Details 1' })).toHaveAttribute(
+    fireEvent.click(screen.getByRole('button', { name: /^Details/ }));
+    expect(screen.getByRole('button', { name: /^Details/ })).toHaveAttribute(
       'aria-expanded',
       'false',
     );
@@ -1660,7 +1662,7 @@ describe('ChatInterface', () => {
     mockUseChat.mockReturnValue(chatResult('streaming'));
     rerender(chatTree());
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'Details 1' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^Details/ })).toHaveAttribute(
       'aria-expanded',
       'false',
     );
@@ -1726,23 +1728,23 @@ describe('ChatInterface', () => {
     renderChat();
     await act(async () => {});
 
-    // All four orchestration kinds are surfaced (count chip = 4).
+    // A turn persisted before plans listed their steps still shows them.
     expect(screen.getByText('Synthesized answer.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Details 4' })).toBeVisible();
-    await waitFor(
-      () => {
-        expect(screen.getByText('Routing')).toBeVisible();
-        expect(screen.getByText('Plan')).toBeVisible();
-        expect(screen.getByText('Step: gather data')).toBeVisible();
-        expect(screen.getByText('Verify: gather data')).toBeVisible();
-      },
-      { timeout: 10_000 },
+    expect(
+      screen.getByRole('button', { name: 'Details 1 of 1 step done' }),
+    ).toBeVisible();
+    expect(screen.getByRole('tab', { name: 'Plan' })).toHaveAttribute(
+      'aria-selected',
+      'true',
     );
+    expect(
+      within(screen.getByRole('tabpanel')).getByText(/gather data/),
+    ).toBeVisible();
   }, 15_000);
 
   it('nests a subagent (with its inner tools) under an orchestrator step', async () => {
     // Orchestrator reload shape: a subagent tool detail carries step_id (nests it
-    // under the step) AND children (its inner tool calls). The tree must render two
+    // under the step) AND children (its inner tool calls). The tab must render two
     // levels deep — step -> subagent -> inner tools — not flatten the inner rows.
     mockUseChat.mockReturnValue({
       id: 'chat-id',
@@ -1801,14 +1803,15 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
     expect(screen.getByText('Synthesized answer.')).toBeInTheDocument();
     await waitFor(
       () => {
-        expect(screen.getByText('Step: crunch data')).toBeVisible();
-        expect(screen.getByText('Tool: sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('1. crunch data')).toBeVisible();
+        expect(screen.getByText('sandbox__delegate')).toBeVisible();
         // The inner tool (grandchild) is still rendered, not flattened away.
-        expect(screen.getByText('Sandbox: run_python')).toBeInTheDocument();
+        expect(screen.getByText('run_python')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -1889,36 +1892,25 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Thinking/);
 
-    await waitFor(
-      () => {
-        expect(screen.getByText('Step: alpha')).toBeVisible();
-      },
-      { timeout: 10_000 },
-    );
-
-    // A DetailTreeRow renders the row and its children inside one wrapper, so
-    // the step's wrapper is what must contain its thinking.
-    const wrapperFor = (title: string) =>
-      screen.getByText(title).closest('.MuiAccordion-root')!.parentElement!;
-
-    // Asserted on the bodies, which are unique: an expanded thinking row labels
-    // its own body "Thinking" too, so the title alone matches twice.
+    const section = (heading: string) =>
+      screen.getByText(heading).closest('section')!;
     expect(
-      within(wrapperFor('Step: alpha')).getByText('alpha reasoning'),
+      within(section('1. alpha')).getByText('alpha reasoning'),
     ).toBeInTheDocument();
     expect(
-      within(wrapperFor('Step: alpha')).queryByText('beta reasoning'),
+      within(section('1. alpha')).queryByText('beta reasoning'),
     ).not.toBeInTheDocument();
     expect(
-      within(wrapperFor('Step: beta')).getByText('beta reasoning'),
+      within(section('2. beta')).getByText('beta reasoning'),
     ).toBeInTheDocument();
     expect(
-      within(wrapperFor('Step: beta')).getByText('Thinking: verifying'),
+      within(section('2. beta')).getByText('Verifying'),
     ).toBeInTheDocument();
   }, 15_000);
 
-  it('expands thinking by default and leaves tool calls closed', async () => {
+  it('keeps thinking off the plan and the tool calls', async () => {
     mockUseChat.mockReturnValue({
       id: 'chat-id',
       messages: [
@@ -1968,26 +1960,17 @@ describe('ChatInterface', () => {
     renderChat();
     await act(async () => {});
 
-    // Thinking reads as prose and is why the pane is open; a tool call's value
-    // is the one line naming it. (`unmountOnExit` means a closed row has no body
-    // in the DOM at all.)
-    expect(screen.getByText('weighing the options')).toBeInTheDocument();
-    expect(screen.queryByText('{"labels":["CVE"]}')).not.toBeInTheDocument();
+    expect(screen.queryByText('weighing the options')).not.toBeInTheDocument();
 
-    // The rows only enter the accessibility tree once the pane itself is open.
-    const thinkingRow = await screen.findByRole(
-      'button',
-      { name: /Thinking/ },
-      { timeout: 10_000 },
-    );
-    expect(thinkingRow).toHaveAttribute('aria-expanded', 'true');
+    openDetailsTab(/Tool calls/);
+    expect(screen.queryByText('weighing the options')).not.toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /Tool: graph__schema/ }),
+      screen.getByRole('button', { name: /graph__schema/ }),
     ).toHaveAttribute('aria-expanded', 'false');
 
-    // The user's own choice still wins over the default.
-    fireEvent.click(thinkingRow);
-    expect(thinkingRow).toHaveAttribute('aria-expanded', 'false');
+    openDetailsTab(/Thinking/);
+    expect(screen.getByText('weighing the options')).toBeVisible();
+    expect(screen.queryByText('graph__schema')).not.toBeInTheDocument();
   }, 15_000);
 
   it('groups Sandbox: sub-events under their parent Tool: sandbox__delegate entry', async () => {
@@ -2059,15 +2042,15 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
-    // The chip shows the raw event count (3); grouping is structural, not counted.
     expect(screen.getByText('All done.')).toBeInTheDocument();
     await waitFor(
       () => {
-        expect(screen.getByText('Tool: sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('sandbox__delegate')).toBeVisible();
         // Sandbox sub-events are children of the outer row, not root nodes.
-        expect(screen.getByText('Sandbox: run_python')).toBeInTheDocument();
-        expect(screen.getByText('Sandbox: run_bash')).toBeInTheDocument();
+        expect(screen.getByText('run_python')).toBeInTheDocument();
+        expect(screen.getByText('run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -2075,7 +2058,7 @@ describe('ChatInterface', () => {
 
   it('deduplicates running+completed events with the same detail_id (upsert semantics)', async () => {
     // The AI SDK appends both the "running" and "completed" events as separate
-    // parts when they share the same SSE id.  buildDetailTree must upsert-by-
+    // parts when they share the same SSE id.  The model must upsert by
     // detail_id so the entry transitions in-place (running→completed) without
     // creating a duplicate node or losing its children.
     mockUseChat.mockReturnValue({
@@ -2152,18 +2135,18 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
-    // 4 raw detail events; chip reflects the raw count.
     expect(screen.getByText('All done.')).toBeInTheDocument();
     await waitFor(
       () => {
         // Upsert collapses running+completed for sandbox__delegate into one node.
-        const outerEntries = screen.getAllByText('Tool: sandbox__delegate');
+        const outerEntries = screen.getAllByText('sandbox__delegate');
         expect(outerEntries).toHaveLength(1);
         // The single entry should reflect the final "completed" state.
-        expect(screen.getByText('Tool: sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('sandbox__delegate')).toBeVisible();
         // The inner tool's running+completed collapse into one child entry.
-        expect(screen.getAllByText('Sandbox: run_python')).toHaveLength(1);
+        expect(screen.getAllByText('run_python')).toHaveLength(1);
       },
       { timeout: 10_000 },
     );
@@ -2227,14 +2210,15 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
     expect(screen.getByText('All done.')).toBeInTheDocument();
     // One top-level detail (the subagent section); children are structural.
     await waitFor(
       () => {
-        expect(screen.getByText('Tool: sandbox__delegate')).toBeVisible();
-        expect(screen.getByText('Sandbox: run_python')).toBeInTheDocument();
-        expect(screen.getByText('Sandbox: run_bash')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('run_python')).toBeInTheDocument();
+        expect(screen.getByText('run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -2306,14 +2290,15 @@ describe('ChatInterface', () => {
 
     renderChat();
     await act(async () => {});
+    openDetailsTab(/Tool calls/);
 
     await waitFor(
       () => {
         // Section present immediately; both children from the latest frame show,
         // and only once (no duplication from the earlier frame).
-        expect(screen.getByText('Tool: sandbox__delegate')).toBeVisible();
-        expect(screen.getAllByText('Sandbox: run_python')).toHaveLength(1);
-        expect(screen.getByText('Sandbox: run_bash')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__delegate')).toBeVisible();
+        expect(screen.getAllByText('run_python')).toHaveLength(1);
+        expect(screen.getByText('run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );

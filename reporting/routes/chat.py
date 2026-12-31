@@ -383,6 +383,19 @@ def _history_message_metadata(message: Any, role: str, text: str) -> dict[str, o
     return metadata or None
 
 
+def _safe_plan_step(step: object) -> dict[str, object] | None:
+    """Sanitize one step of a persisted plan entry."""
+    if not isinstance(step, dict) or not isinstance(step.get("id"), str) or not isinstance(step.get("goal"), str):
+        return None
+    safe: dict[str, object] = {"id": step["id"], "goal": step["goal"]}
+    depends_on = step.get("depends_on")
+    safe["depends_on"] = [dep for dep in depends_on if isinstance(dep, str)] if isinstance(depends_on, list) else []
+    for key in ("status", "parent_id"):
+        if isinstance(step.get(key), str):
+            safe[key] = step[key]
+    return safe
+
+
 def _safe_history_detail(detail: object, *, allow_children: bool = True) -> dict[str, object] | None:
     """Sanitize one persisted detail for the history API, recursing one level into
     a subagent's ``children``.
@@ -391,7 +404,7 @@ def _safe_history_detail(detail: object, *, allow_children: bool = True) -> dict
     entries, not just single-agent kinds, so an orchestrated or sandbox turn keeps
     its trace across a reload. ``step_id``/``route`` carry the hierarchy and routing
     decision; ``detail_id``/``parent_id`` carry the legacy flat grouping; ``children``
-    carries the nested subagent rows.
+    carries the nested subagent rows; ``steps`` carries a plan's steps.
     """
     if not isinstance(detail, dict):
         return None
@@ -409,6 +422,9 @@ def _safe_history_detail(detail: object, *, allow_children: bool = True) -> dict
         value = detail.get(key)
         if isinstance(value, str):
             safe[key] = value
+    raw_steps = detail.get("steps")
+    if kind == "plan" and isinstance(raw_steps, list):
+        safe["steps"] = [step for item in raw_steps if (step := _safe_plan_step(item)) is not None]
     # Recurse once into a subagent's children; children are leaf rows, so a second
     # level is dropped to bound the structure.
     if allow_children:
