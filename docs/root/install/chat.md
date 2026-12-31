@@ -293,10 +293,11 @@ the derived value unless you have a reason to pin.
 `CHAT_LLM_REASONING_EFFORT` bounds how much of that allowance a model may spend
 thinking: `default`, `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`;
 empty also uses the provider's default. This is LiteLLM's fixed vocabulary.
-Seizu renders it into each provider's native parameter —
-`reasoning_effort` for OpenAI and Gemini, `thinking.budget_tokens` for Anthropic
-(a share of the call's ceiling), `extra_body` for DeepSeek — and never sends it
-to a model that does not support reasoning.
+LiteLLM translates it for each provider, and Seizu never sends it to a model that
+does not support reasoning. A level the model does not accept becomes the closest
+one it does: Claude Sonnet, Opus and Fable 5.x cannot turn thinking off, for
+example, so `none` becomes `minimal` there. `CHAT_LLM_TEMPERATURE` is not sent
+with a call that asks for reasoning.
 
 Per-stage overrides take precedence over the global value, and an empty stage
 inherits it:
@@ -310,8 +311,7 @@ inherits it:
 | `CHAT_LLM_VERIFIER_REASONING_EFFORT` | inherit | step verification |
 | `CHAT_LLM_SYNTHESIZER_REASONING_EFFORT` | inherit | the final answer |
 
-Effort levels are graded natively on OpenAI and Gemini. On DeepSeek and Anthropic
-the practical distinction is `none` against any other value.
+Providers grade levels differently, and some treat neighboring levels alike.
 
 To measure the effect on your own provider before changing anything:
 
@@ -495,7 +495,7 @@ drop out — the live listing is the authority. Set
 | `CHAT_LLM_MODEL` | `""` | Environment base model and fallback, preferably provider-namespaced (e.g. `anthropic/claude-sonnet-4-6`). Required for a real provider only when no enabled default model profile exists. |
 | `CHAT_LLM_API_KEY` | `""` | Optional API key override passed to LiteLLM; falls back to the standard provider env vars. |
 | `CHAT_LLM_BASE_URL` | `""` | Optional OpenAI-compatible base URL (LiteLLM `api_base`) for a self-hosted proxy or gateway. |
-| `CHAT_LLM_TEMPERATURE` | `0.2` | Sampling temperature. |
+| `CHAT_LLM_TEMPERATURE` | `0.2` | Sampling temperature. Not sent when a call asks for reasoning, or to a model that refuses one. |
 | `CHAT_LLM_MAX_TOKENS` | `4096` | Per-call output token cap. |
 | `CHAT_LLM_TIMEOUT_SECONDS` | `60` | Per-call provider timeout. |
 | `CHAT_LLM_MAX_RETRIES` | `2` | Provider retry count. |

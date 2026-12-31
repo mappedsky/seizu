@@ -2909,7 +2909,7 @@ async def test_a_cancelled_call_does_not_hold_its_reservation(mocker):
     is the routine ending. Catching only Exception leaked the reservation, and
     scope authorization counts in-flight reservations -- so each timeout
     permanently consumed part of the step's ceiling."""
-    from reporting.services.mcp_builtins.sandbox import _ToolMessageNormalizingModel
+    from reporting.services.mcp_builtins.sandbox import _SubAgentModel
 
     controller = BudgetController(initial_budget_ledger())
     controller.open_scope("worker:s1", 10_000)
@@ -2926,9 +2926,7 @@ async def test_a_cancelled_call_does_not_hold_its_reservation(mocker):
     try:
         for _ in range(3):
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    _ToolMessageNormalizingModel(_Hangs()).ainvoke([HumanMessage(content="x")]), timeout=0.01
-                )
+                await asyncio.wait_for(_SubAgentModel(_Hangs()).ainvoke([HumanMessage(content="x")]), timeout=0.01)
         # Nothing was spent, so nothing may be held against the ceiling.
         await controller.reserve(estimated_input_tokens=9_000, estimated_output_tokens=0, scope="worker:s1")
     finally:

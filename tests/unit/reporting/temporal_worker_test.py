@@ -119,3 +119,24 @@ async def test_run_worker_exits_without_polling_when_temporal_never_answers(mock
 
     worker_cls.assert_not_called()
     reconcile.assert_not_awaited()
+
+
+async def test_the_worker_warms_model_metadata_before_connecting(mocker):
+    @asynccontextmanager
+    async def _noop_resources():
+        yield
+
+    calls = mocker.Mock()
+    mocker.patch("reporting.settings.CHAT_ENABLED", True)
+    mocker.patch("reporting.temporal_worker._bootstrap")
+    mocker.patch("reporting.temporal_worker.chat_worker_resources", _noop_resources)
+    warm = mocker.patch("reporting.temporal_worker.chat_models.warm_model_metadata")
+    connect = mocker.patch("reporting.temporal_worker.connect_temporal", AsyncMock(return_value=None))
+    calls.attach_mock(warm, "warm")
+    calls.attach_mock(connect, "connect")
+
+    from reporting.temporal_worker import _run_worker
+
+    await _run_worker()
+
+    assert [call[0] for call in calls.mock_calls] == ["warm", "connect"]

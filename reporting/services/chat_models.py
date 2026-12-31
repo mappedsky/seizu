@@ -21,21 +21,9 @@ Because the spec is frozen and hashable it is also the model cache's key, so two
 different choices cannot collide in one process the way ``(role, economy)``
 would.
 
-**Only two knobs are ever sent, and LiteLLM translates them per provider.**
-Verified against litellm's own transformation:
-
-===============  ==================================================
-Provider         ``max_tokens=32768, reasoning_effort="low"`` becomes
-===============  ==================================================
-Anthropic        ``max_tokens`` + ``thinking={"type": "adaptive"}``
-OpenAI           ``max_completion_tokens`` + ``reasoning_effort``
-DeepSeek         ``max_tokens`` + ``thinking={"type": "enabled"}``
-Gemini           ``thinkingConfig={"thinkingBudget": ...}``
-===============  ==================================================
-
-So ``reasoning_effort`` is the portable knob and ``thinking`` is not (OpenAI does
-not accept it). Sending provider-native parameters here would re-introduce
-exactly the cross-provider special-casing LiteLLM was adopted to remove.
+**Only two knobs are ever sent, and LiteLLM translates them per provider**: the
+output ceiling and ``reasoning_effort``. Never send a provider's own reasoning
+parameter from here; that is the special-casing LiteLLM was adopted to remove.
 
 Decisions: AGT-019 in ``docs/root/dev/decisions/chat-agent.md``.
 """
@@ -43,6 +31,7 @@ Decisions: AGT-019 in ``docs/root/dev/decisions/chat-agent.md``.
 import logging
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Any
 
 from reporting import settings
 
@@ -142,12 +131,13 @@ class ModelSpec:
 
 
 def warm_model_metadata() -> None:
-    """Import litellm now, rather than inside the first :func:`capability` call.
+    """Pay now, off the event loop, what the first :func:`capability` call would.
 
-    The import is the cost, not the lookup, so this needs no model id and works
-    whatever the deployment is configured with.
+    That is importing litellm, and for an Anthropic model fetching litellm's
+    beta-header config, which can block for seconds. Needs no configured model.
+    Never raises.
     """
-    import litellm  # noqa: F401
+    _transform_accepts("anthropic/claude", temperature=0.2)
 
 
 @lru_cache(maxsize=64)
@@ -183,34 +173,52 @@ def _provider_of(model_id: str) -> str:
         return ""
 
 
-def _accepts_temperature(model_id: str) -> bool:
-    """Whether a temperature may be sent, asked of litellm rather than assumed.
+def _transform_accepts(model_id: str, **params: Any) -> bool:
+    """Whether litellm's parameter transform accepts these for the model.
 
-    There is no capability flag for this and the model database is misleading --
-    ``get_supported_openai_params`` reports ``temperature`` for ``gpt-5``, which
-    then refuses it. The parameter transform is the authority, so this asks it.
-    Offline and cached, so it costs one call per model per process.
+    The transform is the authority: ``get_supported_openai_params`` lists
+    parameters and levels a model then refuses. Offline. Only an explicit
+    refusal counts; an unknown provider or an import problem does not.
     """
     try:
-        from litellm.exceptions import UnsupportedParamsError
+        from litellm import get_llm_provider
+        from litellm.exceptions import BadRequestError
         from litellm.utils import get_optional_params
 
-        model, provider = model_id, _provider_of(model_id)
+        model, provider = get_llm_provider(model=model_id)[:2]
         try:
-            from litellm import get_llm_provider
-
-            model = str(get_llm_provider(model=model_id)[0] or model_id)
-        except Exception:
-            pass
-        try:
-            get_optional_params(model=model, custom_llm_provider=provider, temperature=0.2)
-        except UnsupportedParamsError:
+            get_optional_params(model=model, custom_llm_provider=provider, **params)
+        except BadRequestError:
             return False
     except Exception:
-        # Anything else -- an unknown provider, an import problem -- is not
-        # evidence that temperature is refused.
         return True
     return True
+
+
+def _accepts_temperature(model_id: str) -> bool:
+    return _transform_accepts(model_id, temperature=0.2)
+
+
+#: The levels that can be sent, weakest first.
+_GRADED_EFFORTS = REASONING_EFFORTS[1:]
+
+
+@lru_cache(maxsize=256)
+def supported_effort(model_id: str, effort: str) -> str:
+    """The level closest to ``effort`` that the model accepts, the stronger on a tie.
+
+    Models differ in which levels they take: some cannot turn thinking off and
+    refuse ``none``, others have no ``minimal`` or ``xhigh``. A refused level
+    fails the call, and the router asks for ``none`` by default (AGT-067).
+    """
+    if effort not in _GRADED_EFFORTS:
+        return effort
+    wanted = _GRADED_EFFORTS.index(effort)
+    nearest_first = sorted(range(len(_GRADED_EFFORTS)), key=lambda level: (abs(level - wanted), -level))
+    for level in nearest_first:
+        if _transform_accepts(model_id, reasoning_effort=_GRADED_EFFORTS[level]):
+            return _GRADED_EFFORTS[level]
+    return effort
 
 
 def derive_max_output_tokens(model_id: str) -> int:
@@ -266,110 +274,35 @@ def _role_reasoning_effort(stage: str) -> str:
     ).strip()
 
 
-#: How much of the output allowance each level gives to thinking, for providers
-#: that take a number rather than a word. Fractions of the call's own ceiling, so
-#: they scale with the model instead of needing a table per model.
-_EFFORT_BUDGET_SHARE = {"minimal": 0.05, "low": 0.15, "medium": 0.35, "high": 0.6, "xhigh": 0.8}
-#: Anthropic's floor for `budget_tokens`; below it the request is rejected.
-_MIN_THINKING_BUDGET = 1_024
-
-
-def thinking_budget_tokens(spec: "ModelSpec") -> int:
-    """Tokens of thinking for an effort level, for providers that want a number.
-
-    A share of the call's own ceiling rather than a constant, so one profile
-    means the same thing on a 16k model and a 393k one. Held well below the
-    ceiling because thinking and the answer come out of the same allowance and
-    the answer still has to fit.
-    """
-    share = _EFFORT_BUDGET_SHARE.get(spec.reasoning_effort, 0.0)
-    if share <= 0 or spec.max_output_tokens <= 0:
-        return 0
-    budget = int(spec.max_output_tokens * share)
-    # Never more than half: past that the thinking can crowd out the answer it
-    # exists to produce.
-    return max(_MIN_THINKING_BUDGET, min(budget, spec.max_output_tokens // 2))
-
-
 def reasoning_kwargs(spec: "ModelSpec") -> dict[str, object]:
-    """The provider's own reasoning parameters for this spec.
-
-    ``reasoning_effort`` alone is **not** enough, which is why this exists.
-    LiteLLM's mapping is lossy on two of the four providers we run: it collapses
-    every level to ``thinking: {"type": "enabled"}`` on DeepSeek and
-    ``{"type": "adaptive"}`` on Anthropic, so a "high" and a "minimal" reach the
-    provider identical. Graded control *is* available on both -- Anthropic takes
-    ``budget_tokens``, DeepSeek passes anything through ``extra_body`` -- and
-    OpenAI and Gemini are graded natively.
-
-    Rendering it here keeps the provider knowledge in the one place that already
-    knows the model, so no call site learns a provider name.
-    """
+    """The reasoning parameter for this spec, empty to leave the provider's default."""
     if not spec.reasoning_effort or spec.reasoning_effort == "default":
         return {}
-    provider = capability(spec.model_id).provider
-    if spec.reasoning_effort == "none":
-        # Off, in each provider's spelling. Anthropic and DeepSeek need to be
-        # told explicitly; for the natively-graded providers the level is a
-        # value they already understand.
-        if provider == "anthropic":
-            return {"thinking": {"type": "disabled"}}
-        if provider == "deepseek":
-            return {"extra_body": {"reasoning_effort": "none"}}
-        return {"reasoning_effort": "none"}
-    if provider == "anthropic":
-        return {"thinking": {"type": "enabled", "budget_tokens": thinking_budget_tokens(spec)}}
-    if provider == "deepseek":
-        # Straight through: litellm would otherwise flatten the level away.
-        return {"extra_body": {"reasoning_effort": spec.reasoning_effort}}
-    # OpenAI and Gemini grade this themselves, and litellm maps it correctly.
-    return {"reasoning_effort": spec.reasoning_effort}
+    return {"reasoning_effort": supported_effort(spec.model_id, spec.reasoning_effort)}
 
 
 def applied_reasoning_effort(model: object) -> str:
-    """The reasoning setting that actually reached the wire, read back off the model.
+    """The reasoning level that was sent, read back off the model.
 
-    Read rather than re-resolved on purpose. ``reasoning_effort`` is delivered
-    through ``model_kwargs`` because ChatLiteLLM silently swallows it as a
-    constructor argument (AGT-019) -- so "what this deployment configured" and
-    "what the provider was told" are two different questions, and a trace that
-    answers the first cannot show that the second went missing.
+    Read rather than re-resolved on purpose: ChatLiteLLM silently ignores
+    ``reasoning_effort`` as a constructor argument, and :func:`supported_effort`
+    may have replaced the configured level, so what was configured and what the
+    provider was told are different questions (AGT-019).
     """
-    kwargs = getattr(model, "model_kwargs", None) or {}
-    if not isinstance(kwargs, dict):
-        return ""
-    direct = kwargs.get("reasoning_effort")
-    if direct:
-        return str(direct)
-    extra = kwargs.get("extra_body")
-    if isinstance(extra, dict) and extra.get("reasoning_effort"):
-        return str(extra["reasoning_effort"])
-    thinking = kwargs.get("thinking")
-    if isinstance(thinking, dict):
-        if thinking.get("type") == "disabled":
-            return "none"
-        if thinking.get("budget_tokens"):
-            return f"budget:{thinking['budget_tokens']}"
-    return ""
+    kwargs = getattr(model, "model_kwargs", None)
+    return str(kwargs.get("reasoning_effort") or "") if isinstance(kwargs, dict) else ""
 
 
 def temperature_for(spec: "ModelSpec") -> float | None:
     """The temperature to send, or ``None`` to send none at all.
 
-    Two models refuse the configured value and there is no capability flag that
-    says so. OpenAI's reasoning models reject a temperature outright -- and with
-    ``litellm.drop_params`` False that raises rather than being dropped, so a
-    deployment on ``gpt-5`` fails every call. Anthropic accepts one at the
-    litellm layer but the API rejects any value but 1 once extended thinking is
-    on, which is a failure that only appears when reasoning is enabled.
+    None for a model that refuses one, which would fail the call, and none for a
+    call asked to reason: providers reject or ignore it there (AGT-067).
     """
     if not capability(spec.model_id).supports_temperature:
         return None
-    if spec.reasoning_effort not in ("", "default", "none"):
-        if capability(spec.model_id).provider == "anthropic":
-            # Extended thinking fixes it at 1; anything else is refused.
-            return 1.0
-    return settings.CHAT_LLM_TEMPERATURE
+    effort = str(reasoning_kwargs(spec).get("reasoning_effort") or "none")
+    return settings.CHAT_LLM_TEMPERATURE if effort == "none" else None
 
 
 def model_id_for_role(role: str, *, economy: bool = False) -> str:

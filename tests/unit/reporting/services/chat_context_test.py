@@ -261,7 +261,7 @@ def test_breakpoints_land_on_the_system_prompt_and_the_last_message(mocker):
     )
 
     assert system == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
-    assert out[0].content == "one"  # untouched
+    assert out[0].content == [{"type": "text", "text": "one"}]  # a block, but not marked
     assert out[-1].content[0]["cache_control"] == {"type": "ephemeral"}
 
 
@@ -275,11 +275,9 @@ def test_the_cached_prefix_ends_before_the_session_digest(mocker):
     messages = [_human("h1"), _human("a1"), _human("digest", session_memory=True), _human("latest")]
     _, out = chat_context.with_cache_breakpoints(_model("anthropic/claude-sonnet-4-6"), "sys", messages)
 
-    assert isinstance(out[1].content, list)  # the message just before the digest
-    assert out[2].content == "digest"  # the digest itself is never a breakpoint
-    assert isinstance(out[3].content, list)  # and the rolling within-turn mark
-    # Four is the provider's limit; we stay well inside it.
-    assert sum(1 for m in out if isinstance(m.content, list)) <= 3
+    # The message just before the digest, and the rolling within-turn mark. The
+    # digest itself is never a breakpoint.
+    assert ["cache_control" in m.content[0] for m in out] == [False, True, False, True]
 
 
 def test_a_short_system_prompt_is_not_reshaped_for_nothing(mocker):
@@ -321,14 +319,12 @@ def test_a_message_list_gets_a_rolling_breakpoint_on_its_last_entry(mocker):
 
     out = chat_context.with_message_cache_breakpoints(_model("anthropic/claude-sonnet-4-6"), messages)
 
-    assert out[0].content == "system-ish"
-    assert out[1].content == "one"
+    assert out[0].content == [{"type": "text", "text": "system-ish"}]
+    assert out[1].content == [{"type": "text", "text": "one"}]
     assert out[-1].content[0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_content_already_in_block_form_is_marked_in_place(mocker):
-    """The sub-agent normalizes tool results into text blocks before the call,
-    so a string-only implementation silently marked nothing on that path."""
     from langchain_core.messages import ToolMessage
 
     mocker.patch("reporting.settings.CHAT_LLM_PROMPT_CACHE_ENABLED", True)
@@ -341,6 +337,50 @@ def test_content_already_in_block_form_is_marked_in_place(mocker):
     assert out[-1].content[-1]["text"] == "tool output"
     # The original list is not mutated in place.
     assert blocks[-1] == {"type": "text", "text": "tool output"}
+
+
+async def test_claude_gets_its_thinking_back_as_the_breakpoint_moves(mocker):
+    """The mark sits on a different message in each call of a tool loop. The
+    library replays signed thinking only when what came before it is unchanged,
+    so moving the mark must not change any message (AGT-067)."""
+    import litellm
+    from langchain_core.messages import SystemMessage, ToolMessage
+    from langchain_litellm import ChatLiteLLM
+
+    mocker.patch("reporting.settings.CHAT_LLM_PROMPT_CACHE_ENABLED", True)
+    mocker.patch("reporting.settings.CHAT_LLM_PROMPT_CACHE_MIN_TOKENS", 0)
+    sent = []
+
+    async def completion(**kwargs):
+        sent.append(kwargs["messages"])
+
+        async def stream():
+            call = len(sent)
+            deltas = [
+                {"thinking_blocks": [{"type": "thinking", "thinking": "hm", "signature": f"sig-{call}"}]},
+                {
+                    "content": "checking",
+                    "tool_calls": [
+                        {"index": 0, "id": f"c{call}", "type": "function", "function": {"name": "t", "arguments": "{}"}}
+                    ],
+                },
+            ]
+            for delta in deltas:
+                yield {"choices": [{"index": 0, "delta": {"role": "assistant", **delta}}]}
+
+        return stream()
+
+    mocker.patch.object(litellm, "acompletion", completion)
+    model = ChatLiteLLM(model="anthropic/claude-opus-4-8", api_key="fake", streaming=True)
+    tool = {"type": "function", "function": {"name": "t", "description": "t", "parameters": {"type": "object"}}}
+    history = [_human("question")]
+    for call in range(1, 4):
+        system, messages = chat_context.with_cache_breakpoints(model, "sys", history)
+        reply = await model.bind_tools([tool]).ainvoke([SystemMessage(content=system), *messages])
+        history = [*history, reply, ToolMessage(content="result", tool_call_id=f"c{call}")]
+
+    replayed = [[b["signature"] for b in m["thinking_blocks"]] for m in sent[-1] if m["role"] == "assistant"]
+    assert replayed == [["sig-1"], ["sig-2"]]
 
 
 def test_a_non_anthropic_message_list_is_left_alone(mocker):

@@ -107,6 +107,7 @@ Primary code: `reporting/services/chat_models.py`,
 | [AGT-043](agt/agt-043.md) | Every stage resolves its model and effort the same way |
 | [AGT-045](agt/agt-045.md) | Model families lock on first use; reasoning remains selectable |
 | [AGT-046](agt/agt-046.md) | Seeded model profiles match by name and select the default first |
+| [AGT-067](agt/agt-067.md) | LiteLLM grades reasoning effort; Claude's thinking is kept within a loop |
 <!-- /decision-index -->
 
 ## Tracing

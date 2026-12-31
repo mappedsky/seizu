@@ -922,10 +922,8 @@ CHAT_LLM_MAX_OUTPUT_TOKENS_CAP = int_env("CHAT_LLM_MAX_OUTPUT_TOKENS_CAP", 32_76
 # How much of the output allowance a reasoning model may spend thinking:
 # LiteLLM's fixed vocabulary: "default", "none", "minimal", "low", "medium",
 # "high", or "xhigh". Empty also uses the provider's default.
-# LiteLLM translates this into each provider's native shape (Anthropic/DeepSeek
-# `thinking`, Gemini `thinkingConfig`, OpenAI `reasoning_effort`), so this stays
-# the one portable knob; sending a provider-native parameter instead would
-# re-introduce the special-casing LiteLLM was adopted to remove.
+# LiteLLM translates it for each provider. A level the model does not accept
+# becomes the closest one it does (AGT-067).
 CHAT_LLM_REASONING_EFFORT = str_env("CHAT_LLM_REASONING_EFFORT", "")
 # Per-stage overrides, empty to inherit CHAT_LLM_REASONING_EFFORT. The stages
 # want opposite things: reasoning is what decomposition and judgment are for,

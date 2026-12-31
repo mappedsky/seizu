@@ -26,7 +26,7 @@ from reporting.services.mcp_builtins.sandbox import (
     _get_sandbox_model,
     _handle_delegate,
     _subagent_prompt,
-    _ToolMessageNormalizingModel,
+    _SubAgentModel,
     _wrap_with_detail_events,
 )
 from reporting.services.sandbox_backend import _E2BSandboxBackend, open_backend
@@ -1194,84 +1194,18 @@ async def test_wrap_with_detail_events_preserves_tool_without_coroutine() -> Non
 
 
 # ---------------------------------------------------------------------------
-# _ToolMessageNormalizingModel — works around LiteLLM DeepSeek transformer bug
+# _SubAgentModel
 # ---------------------------------------------------------------------------
 
 
-async def test_normalizing_model_converts_string_tool_message_content() -> None:
-    """String ToolMessage.content is rewritten to [{"type":"text","text":...}] before the inner model sees it."""
-    from langchain_core.messages import HumanMessage, ToolMessage
-
-    captured: list[Any] = []
-
-    async def fake_ainvoke(input: Any, config: Any = None, **kwargs: Any) -> Any:
-        captured.extend(input if isinstance(input, list) else [])
-        return MagicMock(content="response")
-
-    inner = MagicMock()
-    inner.ainvoke = fake_ainvoke
-    model = _ToolMessageNormalizingModel(inner)
-
-    await model.ainvoke([HumanMessage(content="hello"), ToolMessage(content="tool result", tool_call_id="tc1")])
-
-    tool_msgs = [m for m in captured if isinstance(m, ToolMessage)]
-    assert len(tool_msgs) == 1
-    assert tool_msgs[0].content == [{"type": "text", "text": "tool result"}]
-
-
-async def test_normalizing_model_passthrough_list_tool_message_content() -> None:
-    """ToolMessage.content already in list form is not double-wrapped."""
-    from langchain_core.messages import ToolMessage
-
-    captured: list[Any] = []
-
-    async def fake_ainvoke(input: Any, config: Any = None, **kwargs: Any) -> Any:
-        captured.extend(input if isinstance(input, list) else [])
-        return MagicMock(content="response")
-
-    inner = MagicMock()
-    inner.ainvoke = fake_ainvoke
-    model = _ToolMessageNormalizingModel(inner)
-
-    original_content: list[Any] = [{"type": "text", "text": "already a block"}]
-    await model.ainvoke([ToolMessage(content=original_content, tool_call_id="tc1")])
-
-    tool_msgs = [m for m in captured if isinstance(m, ToolMessage)]
-    assert tool_msgs[0].content == original_content
-
-
-async def test_normalizing_model_converts_list_of_strings_in_any_message() -> None:
-    """Any message with list content containing plain strings has strings wrapped in text blocks."""
-    from langchain_core.messages import AIMessage
-
-    captured: list[Any] = []
-
-    async def fake_ainvoke(input: Any, config: Any = None, **kwargs: Any) -> Any:
-        captured.extend(input if isinstance(input, list) else [])
-        return MagicMock(content="response")
-
-    inner = MagicMock()
-    inner.ainvoke = fake_ainvoke
-    model = _ToolMessageNormalizingModel(inner)
-
-    await model.ainvoke([AIMessage(content=["thinking text", "response text"])])  # type: ignore[arg-type]
-
-    ai_msgs = [m for m in captured if isinstance(m, AIMessage)]
-    assert len(ai_msgs) == 1
-    assert ai_msgs[0].content == [
-        {"type": "text", "text": "thinking text"},
-        {"type": "text", "text": "response text"},
-    ]
-
-
-def test_normalizing_model_bind_tools_returns_wrapped_model() -> None:
-    """bind_tools returns another _ToolMessageNormalizingModel so normalization survives create_react_agent's bind."""
+def test_sub_agent_model_bind_tools_returns_wrapped_model() -> None:
+    """bind_tools returns another _SubAgentModel so budgeting and tracing survive create_react_agent's bind."""
     inner = MagicMock()
     inner.bind_tools = MagicMock(return_value=MagicMock())
-    model = _ToolMessageNormalizingModel(inner)
+    model = _SubAgentModel(inner)
 
     bound = model.bind_tools([])
-    assert isinstance(bound, _ToolMessageNormalizingModel)
+    assert isinstance(bound, _SubAgentModel)
 
 
 def test_get_sandbox_model_is_built_from_the_resolved_stage_spec() -> None:
@@ -1294,7 +1228,7 @@ def test_get_sandbox_model_is_built_from_the_resolved_stage_spec() -> None:
     ):
         model = _get_sandbox_model()
 
-    assert isinstance(model, _ToolMessageNormalizingModel)
+    assert isinstance(model, _SubAgentModel)
     assert build.call_args.args[0] == spec
     assert build.call_args.args[0].role == "sandbox_subagent"
 
@@ -1657,7 +1591,7 @@ async def test_sandbox_subagent_spend_reaches_the_run_ledger() -> None:
     """Regression: inner calls used to bill nobody, so a delegation-heavy turn
     reported a comfortable ledger while making thousands of LLM calls."""
     controller = BudgetController(initial_budget_ledger())
-    wrapped = _ToolMessageNormalizingModel(_MeteredModel(input_tokens=500, output_tokens=100))
+    wrapped = _SubAgentModel(_MeteredModel(input_tokens=500, output_tokens=100))
     chat_budget.set_current_budget_controller(controller)
     try:
         await wrapped.ainvoke([HumanMessage(content="do a thing")])
@@ -1677,7 +1611,7 @@ async def test_sandbox_subagent_stops_when_the_run_budget_is_spent() -> None:
     ledger.update({"token_limit": 2_000, "reserve_tokens": 0, "max_llm_calls": 0})
     controller = BudgetController(ledger)
     model = _MeteredModel(input_tokens=800, output_tokens=200)
-    wrapped = _ToolMessageNormalizingModel(model)
+    wrapped = _SubAgentModel(model)
 
     chat_budget.set_current_budget_controller(controller)
     try:
@@ -1693,7 +1627,7 @@ async def test_sandbox_subagent_stops_when_the_run_budget_is_spent() -> None:
 
 async def test_sandbox_metering_is_inert_without_a_controller() -> None:
     model = _MeteredModel()
-    wrapped = _ToolMessageNormalizingModel(model)
+    wrapped = _SubAgentModel(model)
     chat_budget.set_current_budget_controller(None)
 
     result = await wrapped.ainvoke([HumanMessage(content="no ledger here")])
@@ -1711,7 +1645,7 @@ async def test_a_failed_inner_call_releases_its_reservation() -> None:
             raise RuntimeError("provider down")
 
     controller = BudgetController(initial_budget_ledger())
-    wrapped = _ToolMessageNormalizingModel(_Boom())
+    wrapped = _SubAgentModel(_Boom())
     chat_budget.set_current_budget_controller(controller)
     try:
         with pytest.raises(RuntimeError):
@@ -2246,7 +2180,7 @@ async def test_the_sub_agent_call_carries_a_cache_breakpoint(mocker) -> None:
     tokens are: 200,761 of a measured turn's 246,210, read at 0%."""
     from langchain_core.messages import AIMessage, HumanMessage
 
-    from reporting.services.mcp_builtins.sandbox import _ToolMessageNormalizingModel
+    from reporting.services.mcp_builtins.sandbox import _SubAgentModel
 
     mocker.patch("reporting.settings.CHAT_LLM_PROMPT_CACHE_ENABLED", True)
     seen: list[Any] = []
@@ -2258,10 +2192,10 @@ async def test_the_sub_agent_call_carries_a_cache_breakpoint(mocker) -> None:
             seen.append(messages)
             return AIMessage(content="ok")
 
-    wrapper = _ToolMessageNormalizingModel(_Inner())
+    wrapper = _SubAgentModel(_Inner())
     await wrapper.ainvoke([HumanMessage(content="system"), HumanMessage(content="latest")])
 
-    assert seen[0][0].content == "system"  # untouched
+    assert "cache_control" not in seen[0][0].content[0]
     assert seen[0][-1].content[0]["cache_control"] == {"type": "ephemeral"}
 
 

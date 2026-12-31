@@ -36,7 +36,7 @@ import posixpath
 import uuid
 from typing import Any
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import Runnable
 from langchain_core.tools import StructuredTool
 from langgraph.config import get_stream_writer
@@ -1066,21 +1066,12 @@ def _discovery_tools(undiscovered: list[Any], invoke: Any) -> list[Any]:
     ]
 
 
-class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
-    """Wraps a LangChain chat model to normalize ToolMessage content to list format.
-
-    Some LiteLLM provider transformers (e.g. DeepSeek in LiteLLM ≥1.87) call
-    ``convert_content_list_to_str`` unconditionally on all messages, which
-    crashes when ``ToolMessage.content`` is a plain Python string — the
-    transformer iterates over the string characters and calls ``.get("text")``
-    on each one.  This wrapper converts any such string to
-    ``[{"type": "text", "text": content}]`` before forwarding, which is a
-    universally understood content-block format.
+class _SubAgentModel(Runnable):  # type: ignore[type-arg]
+    """The sub-agent's chat model, with every call cached, budgeted and traced.
 
     Inherits from ``Runnable`` so that ``create_react_agent``'s internal
-    ``prompt | model`` pipeline accepts it.  ``bind_tools`` wraps the result
-    in another ``_ToolMessageNormalizingModel`` so the normalization persists
-    after ``create_react_agent``'s ``model.bind_tools(tools)`` call.
+    ``prompt | model`` pipeline accepts it. ``bind_tools`` wraps the result in
+    another one, so this still applies after ``create_react_agent`` binds.
     """
 
     def __init__(self, model: Any) -> None:
@@ -1089,35 +1080,13 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
     def __getattr__(self, name: str) -> Any:
         return getattr(self._model, name)
 
-    def _normalize(self, input: Any) -> Any:
-        if not isinstance(input, list):
-            return input
-        normalized: list[Any] = []
-        for msg in input:
-            if not hasattr(msg, "content"):
-                normalized.append(msg)
-                continue
-            if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
-                # String ToolMessage content → wrap in a text content block so the
-                # DeepSeek LiteLLM transformer (which calls c.get("text") on every
-                # element of a list) doesn't crash when it sees a plain string.
-                msg = msg.model_copy(update={"content": [{"type": "text", "text": msg.content}]})
-            elif isinstance(msg.content, list) and any(isinstance(c, str) for c in msg.content):
-                # Any message whose content list contains raw strings needs the same
-                # treatment — convert string elements to {"type":"text","text":"…"}.
-                msg = msg.model_copy(
-                    update={"content": [{"type": "text", "text": c} if isinstance(c, str) else c for c in msg.content]}
-                )
-            normalized.append(msg)
-        return normalized
-
-    def bind_tools(self, tools: list[Any], **kwargs: Any) -> "_ToolMessageNormalizingModel":
-        return _ToolMessageNormalizingModel(self._model.bind_tools(tools, **kwargs))
+    def bind_tools(self, tools: list[Any], **kwargs: Any) -> "_SubAgentModel":
+        return _SubAgentModel(self._model.bind_tools(tools, **kwargs))
 
     def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
-        return self._model.invoke(self._cacheable(self._normalize(input)), config, **kwargs)
+        return self._model.invoke(self._cacheable(input), config, **kwargs)
 
-    def _cacheable(self, normalized: Any) -> Any:
+    def _cacheable(self, messages: Any) -> Any:
         """Roll a cache breakpoint along the sub-agent's growing message list.
 
         Every inner call re-sends the whole conversation so far, which is the
@@ -1125,8 +1094,8 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
         and on a provider that caches nothing without one it read zero. It is
         where the tokens are: 200,761 of a measured turn's 246,210.
         """
-        if not isinstance(normalized, list):
-            return normalized
+        if not isinstance(messages, list):
+            return messages
         # The sub-agent's system prompt and tools are inside the list and the
         # bound model, so the message sequence is the whole fingerprint here.
         # Keyed per *delegation*: every delegation opens with the same system
@@ -1135,8 +1104,8 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
         from reporting.services.chat_graph import _current_tool_detail_id
 
         delegation = _current_tool_detail_id.get() or chat_budget.current_budget_scope() or "delegation"
-        chat_context.log_cache_divergence(f"sandbox:{delegation}", self._model, "", "", normalized)
-        return chat_context.with_message_cache_breakpoints(self._model, normalized)
+        chat_context.log_cache_divergence(f"sandbox:{delegation}", self._model, "", "", messages)
+        return chat_context.with_message_cache_breakpoints(self._model, messages)
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
         # Traced here for the same reason it is budgeted here: this is the one
@@ -1165,11 +1134,11 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
     async def _ainvoke_traced(
         self, input: Any, config: Any, current: Any, scope: str, phase: str, **kwargs: Any
     ) -> Any:
-        normalized = self._cacheable(self._normalize(input))
-        telemetry.set_attributes(current, input_messages=telemetry.prompt(str(normalized)))
+        request = self._cacheable(input)
+        telemetry.set_attributes(current, input_messages=telemetry.prompt(str(request)))
         controller = chat_budget.current_budget_controller()
         if controller is None:
-            response = await self._model.ainvoke(normalized, config=config, **kwargs)
+            response = await self._model.ainvoke(request, config=config, **kwargs)
             telemetry.set_attributes(
                 current,
                 response=telemetry.content(message_text(getattr(response, "content", ""))),
@@ -1180,7 +1149,7 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
         # the sandbox subagent's spend can be seen at all. Reserving (rather
         # than only recording afterwards) is what makes an exhausted run stop
         # delegating instead of continuing to spend invisibly.
-        messages = normalized if isinstance(normalized, list) else []
+        messages = request if isinstance(request, list) else []
         estimated_input = chat_budget.estimate_tokens(self._model, "", messages, [])
         # Was `CHAT_LLM_MAX_TOKENS`, which defaults to 0 (= "derive it from the
         # model") -- so the run's *largest* spender reserved no output at all
@@ -1208,7 +1177,7 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
         )
         settled = False
         try:
-            response = await self._model.ainvoke(normalized, config=config, **kwargs)
+            response = await self._model.ainvoke(request, config=config, **kwargs)
         finally:
             if not settled:
                 # BaseException, not Exception: every delegation runs under
@@ -1267,7 +1236,7 @@ class _ToolMessageNormalizingModel(Runnable):  # type: ignore[type-arg]
         return response
 
 
-def _get_sandbox_model() -> "_ToolMessageNormalizingModel":
+def _get_sandbox_model() -> "_SubAgentModel":
     """The sub-agent's chat model, resolved like every other stage.
 
     It used to build ``ChatLiteLLM`` itself whenever ``SANDBOX_LLM_MODEL`` was
@@ -1280,7 +1249,7 @@ def _get_sandbox_model() -> "_ToolMessageNormalizingModel":
     """
     from reporting.services.chat_graph import build_chat_model
 
-    return _ToolMessageNormalizingModel(build_chat_model(model_profiles.require_current_spec("sandbox_subagent")))
+    return _SubAgentModel(build_chat_model(model_profiles.require_current_spec("sandbox_subagent")))
 
 
 _SANDBOX_TITLE = "Tool: sandbox__delegate"

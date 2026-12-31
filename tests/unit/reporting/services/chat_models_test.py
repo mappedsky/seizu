@@ -226,45 +226,43 @@ def _spec(model_id: str, effort: str, max_output: int = 32_768) -> chat_models.M
 @pytest.mark.parametrize(
     ("model_id", "effort", "expected"),
     [
-        # Graded natively; litellm maps the level correctly.
         ("openai/gpt-5", "low", {"reasoning_effort": "low"}),
         ("gemini/gemini-2.5-pro", "high", {"reasoning_effort": "high"}),
-        ("openai/gpt-5", "xhigh", {"reasoning_effort": "xhigh"}),
-        # Not graded by litellm's mapping -- it collapses every level to one
-        # value -- so the level is rendered into the provider's own parameter.
-        ("deepseek/deepseek-v4-pro", "high", {"extra_body": {"reasoning_effort": "high"}}),
-        # Off, in each provider's spelling.
-        ("anthropic/claude-sonnet-4-6", "none", {"thinking": {"type": "disabled"}}),
-        ("deepseek/deepseek-v4-pro", "none", {"extra_body": {"reasoning_effort": "none"}}),
-        ("openai/gpt-5", "none", {"reasoning_effort": "none"}),
+        ("deepseek/deepseek-v4-pro", "high", {"reasoning_effort": "high"}),
+        ("deepseek/deepseek-v4-pro", "none", {"reasoning_effort": "none"}),
+        ("anthropic/claude-opus-4-8", "high", {"reasoning_effort": "high"}),
+        ("anthropic/claude-haiku-5-5", "none", {"reasoning_effort": "none"}),
+        # Cannot turn thinking off, so the weakest level it takes is sent.
+        ("anthropic/claude-fable-5-1", "none", {"reasoning_effort": "minimal"}),
+        ("openai/gpt-5", "none", {"reasoning_effort": "minimal"}),
+        # A level the model lacks becomes its nearest, the stronger on a tie.
+        ("openai/gpt-5", "xhigh", {"reasoning_effort": "high"}),
+        ("openai/gpt-5.1", "minimal", {"reasoning_effort": "low"}),
         # Nothing configured sends nothing.
         ("openai/gpt-5", "", {}),
         ("openai/gpt-5", "default", {}),
+        # A model litellm cannot route is not second-guessed.
+        ("some-gateway-model", "none", {"reasoning_effort": "none"}),
     ],
 )
-def test_effort_renders_into_the_providers_own_parameters(model_id, effort, expected):
-    """`reasoning_effort` alone is not enough: litellm flattens every level to
-    one value on DeepSeek and Anthropic, so "high" and "minimal" would reach
-    those providers identical."""
+def test_effort_is_sent_at_a_level_the_model_accepts(model_id, effort, expected):
+    """A refused level fails the call, and the router asks for `none` by default."""
     assert chat_models.reasoning_kwargs(_spec(model_id, effort)) == expected
 
 
-def test_anthropic_gets_a_graded_budget_that_scales_with_the_ceiling():
-    """A share of the call's own ceiling, so one profile means the same thing on
-    a 16k model and a 393k one."""
-    low = chat_models.reasoning_kwargs(_spec("anthropic/claude-sonnet-4-6", "low"))
-    high = chat_models.reasoning_kwargs(_spec("anthropic/claude-sonnet-4-6", "high"))
+@pytest.mark.parametrize("model", ["anthropic/claude-opus-4-8", "deepseek/deepseek-v4-pro"])
+def test_every_level_reaches_the_provider_as_itself(model):
+    """Seizu used to render levels itself, because litellm sent one value for all of them."""
+    import litellm
 
-    assert low["thinking"]["budget_tokens"] < high["thinking"]["budget_tokens"]
-    # Never more than half, or the thinking crowds out the answer it exists for.
-    assert high["thinking"]["budget_tokens"] <= 32_768 // 2
+    name, provider = litellm.get_llm_provider(model)[:2]
+    sent = {}
+    for effort in ("low", "medium", "high", "xhigh"):
+        kwargs = chat_models.reasoning_kwargs(_spec(model, effort))
+        params = litellm.get_optional_params(model=name, custom_llm_provider=provider, max_tokens=32_768, **kwargs)
+        sent[effort] = params.get("reasoning_effort") or params["output_config"]["effort"]
 
-
-def test_a_thinking_budget_never_falls_below_the_providers_floor():
-    """Anthropic rejects a budget under 1024 outright."""
-    budget = chat_models.thinking_budget_tokens(_spec("anthropic/claude-sonnet-4-6", "minimal", max_output=4_096))
-
-    assert budget >= 1_024
+    assert sent == {effort: effort for effort in sent}
 
 
 # --- temperature ----------------------------------------------------------------
@@ -279,12 +277,14 @@ def test_temperature_is_omitted_for_a_model_that_refuses_one():
     assert chat_models.temperature_for(_spec("openai/gpt-4o", "")) is not None
 
 
-def test_anthropic_thinking_forces_temperature_to_one():
-    """Accepted at the litellm layer but rejected by the API: extended thinking
-    fixes temperature at 1, and litellm does not strip a different value."""
-    assert chat_models.temperature_for(_spec("anthropic/claude-sonnet-4-6", "low")) == 1.0
+def test_a_call_asked_to_reason_is_sent_no_temperature():
+    """Claude 4.6 takes a temperature at the litellm layer but the API rejects any
+    value but 1 once it is thinking."""
+    assert chat_models.temperature_for(_spec("anthropic/claude-sonnet-4-6", "low")) is None
+    assert chat_models.temperature_for(_spec("deepseek/deepseek-v4-pro", "low")) is None
     # Without thinking the configured value stands.
-    assert chat_models.temperature_for(_spec("anthropic/claude-sonnet-4-6", "")) != 1.0
+    assert chat_models.temperature_for(_spec("anthropic/claude-sonnet-4-6", "")) == settings.CHAT_LLM_TEMPERATURE
+    assert chat_models.temperature_for(_spec("deepseek/deepseek-v4-pro", "none")) == settings.CHAT_LLM_TEMPERATURE
 
 
 # --- stages ---------------------------------------------------------------------
@@ -342,24 +342,25 @@ def test_the_router_defaults_to_no_reasoning(mocker):
         assert chat_models.resolve(stage).reasoning_effort == ""
 
 
-def test_the_effort_on_the_wire_is_read_back_per_provider():
-    """Read off the model, not re-resolved: reasoning_effort travels through
-    model_kwargs because ChatLiteLLM swallows it as a constructor argument, so
-    "configured" and "sent" are different questions (AGT-019, AGT-033)."""
+def test_the_effort_on_the_wire_is_read_back_off_the_model():
+    """Read off the model, not re-resolved: "configured" and "sent" are different
+    questions (AGT-019, AGT-033)."""
     from types import SimpleNamespace
 
     from reporting.services.chat_models import applied_reasoning_effort
 
-    # OpenAI/Gemini: graded natively.
     assert applied_reasoning_effort(SimpleNamespace(model_kwargs={"reasoning_effort": "medium"})) == "medium"
-    # DeepSeek: passed through extra_body so litellm cannot flatten the level.
-    assert applied_reasoning_effort(SimpleNamespace(model_kwargs={"extra_body": {"reasoning_effort": "low"}})) == "low"
-    # Anthropic: a token budget rather than a level.
-    assert (
-        applied_reasoning_effort(SimpleNamespace(model_kwargs={"thinking": {"type": "enabled", "budget_tokens": 4096}}))
-        == "budget:4096"
-    )
-    assert applied_reasoning_effort(SimpleNamespace(model_kwargs={"thinking": {"type": "disabled"}})) == "none"
     # Nothing configured, and a model that carries no kwargs at all.
     assert applied_reasoning_effort(SimpleNamespace(model_kwargs={})) == ""
     assert applied_reasoning_effort(SimpleNamespace()) == ""
+
+
+def test_warming_loads_the_beta_header_config(mocker):
+    """Otherwise the first Anthropic lookup fetches it on the event loop."""
+    from litellm import anthropic_beta_headers_manager as manager
+
+    mocker.patch.object(manager, "_BETA_HEADERS_CONFIG", None)
+
+    chat_models.warm_model_metadata()
+
+    assert manager._BETA_HEADERS_CONFIG
