@@ -489,6 +489,20 @@ async def test_a_step_behind_a_denied_approval_is_reported_live_and_on_reload(mo
     assert live["step-s2"] in saved and live["step-s3"] in saved
 
 
+def test_a_retry_that_never_starts_keeps_the_verdict_on_the_attempt_that_did():
+    plan = [_step("s1", "pending")]
+    rejected = {"step_id": "s1", "output": "half", "verified": False, "verify_reason": "Two are missing."}
+    shown_live = chat_orchestrator._verify_detail_data(plan[0], rejected)
+
+    events: list[dict[str, Any]] = []
+    results = chat_orchestrator._report_unreachable_steps(events.append, plan, [rejected])
+
+    assert results[0]["verify_reason"] == "Two are missing."
+    assert events[0]["data"]["body"] == "The retry never ran: the run ended before it could start."
+    replayed = chat_orchestrator._orchestration_details(plan, results)
+    assert shown_live in replayed and events[0]["data"] in replayed
+
+
 def test_steps_in_flight_are_not_mistaken_for_unreachable_ones():
     plan = [_step("s1", "awaiting"), _step("s2", "pending", depends_on=["s1"])]
     assert chat_orchestrator._fail_unreachable_steps(plan, []) == []

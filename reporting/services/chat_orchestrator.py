@@ -2527,12 +2527,16 @@ def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, 
         ]
         step["status"] = "failed"
         step["no_retry"] = True
-        reason = (
-            "Step never ran: it depends on " + ", ".join(unmet) + ", which did not complete."
-            if unmet
-            else "Step never ran: the run ended before it could start."
-        )
         prior = next((result for result in results if result["step_id"] == step["id"]), None)
+        # Judged once already, so it is only the retry that never ran, and the
+        # verdict it was given still stands.
+        judged = prior is not None and "verified" in prior
+        subject = "The retry" if judged else "Step"
+        reason = (
+            f"{subject} never ran: it depends on " + ", ".join(unmet) + ", which did not complete."
+            if unmet
+            else f"{subject} never ran: the run ended before it could start."
+        )
         results = _merge_results(
             results,
             [
@@ -2545,7 +2549,7 @@ def _fail_unreachable_steps(plan: list[dict[str, Any]], results: list[dict[str, 
                     # (AGT-012).
                     **(prior or {}),
                     "execution_error": reason,
-                    "verify_reason": reason,
+                    **({} if judged else {"verify_reason": reason}),
                 }
             ],
         )
