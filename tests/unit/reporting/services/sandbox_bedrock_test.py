@@ -588,14 +588,11 @@ async def test_s3_storage_tells_the_model_about_object_semantics(agentcore: Fake
 
     note = sandbox_backend.workspace_note()
     assert "whole" in note
-    assert note in sandbox_tool._subagent_prompt({"graph__query"})
+    assert note in next(tool for tool in sandbox_tool._direct_tools() if tool.name == "sandbox__run_bash").description
 
 
 def test_session_storage_needs_no_workspace_note(agentcore: FakeAgentCore) -> None:
-    from reporting.services.mcp_builtins import sandbox as sandbox_tool
-
     assert sandbox_backend.workspace_note() == ""
-    assert sandbox_tool._subagent_prompt({"graph__query"}).endswith("description of what you tried.")
 
 
 # ---------------------------------------------------------------------------

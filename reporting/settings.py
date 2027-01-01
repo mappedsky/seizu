@@ -6,7 +6,7 @@ from importlib import resources
 from reporting.schema.external_mcp import parse_external_mcp_proxies
 from reporting.utils.settings import bool_env, float_env, int_env, list_env, str_env
 
-_DEFAULT_SANDBOX_CORE_TOOLS = ["graph__query", "graph__schema", "graph__validate_query", "graph__explain"]
+_DEFAULT_CHAT_CORE_TOOLS = ["graph__query", "graph__schema", "graph__validate_query", "graph__explain"]
 
 
 class ExternalPluginURLMatchMode(StrEnum):
@@ -44,20 +44,16 @@ def _cartesian_product_policy_from_env() -> CartesianProductPolicy:
 
 
 def _core_tools_from_env() -> list[str]:
-    """``SANDBOX_CORE_TOOLS``, where *set but empty* means an empty list.
+    """``CHAT_CORE_TOOLS``, where *set but empty* means an empty list.
 
-    Not ``list_env``: that treats an empty value as absent and hands back the
-    default, so ``SANDBOX_CORE_TOOLS=`` — the documented way to bind nothing —
-    silently kept all four graph tools. Caught by the harness's read-back check
-    rather than by review.
-
-    Deliberately not fixed inside ``list_env``: ``ALLOWED_JWT_ALGORITHMS`` also
-    carries a non-empty default, and letting a stray empty assignment empty
-    *that* is a security change, not a convenience.
+    ``list_env`` cannot tell the two apart: it reads an empty value as the
+    default, so ``CHAT_CORE_TOOLS=`` -- the documented way to bind nothing --
+    would hand back the graph tools instead. ``SANDBOX_CORE_TOOLS``, the name
+    this setting had, is still read when the new one is not set.
     """
-    raw = os.environ.get("SANDBOX_CORE_TOOLS")
+    raw = os.environ.get("CHAT_CORE_TOOLS", os.environ.get("SANDBOX_CORE_TOOLS"))
     if raw is None:
-        return list(_DEFAULT_SANDBOX_CORE_TOOLS)
+        return list(_DEFAULT_CHAT_CORE_TOOLS)
     return [name.strip() for name in raw.split(",") if name.strip()]
 
 
@@ -232,10 +228,10 @@ NEO4J_NOTIFICATIONS_MIN_SEVERITY = str_env("NEO4J_NOTIFICATIONS_MIN_SEVERITY", "
 
 # How long (seconds) to cache the introspected graph schema process-wide. The
 # schema is graph-wide rather than per-user, so one cache serves the schema
-# route, the graph__schema tool, the MCP server and the sandbox subagent. Agents
-# re-introspect constantly — each sandbox delegation starts a fresh subagent
-# with no memory — so this turns a per-call cost into a per-TTL one. Lower it if
-# a sync adds labels that must appear immediately; 0 disables caching.
+# route, the graph__schema tool, the MCP server and every chat agent. Agents
+# re-introspect constantly — each sub-agent starts with no memory — so this turns
+# a per-call cost into a per-TTL one. Lower it if a sync adds labels that must
+# appear immediately; 0 disables caching.
 GRAPH_SCHEMA_CACHE_TTL_SECONDS = int_env("GRAPH_SCHEMA_CACHE_TTL_SECONDS", 300)
 
 # Username to connect to neo4j
@@ -950,9 +946,7 @@ CHAT_LLM_WORKER_REASONING_EFFORT = str_env("CHAT_LLM_WORKER_REASONING_EFFORT", "
 # deciding what to do next. Empty inherits CHAT_LLM_WORKER_REASONING_EFFORT.
 CHAT_LLM_WORKER_SUMMARY_REASONING_EFFORT = str_env("CHAT_LLM_WORKER_SUMMARY_REASONING_EFFORT", "")
 CHAT_LLM_VERIFIER_REASONING_EFFORT = str_env("CHAT_LLM_VERIFIER_REASONING_EFFORT", "")
-# The sandbox sub-agent's own loop. It is the highest-volume stage there is, so
-# what it spends thinking on each of its many iterations dominates a delegating
-# turn. Empty inherits CHAT_LLM_WORKER_REASONING_EFFORT.
+# Sub-agents started with agent__delegate. Empty inherits CHAT_LLM_WORKER_REASONING_EFFORT.
 CHAT_LLM_SANDBOX_REASONING_EFFORT = str_env("CHAT_LLM_SANDBOX_REASONING_EFFORT", "")
 # Same reasoning as the planner's. Measured at 10,084 output tokens for an answer
 # of about 2,400 -- roughly three quarters of it thinking -- and 229s of a
@@ -1006,8 +1000,8 @@ CHAT_LLM_PROMPT_CACHE_ENABLED = bool_env("CHAT_LLM_PROMPT_CACHE_ENABLED", True)
 # Anthropic will not cache a prefix shorter than this, so a smaller system
 # prompt is left unmarked rather than reshaped into blocks for nothing.
 CHAT_LLM_PROMPT_CACHE_MIN_TOKENS = int_env("CHAT_LLM_PROMPT_CACHE_MIN_TOKENS", 1_024)
-# Disclose the tools declared by the skills a plan step names, from the start of
-# the step, instead of only once the skill renders. The declaration is the skill
+# List the tools declared by the skills a plan step names, from the start of the
+# step, instead of only once the skill renders. They are refused until it does. The declaration is the skill
 # author naming exactly what the workflow uses, so there is nothing to learn by
 # waiting -- and waiting churns the tool list mid-turn, which is the head of the
 # provider's cached prefix and invalidates everything behind it. Scoped to the
@@ -1052,17 +1046,25 @@ CHAT_LLM_SYSTEM_PROMPT = str_env("CHAT_LLM_SYSTEM_PROMPT", "")
 # When true, the model sees available skills first and lets rendered skills
 # disclose which tools to use. When false, the model sees both chat-safe tools
 # and skills up front, matching the normal MCP list-tools/list-prompts shape.
-# Also decides how a sandbox sub-agent reaches tools outside its bound set
-# (SBX-004). Not an authorization boundary -- AGT-002.
+# An agent reaches a tool no skill discloses by searching for it. Not an
+# authorization boundary -- AGT-002.
 CHAT_LLM_PROGRESSIVE_DISCLOSURE = bool_env("CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
 # Maximum model-requested structured skill/tool calls the chat agent will execute
 # during one assistant turn. This bounds progressive skill rendering plus
 # follow-on tool calls so a model cannot loop indefinitely.
-CHAT_LLM_MAX_AUTO_ACTIONS = int_env("CHAT_LLM_MAX_AUTO_ACTIONS", 12)
+CHAT_LLM_MAX_AUTO_ACTIONS = int_env("CHAT_LLM_MAX_AUTO_ACTIONS", 50)
 # Maximum model-requested tool calls to run concurrently during one auto-action
 # batch. Tool handlers are async, so this uses asyncio concurrency rather than
 # a threadpool for the normal Neo4j/store I/O path.
 CHAT_LLM_MAX_PARALLEL_TOOL_CALLS = int_env("CHAT_LLM_MAX_PARALLEL_TOOL_CALLS", 4)
+
+# Tools every chat agent can call without a skill having to unlock them, on top
+# of the sandbox and agent tools. Filtered to what the user may call, so this
+# never widens access. Set empty to have agents look every other tool up first.
+CHAT_CORE_TOOLS = _core_tools_from_env()
+# Longest one sub-agent started with agent__delegate may run (seconds). Keep it
+# well under CHAT_TURN_TIMEOUT_SECONDS so the turn can still answer.
+CHAT_SUBAGENT_TIMEOUT_SECONDS = int_env("CHAT_SUBAGENT_TIMEOUT_SECONDS", 600)
 
 # Plan -> dispatch -> verify orchestration for complex chat requests. When off,
 # every turn takes the existing single-agent (gather -> act) path; the router
@@ -1136,13 +1138,6 @@ CHAT_ORCHESTRATOR_WORKER_MAX_ACTIONS = int_env("CHAT_ORCHESTRATOR_WORKER_MAX_ACT
 # step to the economy model; stopping there would kill work the planner merely
 # under-estimated. Without a ceiling one step can consume the whole run budget
 # and starve every step after it.
-# Raised from 3.0 once the ceiling began counting delegated sandbox spend. The
-# planner's per-step estimates (4k/8k/16k by complexity) were set when a step's
-# total meant its own loop only, so against a total that now includes a sandbox
-# sub-agent they are an order of magnitude low: a medium step was cut at 24,000
-# four times in a row, burning 121,643 tokens to fail four times where one
-# uninterrupted attempt had answered completely. 12x puts a medium step near the
-# ~80k per step the successful configuration actually used.
 CHAT_ORCHESTRATOR_STEP_BUDGET_OVERRUN = float_env("CHAT_ORCHESTRATOR_STEP_BUDGET_OVERRUN", 12.0)
 # How far past its fair share of the remaining run budget a step may go before
 # it is stopped. 1.0 makes the share a hard cut; a large value lets one step use
@@ -1171,12 +1166,9 @@ CHAT_ORCHESTRATOR_STEP_SHARE_HARD_MULTIPLE = float_env("CHAT_ORCHESTRATOR_STEP_S
 # stuck. A full window is required, so occasional legitimate repetition (polling,
 # re-reading a file just written) does not trip it.
 CHAT_ORCHESTRATOR_STUCK_CALL_WINDOW = int_env("CHAT_ORCHESTRATOR_STUCK_CALL_WINDOW", 8)
-# Episodic recall between sub-agents within one step. Each sandbox__delegate
-# call runs a fresh subagent that knows nothing of the previous one, so without
-# this they re-derive the same ground -- one observed step made 136 delegations
-# and 678 graph queries answering a question about eight CVEs. Entries are the
-# prior sub-agents' own task/outcome pairs, replayed into the next one's prompt.
-# Set the recall budget to 0 to disable.
+# Characters of earlier work given to a sub-agent when it starts: what this
+# turn's other sub-agents were asked and found, and the files they saved.
+# 0 gives it none.
 CHAT_EPISODIC_RECALL_MAX_CHARS = int_env("CHAT_EPISODIC_RECALL_MAX_CHARS", 4_000)
 # Entries retained before the oldest are shed. Bounds memory and keeps recall
 # relevant: recent sub-agents cover ground the next one is likeliest to repeat.
@@ -1496,14 +1488,14 @@ MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS = list_env("MCP_EXTERNAL_CONFIRMATION_R
 # 0 disables retrying and hands the refusal straight to the agent.
 MCP_EXTERNAL_RATE_LIMIT_RETRIES = int_env("MCP_EXTERNAL_RATE_LIMIT_RETRIES", 2)
 # Longest delay worth honouring. Past this the call returns the refusal instead:
-# a sub-agent's whole delegation is bounded by SANDBOX_TIMEOUT_SECONDS, and one
+# a sub-agent's whole run is bounded by CHAT_SUBAGENT_TIMEOUT_SECONDS, and one
 # tool call must not spend it sleeping.
 MCP_EXTERNAL_RATE_LIMIT_MAX_WAIT_SECONDS = int_env("MCP_EXTERNAL_RATE_LIMIT_MAX_WAIT_SECONDS", 60)
 # Used when the upstream says it is rate-limited but names no delay.
 MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS = int_env("MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS", 5)
 
 # ---------------------------------------------------------------------------
-# Sandbox delegation (sandbox__delegate chat tool)
+# Sandbox (sandbox__* chat tools)
 # ---------------------------------------------------------------------------
 
 # Identifies this installation in the metadata of every sandbox it creates, and
@@ -1515,7 +1507,7 @@ MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS = int_env("MCP_EXTERNAL_RATE_LIMIT_
 # graph; changing it leaves the nodes written under the old id in the graph.
 SEIZU_DEPLOYMENT_ID = str_env("SEIZU_DEPLOYMENT_ID", "")
 
-# Set to true to enable the sandbox__delegate tool in the chat agent.
+# Set to true to give the chat agent a sandbox to run code in (sandbox__* tools).
 # Requires SANDBOX_API_KEY when using E2B (https://e2b.dev).
 # For self-hosted sandboxes (e.g. OpenKruise Agents), set SANDBOX_DOMAIN to
 # the sandbox service hostname — the E2B-compatible API is used in both cases.
@@ -1544,51 +1536,31 @@ SANDBOX_API_KEY = str_env("SANDBOX_API_KEY", "")
 # (e.g. fetching a URL, cloning a public repo).
 SANDBOX_ALLOW_INTERNET = bool_env("SANDBOX_ALLOW_INTERNET", False)
 
-# Hard timeout for a single sandbox__delegate invocation (seconds).
+# Longest one Python or shell command an agent runs in the sandbox may take
+# before it is reported back as timed out.
 SANDBOX_TIMEOUT_SECONDS = int_env("SANDBOX_TIMEOUT_SECONDS", 120)
 
-# Tools bound to every sandbox delegation regardless of progressive disclosure,
-# because "fetch some data" is what a sub-agent is for and the default set is
-# what that means when no specific tool has been named.
-#
-# These bypass *disclosure*, not RBAC: each is intersected with the caller's
-# permitted tools, so a role without query:execute gets none of them. Set empty
-# to bind nothing up front and route even graph access through a skill (or
-# through the delegating model naming `tools`) -- at the cost of a discovery
-# round trip on the most ordinary thing a delegation does. See SBX-003 in
-# docs/root/dev/decisions/sandbox.md.
-SANDBOX_CORE_TOOLS = _core_tools_from_env()
-
-# Maximum bytes of sandbox agent output returned to the outer chat agent.
+# Bytes of one tool result an agent is shown. A larger one is written to a file
+# in the conversation's sandbox, and the agent is told what it holds.
 SANDBOX_MAX_OUTPUT_BYTES = int_env("SANDBOX_MAX_OUTPUT_BYTES", 50_000)
 
 # How long one Agent Plugin script may run inside the sandbox before it is
 # killed. Bounds a single sandbox__run_script call, not the turn around it.
 SANDBOX_SCRIPT_TIMEOUT_SECONDS = int_env("SANDBOX_SCRIPT_TIMEOUT_SECONDS", 60)
-# Whether the chat agent may use the conversation's sandbox directly, rather
-# than only through sandbox__delegate. Five more always-disclosed tools cost
-# schema tokens on every call; what they buy is a single round trip where a
-# delegation would pay for a sub-agent's whole loop, and a way to put a file in
-# the sandbox for later delegations to read (SBX-016). They grant nothing
-# sandbox__delegate does not already grant.
-SANDBOX_DIRECT_TOOLS_ENABLED = bool_env("SANDBOX_DIRECT_TOOLS_ENABLED", True)
-# Caps for a sub-agent tool result written to a sandbox file rather than
+# Caps for a tool result written to a sandbox file rather than
 # returned. Far larger than the in-context caps because the context window they
 # protect is not involved: the agent computes over the file with run_python and
 # never reads the rows itself. Still finite -- write_file takes a string, so the
 # whole result materializes in the Seizu process before reaching the sandbox,
 # and an unbounded query would be a memory event here rather than there.
 #
-# Bytes of a file the sub-agent may pull into context. Above 0 the agent gets
-# preview_file (files at or under this size whole; larger ones shape plus the
-# beginning). At 0 it gets read_file, capped at SANDBOX_MAX_OUTPUT_BYTES.
-# On by default as a design choice with no measured effect either way -- see
-# SBX-002 in docs/root/dev/decisions/sandbox.md.
+# Bytes of an oversized result shown beside the path it was saved to, when it
+# is not rows. 0 shows none.
 SANDBOX_PREVIEW_MAX_BYTES = int_env("SANDBOX_PREVIEW_MAX_BYTES", 2_000)
 
-# Lifetime of the sandbox shared by a turn's delegations. Longer than
-# SANDBOX_TIMEOUT_SECONDS (which bounds one delegation) because the sandbox has
-# to outlive a whole turn; the provider would otherwise reap it mid-turn.
+# How long the sandbox shared by a turn's agents runs after its last use before
+# the provider stops it. Keep it well above SANDBOX_TIMEOUT_SECONDS, or one long
+# command can outlive its sandbox.
 SANDBOX_SESSION_TIMEOUT_SECONDS = int_env("SANDBOX_SESSION_TIMEOUT_SECONDS", 1_800)
 # Suspend the sandbox between turns instead of destroying it, and resume it on
 # the next turn of the same thread, so a follow-up turn reads files earlier
@@ -1630,23 +1602,15 @@ CHAT_SESSION_REAP_INTERVAL_SECONDS = int_env("CHAT_SESSION_REAP_INTERVAL_SECONDS
 # when these credentials are this deployment's alone -- it is also how sandboxes
 # created before tagging existed get cleaned up.
 SANDBOX_REAP_UNTAGGED = bool_env("SANDBOX_REAP_UNTAGGED", False)
-# How much a single delegation may return to the sub-agent *inline* before the
-# rest is written to files instead. Cumulative, and in tokens, because the
-# per-call bounds above cannot catch the shape that actually exhausts a step: a
-# reachability review made 90 GitHub calls of a few KB each -- every one under
-# the per-call trigger, 1.1M tokens in total, one receipt written. Set 0 to
-# disable and keep only the per-call triggers.
+# Tokens of tool results one agent is shown in a turn before the rest are
+# written to sandbox files instead. Cumulative, so it bounds many medium results
+# the per-call limits let through. 0 keeps only the per-call limits.
 SANDBOX_INLINE_RESULT_BUDGET_TOKENS = int_env("SANDBOX_INLINE_RESULT_BUDGET_TOKENS", 60_000)
-# Consecutive already-answered calls before a delegation is told, in terms it
-# can act on, that there is nothing further to get and it should report what it
-# has. The per-call note says one call was pointless; a run of them says the
-# task is (AGT-017).
-SANDBOX_STUCK_REPEAT_LIMIT = int_env("SANDBOX_STUCK_REPEAT_LIMIT", 3)
 SANDBOX_FILE_RESULT_MAX_ROWS = int_env("SANDBOX_FILE_RESULT_MAX_ROWS", 50_000)
 SANDBOX_FILE_RESULT_MAX_BYTES = int_env("SANDBOX_FILE_RESULT_MAX_BYTES", 10_000_000)
 
-# LiteLLM model id for the sandbox subagent. Empty inherits the worker model,
-# then CHAT_LLM_MODEL.
+# LiteLLM model id for sub-agents started with agent__delegate. Empty inherits
+# the worker model, then CHAT_LLM_MODEL.
 # Example: "anthropic/claude-haiku-4-5-20251001" for a cheaper inner agent.
 SANDBOX_LLM_MODEL = str_env("SANDBOX_LLM_MODEL", "")
 

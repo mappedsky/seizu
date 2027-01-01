@@ -1,14 +1,8 @@
 """What was already done, so nothing does it twice.
 
-``sandbox__delegate`` opens a fresh ``create_react_agent`` per call, so
-delegation N+1 knows nothing about N. One observed chat step made 136
-delegations and, inside them, 678 ``graph__query`` and 73 ``graph__schema``
-calls to answer a question about eight named CVEs -- it re-derived the same
-ground over and over because nothing carried across the boundary. That step
-spent 79,928 of the run's 96,000 spendable tokens and starved every step after
-it.
-
-This is the missing carry, at two scopes.
+Each ``agent__delegate`` call starts an agent that knows nothing of the ones
+before it, and each turn starts without the last one's working. Both would
+otherwise fetch the same data again. This carries it, at two scopes.
 
 :class:`EpisodeLog` is the within-step one: an append-only, bounded record of
 each sub-agent's task and outcome, replayed into the next sub-agent's prompt.

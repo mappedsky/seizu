@@ -820,39 +820,20 @@ async def list_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUser) -
                 return tools
 
 
-async def list_tools_for_user(
-    current_user: CurrentUser | None, *, exclude_confirmation_gated: bool = False
-) -> list[Tool]:
+async def list_tools_for_user(current_user: CurrentUser | None) -> list[Tool]:
     """Every enabled proxy's tools, discovered concurrently and returned in configured order."""
     if current_user is None:
         return []
     listings = await asyncio.gather(
-        *(
-            _list_proxy_tools_for_agent(proxy, current_user, exclude_confirmation_gated=exclude_confirmation_gated)
-            for proxy in settings.MCP_EXTERNAL_PROXIES
-            if proxy.enabled
-        )
+        *(_list_proxy_tools_for_agent(proxy, current_user) for proxy in settings.MCP_EXTERNAL_PROXIES if proxy.enabled)
     )
     return [tool for listing in listings for tool in listing]
 
 
-async def _list_proxy_tools_for_agent(
-    proxy: ExternalMCPProxy, current_user: CurrentUser, *, exclude_confirmation_gated: bool
-) -> list[Tool]:
+async def _list_proxy_tools_for_agent(proxy: ExternalMCPProxy, current_user: CurrentUser) -> list[Tool]:
     """One proxy's tools; its authenticate tool if it refuses the user, nothing if it fails."""
     try:
-        tools = await discover_proxy_tools(proxy, current_user)
-        if not exclude_confirmation_gated:
-            return tools
-        return [
-            tool
-            for tool in tools
-            if not tool_requires_confirmation(
-                proxy,
-                tool.name.removeprefix(f"{NAMESPACE_PREFIX}__{proxy.name}__"),
-                tool.annotations,
-            )
-        ]
+        return await discover_proxy_tools(proxy, current_user)
     except ExternalMCPAuthenticationRequired as exc:
         metadata = exc.challenge.resource_metadata
         detail = (

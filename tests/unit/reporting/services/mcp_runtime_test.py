@@ -1,5 +1,6 @@
 import dataclasses
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -204,7 +205,7 @@ async def test_chat_listing_includes_namespaced_external_tools(mocker):
     )
 
     assert external_tool in tools
-    list_external.assert_awaited_once_with(current, exclude_confirmation_gated=False)
+    list_external.assert_awaited_once_with(current)
 
 
 async def test_external_tool_requires_confirmation_by_default(mocker):
@@ -830,31 +831,6 @@ async def test_pre_approved_confirmation_requires_authenticated_user():
         confirmation_pre_approved=True,
     )
     assert outcome.blocked == mcp_runtime.ChatBlockReason.PERMISSION_DENIED
-
-
-async def test_list_tools_exclude_confirmation_gated_keeps_readonly_and_user_tools(mocker):
-    """exclude_confirmation_gated drops only confirmation-gated builtins; read-only
-    builtins, the no-confirmation exceptions, and user-defined tools all stay — so
-    the sandbox subagent keeps an efficient toolset without any ungated mutators."""
-    mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", return_value=[_tool()])
-    current = _user(ALL_PERMISSIONS)
-
-    tools = await mcp_runtime.list_tools_for_user(
-        current,
-        gate_permission=Permission.CHAT_TOOLS_CALL,
-        chat_safe_only=True,
-        exclude_confirmation_gated=True,
-    )
-
-    names = {tool.name for tool in tools}
-    assert "reports__delete" not in names  # confirmation-gated → excluded
-    # Gated on every call, so listing it would only produce refusals.
-    assert "reports__clone" not in names
-    assert "graph__query" in names  # read-only → kept
-    # Conditionally gated: the private-draft shape still runs, and the call-time
-    # gate refuses the publishing one.
-    assert "reports__create" in names
-    assert "security__lookup" in names  # user-defined toolset tool → kept
 
 
 async def test_unapproved_mutating_builtin_returns_confirmation_without_handler(mocker):
@@ -2389,15 +2365,8 @@ def test_an_external_proxy_cannot_claim_the_reserved_seizu_name(mocker):
     assert missing == []
 
 
-async def test_always_needs_approval_is_the_rule_the_gated_listing_drops_by(mocker):
-    mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", mocker.AsyncMock(return_value=[]))
-    mocker.patch("reporting.services.external_mcp.list_tools_for_user", mocker.AsyncMock(return_value=[]))
-    current = _user(ALL_PERMISSIONS)
-    everything = await mcp_runtime.list_tools_for_user(current, chat_safe_only=True, include_chat_only=True)
-    ungated = await mcp_runtime.list_tools_for_user(
-        current, chat_safe_only=True, include_chat_only=True, exclude_confirmation_gated=True
-    )
-
-    gated = {tool.name for tool in everything if mcp_runtime.always_needs_approval(tool)}
-    assert gated == {tool.name for tool in everything} - {tool.name for tool in ungated}
-    assert "spaces__create" in gated
+def test_a_skill_that_declares_the_old_delegation_tool_still_resolves():
+    skill = SimpleNamespace(allowed_tools=["mcp__seizu__sandbox__delegate"], has_scripts=False)
+    resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(skill, {"agent__delegate"})  # noqa: SLF001
+    assert resolved == ["agent__delegate"]
+    assert missing == []

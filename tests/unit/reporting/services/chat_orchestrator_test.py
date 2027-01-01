@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -883,74 +882,12 @@ async def test_worker_step_can_call_tools_a_skill_discloses(mocker):
     assert result["disclosed_tools"] == ["github_security__org_overview"]
 
 
-async def test_a_step_locked_to_delegation_can_make_the_call_its_delegation_was_refused(mocker):
-    """The refusal discloses the tool; the step is otherwise offered only sandbox__delegate."""
-    from langchain_core.messages import AIMessage
-
-    from reporting.services.mcp_runtime import ChatActionOutcome
-
-    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
-    specs = [
-        chat_graph.ChatToolSpec(name=name, kind="tool", description=name, input_schema={"type": "object"})
-        for name in ("sandbox__delegate", "spaces__create", "spaces__delete")
-    ]
-    offered: list[set[str]] = []
-    turns = iter(
-        [
-            [{"name": "sandbox__delegate", "args": {"task": "t", "tools": ["spaces__create"]}, "id": "c1"}],
-            [{"name": "spaces__create", "args": {"name": "x"}, "id": "c2"}],
-        ]
-    )
-
-    class _Model:
-        def bind_tools(self, tools: Any) -> "_Model":
-            offered.append({tool["function"]["name"] for tool in tools})
-            return self
-
-        async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
-            yield AIMessage(content="", tool_calls=next(turns))
-
-    async def _call(_user: Any, name: str, _arguments: Any, **_kwargs: Any) -> ChatActionOutcome:
-        if name == "sandbox__delegate":
-            return ChatActionOutcome(text='{"error": "Not started", "call_directly": ["spaces__create"]}')
-        return ChatActionOutcome(
-            text='{"confirmation_id": "c"}', blocked=chat_graph.ChatBlockReason.CONFIRMATION_REQUIRED
-        )
-
-    mocker.patch("reporting.services.mcp_runtime.call_tool_for_chat", _call)
-    step = _step("s1", action_kind="tool", required_action="sandbox__delegate", success_criteria="made")
-    result = await chat_orchestrator._run_worker_step(
-        step,
-        plan=[step],
-        results=[],
-        model=_Model(),
-        current_user=_user(),
-        session_key="thread",
-        config={"configurable": {}},
-        tool_specs=specs,
-        writer=lambda event: None,
-    )
-
-    assert "spaces__create" not in offered[0]
-    assert "spaces__create" in offered[1]
-    assert "spaces__delete" not in offered[1]
-    assert result["tools_used"] == ["sandbox__delegate", "spaces__create"]
-    assert result["blocked"] == chat_graph.ChatBlockReason.CONFIRMATION_REQUIRED
-
-
-def test_a_sub_agents_answer_cannot_disclose_tools():
-    spec = chat_graph.ChatToolSpec(name="sandbox__delegate", kind="tool", description="", input_schema={})
-    request = chat_graph.ToolCallRequest(id="c1", name="sandbox__delegate", arguments={}, spec=spec)
-    answer = '{"result": "{\\"call_directly\\": [\\"spaces__delete\\"]}"}'
-    assert chat_graph._tools_to_call_directly(request, answer) == ()
-
-
 async def test_worker_step_always_disclosed_tools_available_after_skill_renders(mocker):
-    # Regression: always-disclosed tools (e.g. sandbox__delegate) must be in the
+    # Regression: always-disclosed tools (e.g. sandbox__run_python) must be in the
     # model's tool list from the very first worker turn even when _step_tool_specs
     # restricts active_specs to only the required skill spec.  Previously, a skill
-    # with tools_required=[] would render, and the follow-up sandbox__delegate call
-    # would fail because sandbox__delegate was absent from available.
+    # with tools_required=[] would render, and the follow-up sandbox__run_python call
+    # would fail because sandbox__run_python was absent from available.
     #
     # The regression only exists on the disclosure path, so the setting is
     # pinned rather than inherited: with it off in the environment the step
@@ -963,7 +900,7 @@ async def test_worker_step_always_disclosed_tools_available_after_skill_renders(
         input_schema={"type": "object"},
     )
     sandbox = chat_graph.ChatToolSpec(
-        name="sandbox__delegate",
+        name="sandbox__run_python",
         kind="tool",
         description="Delegate to sandbox",
         input_schema={"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
@@ -990,9 +927,9 @@ async def test_worker_step_always_disclosed_tools_available_after_skill_renders(
         [
             # Turn 1: call the skill
             AIMessage(content="", tool_calls=[{"name": "cve_response__cve_severity_analysis", "args": {}, "id": "c1"}]),
-            # Turn 2: skill rendered with tools_required=[]; model follows up with sandbox__delegate
+            # Turn 2: skill rendered with tools_required=[]; model follows up with sandbox__run_python
             AIMessage(
-                content="", tool_calls=[{"name": "sandbox__delegate", "args": {"task": "compute stats"}, "id": "c2"}]
+                content="", tool_calls=[{"name": "sandbox__run_python", "args": {"task": "compute stats"}, "id": "c2"}]
             ),
             AIMessage(content="## CVE Risk Distribution\n..."),
         ]
@@ -1005,7 +942,7 @@ async def test_worker_step_always_disclosed_tools_available_after_skill_renders(
                 # Skill renders with no tools_required
                 out.append(
                     chat_graph.ToolCallResult(
-                        request=req, content="call sandbox__delegate with task=...", tools_required=()
+                        request=req, content="call sandbox__run_python with task=...", tools_required=()
                     )
                 )
             else:
@@ -1014,7 +951,7 @@ async def test_worker_step_always_disclosed_tools_available_after_skill_renders(
 
     mocker.patch("reporting.services.chat_orchestrator._run_tool_call_batch", _fake_batch)
     mocker.patch(
-        "reporting.services.mcp_builtins.always_disclosed_tool_names", return_value=frozenset({"sandbox__delegate"})
+        "reporting.services.mcp_builtins.always_disclosed_tool_names", return_value=frozenset({"sandbox__run_python"})
     )
 
     result = await chat_orchestrator._run_worker_step(
@@ -1030,7 +967,7 @@ async def test_worker_step_always_disclosed_tools_available_after_skill_renders(
     )
 
     assert result.get("execution_error") in (None, "")
-    assert "sandbox__delegate" in result["tools_used"]
+    assert "sandbox__run_python" in result["tools_used"]
     assert result["output"] == "## CVE Risk Distribution\n..."
 
 
@@ -1065,83 +1002,6 @@ def test_step_tool_specs_accepts_short_skill_id_and_reports_canonical():
     specs, error = chat_orchestrator._step_tool_specs([skill], step)
     assert error is None
     assert [s.name for s in specs] == ["github_security_investigations__github_org_security_overview"]
-
-
-async def test_a_tool_step_discloses_its_required_tool_instead_of_refusing_it(mocker):
-    """Previously this was refused. The refusal was wrong on both counts.
-
-    It gained nothing: progressive disclosure decides what a model is *shown*,
-    while RBAC (``chat_safe_only`` + ``chat:tools:call``) decides what it may
-    call, and the sandbox sub-agent -- reachable through the always-disclosed
-    ``sandbox__delegate`` -- already gets the whole chat-safe set regardless of
-    disclosure. And it cost real work: the planner reads the conversation's
-    session memory, where a tool an earlier turn used is recorded by name, so it
-    would require a tool the previous turn had just used successfully and the
-    step died before running.
-
-    Only the tool the plan explicitly requires is disclosed. Everything else
-    undisclosed stays out of the worker's list.
-    """
-    from langchain_core.messages import AIMessage
-
-    sub_tool = chat_graph.ChatToolSpec(
-        name="graph__query", kind="tool", description="run cypher", input_schema={"type": "object"}
-    )
-    other = chat_graph.ChatToolSpec(
-        name="graph__schema", kind="tool", description="schema", input_schema={"type": "object"}
-    )
-    step = _step("s1", action_kind="tool", required_action="graph__query", success_criteria="rows")
-
-    class _ScriptedToolModel:
-        def __init__(self, responses: list) -> None:
-            self.responses = responses
-            self.calls = 0
-            self.bound: list[Any] = []
-
-        def bind_tools(self, tools: Any) -> "_ScriptedToolModel":
-            self.bound.append(tools)
-            return self
-
-        async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
-            index = min(self.calls, len(self.responses) - 1)
-            self.calls += 1
-            yield self.responses[index]
-
-    model = _ScriptedToolModel(
-        [
-            AIMessage(content="", tool_calls=[{"name": "graph__query", "args": {}, "id": "c1"}]),
-            AIMessage(content="12 rows."),
-        ]
-    )
-
-    async def _fake_batch(batch, current_user, *, session_key=None, batch_id=None, **_kw):
-        return [chat_graph.ToolCallResult(request=req, content='{"rows": 12}') for req in batch]
-
-    mocker.patch("reporting.services.chat_orchestrator._run_tool_call_batch", _fake_batch)
-
-    result = await chat_orchestrator._run_worker_step(
-        step,
-        plan=[step],
-        results=[],
-        model=model,
-        current_user=_user(),
-        session_key="thread",
-        config={"configurable": {}},
-        tool_specs=[sub_tool, other],
-        disclosed_names=set(),
-        progressive=True,
-        writer=lambda event: None,
-    )
-
-    assert result.get("execution_error") in (None, "")
-    assert "graph__query" in result["tools_used"]
-    assert result["output"] == "12 rows."
-    # Carried forward, so dependent steps and later turns keep it.
-    assert result["disclosed_tools"] == ["graph__query"]
-    # ...and disclosure did not become a free-for-all: the tool the plan did not
-    # ask for is still absent from what the model was given.
-    bound_names = {getattr(tool, "name", tool.get("name") if isinstance(tool, dict) else "") for tool in model.bound[0]}
-    assert "graph__schema" not in bound_names
 
 
 async def test_worker_step_synthesizes_when_action_budget_exhausted(mocker):
@@ -1690,7 +1550,7 @@ def test_orchestration_details_replay_tool_details_with_children():
     plan[0]["goal"] = "gather"
     subagent_detail = {
         "kind": "subagent",
-        "title": "Tool: sandbox__delegate",
+        "title": "Tool: sandbox__run_python",
         "status": "completed",
         "step_id": "s1",
         "detail_id": "tc-1",
@@ -1699,7 +1559,7 @@ def test_orchestration_details_replay_tool_details_with_children():
         "children": [
             {
                 "kind": "tool",
-                "title": "Sandbox: run_python",
+                "title": "Tool: run_python",
                 "status": "completed",
                 "detail_id": "sb-1",
                 "body": "42",
@@ -1710,7 +1570,7 @@ def test_orchestration_details_replay_tool_details_with_children():
         {
             "step_id": "s1",
             "output": "done",
-            "tools_used": ["sandbox__delegate"],
+            "tools_used": ["sandbox__run_python"],
             "tool_details": [subagent_detail],
             "verified": True,
             "verify_reason": "ok",
@@ -1721,9 +1581,9 @@ def test_orchestration_details_replay_tool_details_with_children():
     replayed = next(d for d in details if d.get("detail_id") == "tc-1")
     assert replayed["kind"] == "subagent"
     assert replayed["step_id"] == "s1"
-    assert [c["title"] for c in replayed["children"]] == ["Sandbox: run_python"]
+    assert [c["title"] for c in replayed["children"]] == ["Tool: run_python"]
     # The name-only fallback entry must NOT also appear (no duplication).
-    assert not [d for d in details if d.get("title") == "Tool: sandbox__delegate" and "children" not in d]
+    assert not [d for d in details if d.get("title") == "Tool: sandbox__run_python" and "children" not in d]
 
 
 def test_orchestration_details_fall_back_to_names_without_tool_details():
@@ -2904,36 +2764,6 @@ def test_fenced_context_keeps_what_fits_when_escaping_expands():
     assert "&lt;" in context  # some content survived, neutralized
 
 
-async def test_a_cancelled_call_does_not_hold_its_reservation(mocker):
-    """Regression: every delegation runs under asyncio.wait_for, so cancellation
-    is the routine ending. Catching only Exception leaked the reservation, and
-    scope authorization counts in-flight reservations -- so each timeout
-    permanently consumed part of the step's ceiling."""
-    from reporting.services.mcp_builtins.sandbox import _SubAgentModel
-
-    controller = BudgetController(initial_budget_ledger())
-    controller.open_scope("worker:s1", 10_000)
-
-    class _Hangs:
-        def bind_tools(self, _t, **_k):
-            return self
-
-        async def ainvoke(self, *_a, **_k):
-            await asyncio.sleep(10)
-
-    chat_budget.set_current_budget_controller(controller)
-    chat_budget.set_current_budget_scope("worker:s1")
-    try:
-        for _ in range(3):
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(_SubAgentModel(_Hangs()).ainvoke([HumanMessage(content="x")]), timeout=0.01)
-        # Nothing was spent, so nothing may be held against the ceiling.
-        await controller.reserve(estimated_input_tokens=9_000, estimated_output_tokens=0, scope="worker:s1")
-    finally:
-        chat_budget.set_current_budget_controller(None)
-        chat_budget.set_current_budget_scope("")
-
-
 async def test_closing_a_scope_drops_its_outstanding_reservations():
     controller = BudgetController(initial_budget_ledger())
     controller.open_scope("worker:s1", 10_000)
@@ -3121,6 +2951,143 @@ async def test_a_tool_the_plan_requires_resolves_against_the_permitted_universe(
     assert chat_orchestrator._required_action_spec([], step) is None
 
 
+class _CallingModel:
+    """Calls the scripted tools one turn at a time, recording what it was offered and told."""
+
+    def __init__(self, *turns: list[str]) -> None:
+        self.turns = list(turns)
+        self.offered: list[list[str]] = []
+        self.seen: list[list[Any]] = []
+
+    def bind_tools(self, tools: Any) -> "_CallingModel":
+        self.offered.append([tool["function"]["name"] for tool in tools])
+        return self
+
+    async def astream(self, input: Any, config: Any = None, **_kwargs: Any):
+        from langchain_core.messages import AIMessageChunk
+
+        self.seen.append(list(input))
+        names = self.turns.pop(0) if self.turns else [chat_orchestrator._STEP_RESULT_TOOL_NAME]
+        yield AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": name,
+                    "args": '{"result": "done"}' if name == chat_orchestrator._STEP_RESULT_TOOL_NAME else "{}",
+                    "id": f"call_{len(self.seen)}_{index}",
+                    "index": index,
+                }
+                for index, name in enumerate(names)
+            ],
+        )
+
+
+_LOCKED_TOOL = "cve_analysis__get_recent_cves"
+
+
+async def _run_locked_step(mocker, model: Any, step: dict[str, Any], *, declared: bool = True, **kwargs: Any):
+    """Run a step whose tool only the skill ``cve__recent`` declares; returns (result, tools run)."""
+    from mcp.types import Prompt, Tool
+
+    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
+    ran: list[str] = []
+
+    async def fake_batch(requests, _user, **_kwargs):
+        ran.extend(request.name for request in requests)
+        return [
+            chat_graph.ToolCallResult(
+                request, "ok", tools_required=(_LOCKED_TOOL,) if request.spec.kind == "skill" else ()
+            )
+            for request in requests
+        ]
+
+    mocker.patch("reporting.services.chat_orchestrator._run_tool_call_batch", side_effect=fake_batch)
+    meta = {"seizu_tools_required": [_LOCKED_TOOL]} if declared else {}
+    prompts = [Prompt(name="cve__recent", _meta=meta), Prompt(name="other__skill")]
+    tools = [Tool(name=_LOCKED_TOOL, description="Recent CVEs", input_schema={"type": "object"})]
+    result = await chat_orchestrator._run_worker_step(
+        step,
+        plan=[],
+        results=[],
+        model=model,
+        current_user=_user(),
+        session_key="thread",
+        config={"configurable": {}},
+        tool_specs=[*chat_graph._skill_tool_specs(prompts), _undisclosed_tool_spec()],
+        skill_tools=tools,
+        skill_prompts=prompts,
+        writer=lambda _event: None,
+        **kwargs,
+    )
+    return result, ran
+
+
+async def test_a_plan_naming_a_tool_does_not_unlock_it(mocker):
+    """The step loads a skill that declares the tool first, even if the model tries the tool at once."""
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    model = _CallingModel([_LOCKED_TOOL], ["cve__recent"], [_LOCKED_TOOL])
+
+    result, ran = await _run_locked_step(mocker, model, step)
+
+    assert ran == ["cve__recent", _LOCKED_TOOL]
+    assert result["output"] == "done"
+    assert result["tools_used"] == ran
+    assert result["disclosed_tools"] == [_LOCKED_TOOL]
+    assert "execution_error" not in result
+    # Told up front, offered only the skill that unlocks it, and the tool list never changes.
+    assert "is refused until you load a skill that declares it: `cve__recent`" in str(model.seen[0][-1].content)
+    assert "other__skill" not in model.offered[0]
+    assert all(offered == model.offered[0] for offered in model.offered)
+    assert "becomes available once you load one of these skills: cve__recent" in str(model.seen[1][-1].content)
+
+
+async def test_a_tool_called_beside_its_skill_waits_for_the_instructions(mocker):
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    model = _CallingModel([_LOCKED_TOOL, "cve__recent"], [_LOCKED_TOOL])
+
+    result, ran = await _run_locked_step(mocker, model, step)
+
+    assert ran == ["cve__recent", _LOCKED_TOOL]
+    answers = [message.tool_call_id for message in model.seen[1] if message.type == "tool"]
+    assert answers == ["call_1_0", "call_1_1"]
+    assert result["output"] == "done"
+
+
+async def test_never_loading_the_skill_fails_the_required_tool(mocker):
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    result, ran = await _run_locked_step(mocker, _CallingModel([_LOCKED_TOOL]), step)
+
+    assert ran == []
+    assert result["tools_used"] == []
+    assert "did not call it" in result["execution_error"]
+
+
+@pytest.mark.parametrize("suggested", [["cve__recent", _LOCKED_TOOL], ["recent", _LOCKED_TOOL]])
+async def test_a_suggested_tool_is_refused_until_its_skill_is_loaded(mocker, suggested):
+    """Listing a named skill's tools early is for the provider's cache, not a way around loading it."""
+    model = _CallingModel([_LOCKED_TOOL], ["cve__recent"], [_LOCKED_TOOL])
+    _result, ran = await _run_locked_step(mocker, model, _step("s1", suggested_tools=suggested))
+
+    assert ran == ["cve__recent", _LOCKED_TOOL]
+
+
+async def test_a_tool_an_earlier_step_unlocked_needs_no_second_load(mocker):
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    model = _CallingModel([_LOCKED_TOOL])
+    _result, ran = await _run_locked_step(mocker, model, step, disclosed_names={_LOCKED_TOOL})
+
+    assert ran == [_LOCKED_TOOL]
+    assert "is refused until" not in str(model.seen[0][-1].content)
+
+
+async def test_a_required_tool_no_loadable_skill_declares_is_a_contract_error(mocker):
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    result, ran = await _run_locked_step(mocker, _CallingModel(), step, declared=False)
+
+    assert ran == []
+    assert "is not available to this chat session" in result["execution_error"]
+
+
 async def test_a_required_tool_that_does_not_exist_is_still_a_contract_error():
     """The distinction that has to survive: undisclosed is fixable, absent is not."""
     step = _step("s1", action_kind="tool", required_action="no_such__tool")
@@ -3142,20 +3109,27 @@ def test_required_action_spec_ignores_steps_that_require_nothing():
 async def test_the_planner_sees_tools_earlier_turns_unlocked(mocker):
     """A tool a skill disclosed on a previous turn stays callable, so hiding it
     from the planner hides a capability the conversation demonstrably has."""
-    from mcp.types import Tool
+    from mcp.types import Prompt, Tool
 
     invoke = mocker.patch(
         "reporting.services.chat_orchestrator._structured_invoke",
         new_callable=AsyncMock,
         side_effect=ValueError("boom"),
     )
-    mocker.patch("reporting.services.chat_orchestrator._list_chat_prompts", new_callable=AsyncMock, return_value=[])
+    mocker.patch(
+        "reporting.services.chat_orchestrator._list_chat_prompts",
+        new_callable=AsyncMock,
+        return_value=[
+            Prompt(name="cve__recent", meta={"seizu_tools_required": ["cve_analysis__get_recent_cves"]}),
+        ],
+    )
     mocker.patch(
         "reporting.services.chat_orchestrator._list_chat_tools",
         new_callable=AsyncMock,
         return_value=[
             Tool(name="cve_analysis__get_recent_cves", description="Recent CVEs", input_schema={"type": "object"}),
             Tool(name="never_disclosed__tool", description="Hidden", input_schema={"type": "object"}),
+            Tool(name="orphaned__tool", description="Its skill is gone", input_schema={"type": "object"}),
             Tool(name="spaces__create", description="Create a space.", input_schema={"type": "object"}),
         ],
     )
@@ -3163,7 +3137,7 @@ async def test_the_planner_sees_tools_earlier_turns_unlocked(mocker):
     mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
 
     await chat_orchestrator.planner_node(
-        {"messages": _prior_turn(), "disclosed_tools": ["cve_analysis__get_recent_cves"]},
+        {"messages": _prior_turn(), "disclosed_tools": ["cve_analysis__get_recent_cves", "orphaned__tool"]},
         {"configurable": {"current_user": _user()}},
     )
 
@@ -3172,9 +3146,9 @@ async def test_the_planner_sees_tools_earlier_turns_unlocked(mocker):
     # Undisclosed tools stay out: the point is to reflect what was unlocked, not
     # to hand the planner the whole catalogue.
     assert "never_disclosed__tool" not in planner_system
-    # A tool that needs approval is named, so a change can be planned as that
-    # tool rather than as a delegation that cannot make it (SBX-023).
-    assert "required_action: spaces__create" in planner_system
+    # Nor is a tool no skill declares ever named, unlocked earlier or not.
+    assert "spaces__create" not in planner_system
+    assert "orphaned__tool" not in planner_system
     assert "Create a space." not in planner_system
 
 
@@ -3193,83 +3167,6 @@ def test_the_planner_does_not_treat_missing_evidence_as_an_answer_only_step():
     assert "identifies missing evidence" in prompt
     assert "attack-path or internet-exposure analysis" in prompt
     assert "presenting an inference as a determination" in prompt
-
-
-async def test_a_worker_step_publishes_its_tools_to_its_sub_agents(mocker):
-    """A step's sub-agent may reach what the step may reach — no more.
-
-    Set per step, so a parallel step's disclosure never widens this one's.
-    """
-    from langchain_core.messages import AIMessage
-
-    seen: list[frozenset[str]] = []
-    spec = chat_graph.ChatToolSpec(name="t__one", kind="tool", description="x", input_schema={"type": "object"})
-    other = chat_graph.ChatToolSpec(name="t__two", kind="tool", description="y", input_schema={"type": "object"})
-
-    class _PeekModel:
-        def bind_tools(self, _tools: Any) -> "_PeekModel":
-            return self
-
-        async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
-            seen.append(chat_graph.current_disclosed_tools())
-            yield AIMessage(content="done")
-
-    await chat_orchestrator._run_worker_step(
-        _step("s1", action_kind="tool", required_action="t__one"),
-        plan=[],
-        results=[],
-        model=_PeekModel(),
-        current_user=_user(),
-        session_key="thread",
-        config={"configurable": {}},
-        tool_specs=[spec, other],
-        disclosed_names=set(),
-        progressive=True,
-        writer=lambda _event: None,
-    )
-
-    assert "t__one" in seen[0]  # required by the step, so disclosed
-    assert "t__two" not in seen[0]  # nothing asked for it
-    chat_graph.set_disclosed_tools(())
-
-
-async def test_a_worker_step_publishes_the_turns_skills_to_its_sub_agents(mocker):
-    """Under progressive disclosure a sandbox sub-agent discovers capability
-    through skills, so it needs the listing the turn already made -- re-listing
-    per delegation would break the one-listing-per-turn rule."""
-    from langchain_core.messages import AIMessage
-    from mcp.types import Prompt
-
-    seen: list[tuple[Any, ...]] = []
-    spec = chat_graph.ChatToolSpec(name="t__one", kind="tool", description="x", input_schema={"type": "object"})
-    prompt = Prompt(name="cve__triage", title="Triage", description="Triage CVEs", arguments=[])
-
-    class _PeekModel:
-        def bind_tools(self, _tools: Any) -> "_PeekModel":
-            return self
-
-        async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
-            seen.append(chat_graph.current_available_skills())
-            yield AIMessage(content="done")
-
-    await chat_orchestrator._run_worker_step(
-        _step("s1", action_kind="tool", required_action="t__one"),
-        plan=[],
-        results=[],
-        model=_PeekModel(),
-        current_user=_user(),
-        session_key="thread",
-        config={"configurable": {}},
-        tool_specs=[spec],
-        disclosed_names=set(),
-        progressive=True,
-        writer=lambda _event: None,
-        skill_prompts=[prompt],
-    )
-
-    assert [p.name for p in seen[0]] == ["cve__triage"]
-    chat_graph.set_disclosed_tools(())
-    chat_graph.set_available_skills(())
 
 
 def test_every_step_shares_one_worker_system_prompt():
@@ -4524,16 +4421,16 @@ async def test_verify_step_is_shown_the_declared_inputs_and_call_arguments(mocke
     result = {
         "step_id": "s1",
         "output": "17 advisories reviewed.",
-        "tools_used": ["sandbox__delegate"],
+        "tools_used": ["sandbox__run_python"],
         "tool_details": [
             {
                 "kind": "subagent",
-                "title": "Tool: sandbox__delegate",
+                "title": "Tool: sandbox__run_python",
                 "arguments": '{"task": "assess reachability"}',
                 "children": [
                     {
                         "kind": "tool",
-                        "title": "Sandbox: load_seizu_skill",
+                        "title": "Tool: load_seizu_skill",
                         "arguments": '{"name": "repo_cve_reachability"}',
                         # Captured whole at the call: the displayed body is
                         # truncated and loses the block, and the arguments do
@@ -4543,7 +4440,7 @@ async def test_verify_step_is_shown_the_declared_inputs_and_call_arguments(mocke
                     },
                     {
                         "kind": "tool",
-                        "title": "Sandbox: github_security__top_vulnerabilities",
+                        "title": "Tool: github_security__top_vulnerabilities",
                         "arguments": '{"org": "acme"}',
                         "body": "...17 rows...",
                     },
@@ -4609,3 +4506,44 @@ async def test_verify_step_without_details_is_unchanged(mocker):
     assert passed is True
     assert "Calls the step made" not in captured[0]
     assert "do not infer a violation from the gap" in captured[0]
+
+
+async def _plan_with(mocker, plan: Any) -> dict[str, Any]:
+    mocker.patch("reporting.services.chat_orchestrator._structured_invoke", AsyncMock(return_value=plan))
+    mocker.patch("reporting.services.chat_orchestrator._list_chat_prompts", AsyncMock(return_value=[]))
+    mocker.patch("reporting.services.chat_orchestrator._list_chat_tools", AsyncMock(return_value=[]))
+    mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=lambda _event: None)
+    return await chat_orchestrator.planner_node(
+        {"messages": [HumanMessage(content="open a ticket")]}, {"configurable": {"current_user": _user()}}
+    )
+
+
+async def test_a_plan_with_nothing_worth_doing_goes_straight_to_the_user(mocker):
+    state = await _plan_with(mocker, chat_orchestrator._Plan(missing_abilities=["open Jira tickets", " "]))
+    assert state["plan"] == []
+    assert state["missing_abilities"] == ["open Jira tickets"]
+    assert chat_orchestrator.route_from_planner(state) == "synthesizer"
+
+    # Named even when the model that words the answer says nothing.
+    mocker.patch(
+        "reporting.services.chat_orchestrator.get_chat_model", return_value=_OrchestratorFakeModel(stream_text="")
+    )
+    update = await chat_orchestrator.synthesizer_node(
+        {**state, "messages": [HumanMessage(content="open a ticket")]}, {"configurable": {}}
+    )
+    assert "open Jira tickets" in update["messages"][-1].content
+
+
+async def test_the_rest_of_a_plan_still_runs_when_it_stands_alone(mocker):
+    plan = chat_orchestrator._Plan(
+        missing_abilities=["send email"], steps=[chat_orchestrator._PlannedStep(id="s1", goal="Count them")]
+    )
+    state = await _plan_with(mocker, plan)
+    assert chat_orchestrator.route_from_planner(state) == "dispatcher"
+    assert state["missing_abilities"] == ["send email"]
+    assert "first sentence" in chat_orchestrator._missing_abilities_note(["send email"], ran=True)
+
+
+async def test_an_empty_plan_with_nothing_missing_still_answers(mocker):
+    state = await _plan_with(mocker, chat_orchestrator._Plan())
+    assert [step["goal"] for step in state["plan"]] == ["open a ticket"]

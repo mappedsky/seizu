@@ -4,7 +4,7 @@
 
 The chat assistant is an LLM agent built into the web app at `/app/chat`. It answers questions about your graph by calling the same tools exposed by the [MCP server](mcp-toolsets.md) — running Cypher, inspecting the schema, reading reports and scheduled queries, rendering [skills](agent-plugins.md) — and can create or update resources with your explicit confirmation. Conversations stream token-by-token, persist across reloads, and are organized into named sessions in a sidebar.
 
-The assistant also powers the headless features documented separately: [scheduled chats](chat-schedules.md), agent sessions started by [workflows](built-in-workflows.md), and [sandbox delegation](sandbox.md).
+The assistant also powers the headless features documented separately: [scheduled chats](chat-schedules.md), agent sessions started by [workflows](built-in-workflows.md), and [code execution in a sandbox](sandbox.md).
 
 ## External input cards
 
@@ -468,9 +468,10 @@ scoped, is [CTX-007](../dev/decisions/ctx/ctx-007.md).
 ### Disclosing what skills declare
 
 A skill's `tools_required` is its author stating exactly which tools the
-workflow uses, so those tools are disclosed from the start of a step rather than
+workflow uses, so those tools are listed from the start of a step rather than
 when the skill renders — a tool list that grows mid-turn invalidates the cached
-prefix behind it.
+prefix behind it. A call to one is still refused until the step has loaded a
+skill that declares it.
 
 The disclosure is **scoped** to the skills a step names (`required_action` /
 `suggested_tools`) rather than to every enabled skill, and **bounded** by
@@ -483,6 +484,23 @@ Declarations ride on the skill listing the turn already makes, so this adds no
 store read. Names of tools that no longer exist, or that the user cannot reach,
 drop out — the live listing is the authority. Set
 `CHAT_LLM_DISCLOSE_SKILL_TOOLS=false` to disclose only on render.
+
+
+### Separate agents
+
+The assistant answering you can hand a self-contained task to a separate agent
+with `agent__delegate`, and gets back only its result. It does this for a side
+task that takes many steps or reads a lot, to keep that out of the conversation;
+you can also ask for it.
+
+A separate agent has the same skills, tools and sandbox as the assistant, under
+the same permissions. A change that needs approval asks you for it as usual, and
+the turn pauses until you decide. After an approval the approved call runs, but
+the separate agent does not pick its task up again.
+
+It cannot start agents of its own, and neither can the steps of a planned turn.
+If something the task needs is not available, it stops and says what is missing.
+Its calls are listed under the `agent__delegate` call in the turn's details.
 
 ## Configuration
 
@@ -505,8 +523,10 @@ drop out — the live listing is the authority. Set
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CHAT_LLM_SYSTEM_PROMPT` | `""` | Full system prompt override. Empty uses Seizu's built-in security-dashboard prompt. |
-| `CHAT_LLM_PROGRESSIVE_DISCLOSURE` | `true` | Show the model skills first and let rendered skills disclose which tools to use; `false` presents all chat-safe tools and skills up front. Disclosure decides what the model is *shown* — RBAC decides what it may call — so it carries across turns, the planner sees what earlier turns unlocked, and a tool a plan explicitly requires is disclosed rather than refused. |
-| `CHAT_LLM_MAX_AUTO_ACTIONS` | `12` | Maximum tool/skill calls the agent executes in one assistant turn. |
+| `CHAT_LLM_PROGRESSIVE_DISCLOSURE` | `true` | Show the model skills first and let rendered skills disclose which tools to use; `false` presents all chat-safe tools and skills up front. Disclosure decides what the model is *shown* — RBAC decides what it may call — so it carries across turns and the planner sees what earlier turns unlocked. While it is on, a tool that no enabled skill declares in `allowed-tools` is not available in chat, except `CHAT_CORE_TOOLS` and the sandbox. |
+| `CHAT_LLM_MAX_AUTO_ACTIONS` | `50` | Maximum tool/skill calls the agent executes in one turn it answers directly. It then answers from what it has. |
+| `CHAT_CORE_TOOLS` | `graph__query,graph__schema,graph__validate_query,graph__explain` | Tools every agent is offered from its first call when progressive disclosure is on. Never widens access: only those the user may call are offered. Empty offers none; the agent can still find them. |
+| `CHAT_SUBAGENT_TIMEOUT_SECONDS` | `600` | How long one [separate agent](#separate-agents) may run. |
 | `CHAT_LLM_MAX_PARALLEL_TOOL_CALLS` | `4` | Maximum tool calls run concurrently in one batch. |
 | `CHAT_LLM_MAX_CONTINUATIONS` | `2` | Auto-continuation attempts when a reply is cut off by the token limit; `0` disables (leaving the manual **Continue response** button). |
 | `CHAT_LLM_MAX_RESPONSE_CHARS` | `60000` | Hard ceiling on a stitched auto-continued response; `0` disables. |
@@ -553,7 +573,7 @@ drop out — the live listing is the authority. Set
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CHAT_RUN_TOKEN_BUDGET` | `0` | Per-run token ceiling. `0` derives it: none at all when a cost budget is set and the model is priced, otherwise `CHAT_RUN_UNPRICED_TOKEN_BUDGET`. A positive value bounds runs by tokens instead. Includes sandbox sub-agent spend, typically 70-85% of a delegating turn. |
+| `CHAT_RUN_TOKEN_BUDGET` | `0` | Per-run token ceiling. `0` derives it: none at all when a cost budget is set and the model is priced, otherwise `CHAT_RUN_UNPRICED_TOKEN_BUDGET`. A positive value bounds runs by tokens instead. Includes what separate agents spend. |
 | `CHAT_RUN_UNPRICED_TOKEN_BUDGET` | `2000000` | The backstop used when a cost budget is set but LiteLLM cannot price the model, so cost can never accrue. |
 | `CHAT_RUN_COST_BUDGET_USD` | `2.0` | Per-run estimated-cost budget in USD — the limit a run is meant to be tuned on, bounding both the run and each step's share of it; `0` disables this dimension (do that for a gateway or custom model whose pricing LiteLLM does not know). Cache-aware: input the provider served from its prompt cache is priced at the cache rate. See [Prompt caching and cost](#prompt-caching-and-cost). |
 | `CHAT_RUN_RESERVE_PERCENT` | `20` | Portion of the budget reserved for final summaries and synthesis. |
@@ -563,10 +583,10 @@ drop out — the live listing is the authority. Set
 | `CHAT_BUDGET_OUTPUT_ESTIMATE_TOKENS` | `4096` | What a call is assumed to emit when its budget is reserved, before any call of its kind has returned. After that, the observed figure is used. |
 | `CHAT_BUDGET_OUTPUT_ESTIMATE_SAFETY` | `1.5` | Headroom over the observed average when reserving. |
 | `CHAT_BUDGET_CONTENTION_WAIT_SECONDS` | `30` | How long a call waits for in-flight reservations to settle when the budget has room but the room is spoken for; `0` fails fast instead. |
-| `CHAT_EPISODIC_RECALL_MAX_CHARS` | `4000` | Results carried from earlier sandbox delegations into the next one's prompt, so each fresh sub-agent does not re-derive what the last one found; `0` disables. |
-| `CHAT_EPISODIC_MAX_ENTRIES` | `20` | Delegation results retained before the oldest are shed. |
+| `CHAT_EPISODIC_RECALL_MAX_CHARS` | `4000` | Characters of earlier separate agents' results given to the next one in a turn, so it does not re-derive what they found; `0` disables. |
+| `CHAT_EPISODIC_MAX_ENTRIES` | `20` | Agents' results retained before the oldest are shed. |
 | `CHAT_SESSION_MEMORY_MAX_ENTRIES` | `30` | The same carry one scope out: sub-agent results kept across the *turns* of a conversation, so a follow-up turn does not re-run the previous turn's work. Stored in the thread's checkpoint. |
-| `CHAT_SESSION_MEMORY_MAX_RECEIPTS` | `40` | Files earlier turns left in the (persistent) sandbox that later turns are told about, so they read the data instead of fetching it again. See [Sandbox delegation](sandbox.md). |
+| `CHAT_SESSION_MEMORY_MAX_RECEIPTS` | `40` | Files earlier turns left in the (persistent) sandbox that later turns are told about, so they read the data instead of fetching it again. See [Sandbox](sandbox.md). |
 | `CHAT_SESSION_MEMORY_DIGEST_MAX_CHARS` | `2000` | Budget for that material in the *top-level* agent's prompt (planner, worker, single-agent loop), which is where a re-fetch would otherwise be planned; `0` disables the digest without disabling the carry. |
 | `CHAT_ORCHESTRATOR_STEP_BUDGET_OVERRUN` | `12.0` | Floor on a step's token ceiling, as a multiple of the planner's per-step estimate. The ceiling is normally a share of what the run has left. |
 | `CHAT_ORCHESTRATOR_STEP_SHARE_HARD_MULTIPLE` | `1.0` | How far past its fair share a step may go before being stopped rather than only degraded and asked to converge. `1.0` makes the share a hard cut. |
@@ -618,7 +638,7 @@ Checkpoint storage (`CHAT_CHECKPOINT_*`) is documented in the [backend configura
 ## Related features
 
 - [Scheduled chats](chat-schedules.md) — run the agent headlessly on a recurring schedule.
-- [Sandbox delegation](sandbox.md) — let the agent run code in an isolated ephemeral sandbox.
+- [Sandbox](sandbox.md) — let the agent run code in an isolated ephemeral sandbox.
 - [Built-in workflows](built-in-workflows.md) — durable workflows whose AI sessions run through the same headless chat machinery.
 - [MCP toolsets](mcp-toolsets.md) and [Agent Plugins](agent-plugins.md) — the user-defined tools and skills the agent can use.
 - [External MCP proxies](external-mcp.md) — connect the agent to proxied third-party MCP servers with per-user or M2M identity delegation.

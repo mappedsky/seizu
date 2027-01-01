@@ -284,7 +284,7 @@ def _same_value(applied: str, expected: str) -> bool:
     left, right = booleans.get(applied.strip().lower()), booleans.get(expected.strip().lower())
     if left is not None and right is not None:
         return left is right
-    # List settings (SANDBOX_CORE_TOOLS, MCP_ENABLED_BUILTINS, ...) come back as
+    # List settings (CHAT_CORE_TOOLS, MCP_ENABLED_BUILTINS, ...) come back as
     # a repr, so a comma-separated arm never matched and every one of them was
     # rejected as "did not apply" -- including the empty value, which reads back
     # as "[]" and is the whole point of arming a list at all.
@@ -305,6 +305,7 @@ def stream_metrics(sse: str) -> dict[str, Any]:
     """Metrics from one turn's SSE stream, counting distinct calls."""
     delegations: set[str] = set()
     children: dict[str, str] = {}
+    direct: dict[str, str] = {}
     answer: list[str] = []
     steps: dict[str, str] = {}
     for line in sse.splitlines():
@@ -319,6 +320,8 @@ def stream_metrics(sse: str) -> dict[str, Any]:
             answer.append(event.get("delta", ""))
         elif kind.startswith("data-seizu-detail"):
             data = event.get("data", {})
+            if data.get("kind") == "tool" and data.get("detail_id"):
+                direct[data["detail_id"]] = data.get("title", "?")
             if data.get("kind") == "subagent":
                 delegations.add(str(data.get("detail_id")))
                 for child in data.get("children") or []:
@@ -326,13 +329,14 @@ def stream_metrics(sse: str) -> dict[str, Any]:
                         children[child["detail_id"]] = child.get("title", "?")
             elif data.get("kind") in ("step", "verify"):
                 steps[f"{data['kind']}:{data.get('step_id')}"] = str(data.get("status"))
-    titles = list(children.values())
+    # The main agent's own calls and its sub-agents', counted together.
+    titles = [*children.values(), *direct.values()]
     verifies = {k: v for k, v in steps.items() if k.startswith("verify:")}
     return {
         "delegations": len(delegations),
         "inner_calls": len(children),
-        "queries": titles.count("Sandbox: graph__query"),
-        "run_python": titles.count("Sandbox: run_python"),
+        "queries": titles.count("Tool: graph__query"),
+        "run_python": titles.count("Tool: sandbox__run_python"),
         "answer_chars": len("".join(answer)),
         "steps_failed": sum(1 for v in verifies.values() if v != "completed"),
         "steps_total": len(verifies),

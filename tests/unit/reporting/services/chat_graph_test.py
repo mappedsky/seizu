@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -655,6 +656,120 @@ async def test_chat_graph_filters_unexecuted_tool_calls_from_next_context(mocker
     assert [message.tool_call_id for message in tool_messages] == ["call_1"]
 
 
+class _ScriptedModel:
+    """Replays one reply per call; a tool call as (name, args), prose as a string."""
+
+    def __init__(self, *turns: Any) -> None:
+        self.turns = list(turns)
+        self.offered: list[set[str]] = []
+
+    def bind_tools(self, tools: Any) -> "_ScriptedModel":
+        self.offered.append({tool["function"]["name"] for tool in tools})
+        return self
+
+    async def astream(self, _input: Any, config: Any = None, **_kwargs: Any) -> Any:
+        turn = self.turns.pop(0)
+        if isinstance(turn, str):
+            yield AIMessageChunk(content=turn)
+        else:
+            yield AIMessageChunk(content="", tool_calls=[_tool_call(*turn, f"call_{len(self.turns)}")])
+
+
+def _skill(name: str, *declares: str) -> Prompt:
+    return Prompt(name=name, description=name, meta={"seizu_tools_required": list(declares)})
+
+
+async def _run_scripted(
+    mocker: Any, model: Any, tools: list[str], *, disclosure: bool = True, skills: tuple[Prompt, ...] = ()
+) -> str:
+    """One turn of the single-agent path; returns what was streamed as the answer."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    mocker.patch("reporting.settings.CHAT_LLM_PROVIDER", "openai")
+    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", disclosure)
+    mocker.patch("reporting.services.chat_graph.get_chat_model", return_value=model)
+    mocker.patch("reporting.services.chat_graph.mcp_runtime.list_prompts_for_user", return_value=list(skills))
+    mocker.patch(
+        "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
+        return_value=[Tool(name=name, description=name, input_schema={"type": "object"}) for name in tools],
+    )
+    chunks = [
+        chunk
+        async for chunk in chat_graph.build_chat_graph(MemorySaver()).astream(
+            {"messages": [HumanMessage(content="do it")]},
+            {"configurable": {"thread_id": f"thread-{uuid.uuid4().hex}", "current_user": _user()}},
+            stream_mode="custom",
+        )
+    ]
+    return "".join(chunk["content"] for chunk in chunks if chunk.get("kind") == "token")
+
+
+@pytest.mark.parametrize("second", ["Final answer.", "\n"], ids=["answers when asked again", "never answers"])
+async def test_a_reply_of_only_whitespace_is_not_an_answer(mocker, second: str) -> None:
+    mocker.patch("reporting.settings.CHAT_LLM_MAX_AUTO_ACTIONS", 1)
+    mocker.patch(
+        "reporting.services.chat_graph.mcp_runtime.call_tool_for_chat",
+        return_value=ChatActionOutcome(text='{"ok": true}'),
+    )
+    answer = await _run_scripted(
+        mocker, _ScriptedModel(("plugins__list", {}), "\n\n", second), ["plugins__list"], disclosure=False
+    )
+    # The fallback says what ran, rather than leaving the turn blank.
+    assert second.strip() in answer
+    assert answer.strip()
+
+
+async def test_a_tool_called_before_its_skill_is_loaded_names_the_skill(mocker) -> None:
+    call = mocker.patch("reporting.services.chat_graph.mcp_runtime.call_tool_for_chat")
+    model = _ScriptedModel(("spaces__list", {}), "I will load it.")
+    await _run_scripted(mocker, model, ["spaces__list"], skills=(_skill("org__spaces", "spaces__list"),))
+    assert len(model.offered) == 2
+    assert all("spaces__list" not in offered for offered in model.offered)
+    call.assert_not_called()
+
+
+async def test_a_tool_no_skill_declares_is_not_available(mocker) -> None:
+    call = mocker.patch("reporting.services.chat_graph.mcp_runtime.call_tool_for_chat")
+    model = _ScriptedModel(("spaces__create", {}))
+    answer = await _run_scripted(mocker, model, ["spaces__create"], skills=(_skill("org__spaces", "spaces__list"),))
+    assert "not available" in answer
+    call.assert_not_called()
+
+
+def test_reachable_tools_are_the_core_and_what_skills_declare(mocker) -> None:
+    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
+    mocker.patch("reporting.settings.CHAT_CORE_TOOLS", ["graph__query"])
+    tools = [Tool(name=n, input_schema={"type": "object"}) for n in ("graph__query", "spaces__list", "spaces__create")]
+    skills = [_skill("org__spaces", "spaces__list", "not__permitted")]
+    assert [t.name for t in chat_graph.reachable_tools(tools, skills)] == ["graph__query", "spaces__list"]
+    # A disabled skill is simply not listed, and its tools go with it.
+    assert [t.name for t in chat_graph.reachable_tools(tools, [])] == ["graph__query"]
+    mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", False)
+    assert chat_graph.reachable_tools(tools, []) == tools
+
+
+def test_every_skill_is_listed_however_many_there_are() -> None:
+    skills = [_skill(f"pack__skill_{i}", "a__b") for i in range(75)]
+    context = chat_graph.build_capability_context(skills, None, for_planner=True)
+    assert all(f"- {skill.name}:" in context for skill in skills)
+
+
+async def test_a_sub_agent_waiting_for_approval_stops_the_turn_for_it(mocker) -> None:
+    payload = {
+        "error": "Confirmation required",
+        "confirmation_id": "c1",
+        "subagent_blocked": ChatBlockReason.CONFIRMATION_REQUIRED.value,
+    }
+    mocker.patch(
+        "reporting.services.chat_graph.mcp_runtime.call_tool_for_chat",
+        return_value=ChatActionOutcome(text=json.dumps(payload)),
+    )
+    model = _ScriptedModel(("agent__delegate", {"task": "make it"}))
+    answer = await _run_scripted(mocker, model, ["agent__delegate"])
+    assert "c1" in answer or "confirm" in answer.lower() or "approv" in answer.lower()
+    assert model.turns == []
+
+
 async def test_chat_graph_degrades_when_tool_markup_leaks_twice(mocker):
     from langgraph.checkpoint.memory import MemorySaver
 
@@ -1264,7 +1379,7 @@ async def test_chat_graph_streams_real_llm_with_seizu_prompt(mocker):
         ],
     )
     # Tools are fetched once even under progressive disclosure because
-    # always-disclosed tools (e.g. sandbox__delegate) must appear in the
+    # always-disclosed tools (e.g. agent__delegate) must appear in the
     # capability context and be immediately callable by the model.
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
@@ -1354,7 +1469,14 @@ async def test_progressive_disclosure_exposes_only_skill_required_tools(mocker):
     mocker.patch("reporting.services.chat_graph.get_chat_model", return_value=fake_model)
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_prompts_for_user",
-        return_value=[Prompt(name="investigation__triage", description="Triage a graph investigation", arguments=[])],
+        return_value=[
+            Prompt(
+                name="investigation__triage",
+                description="Triage a graph investigation",
+                arguments=[],
+                meta={"seizu_tools_required": ["github_security__org_overview"]},
+            )
+        ],
     )
     list_tools = mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
@@ -1422,7 +1544,14 @@ async def test_progressive_disclosure_persists_unlocked_tools_across_turns(mocke
     mocker.patch("reporting.services.chat_graph.get_chat_model", return_value=fake_model)
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_prompts_for_user",
-        return_value=[Prompt(name="investigation__triage", description="Triage a graph investigation", arguments=[])],
+        return_value=[
+            Prompt(
+                name="investigation__triage",
+                description="Triage a graph investigation",
+                arguments=[],
+                meta={"seizu_tools_required": ["github_security__org_overview"]},
+            )
+        ],
     )
     mocker.patch(
         "reporting.services.chat_graph.mcp_runtime.list_tools_for_user",
@@ -1827,7 +1956,7 @@ async def test_chat_graph_empty_response_fallback_preserves_last_action_result(m
     assert "security__one" not in streamed
     assert "missing toolset_id" not in streamed
     assert "Use this result as evidence" not in streamed
-    assert fake_model.calls == 3
+    assert fake_model.calls == 4
 
 
 async def test_chat_tool_create_already_exists_is_idempotent_success(mocker):
@@ -2681,21 +2810,21 @@ def test_build_system_prompt_includes_sandbox_note_when_enabled(mocker):
         permissions=frozenset({Permission.SANDBOX_DELEGATE.value}),
     )
     prompt = chat_graph.build_system_prompt("anthropic", user)
-    assert "sandbox__delegate" in prompt
+    assert "sandbox__run_python" in prompt
     assert "do not compute statistics" in prompt.lower() or "numbers computed by the model" in prompt
 
 
 def test_build_system_prompt_excludes_sandbox_note_when_disabled(mocker):
     mocker.patch("reporting.settings.SANDBOX_ENABLED", False)
     prompt = chat_graph.build_system_prompt("anthropic", _user())
-    assert "sandbox__delegate" not in prompt
+    assert "sandbox__" not in prompt
 
 
 def test_build_system_prompt_excludes_sandbox_note_without_permission(mocker):
     mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
     # _user() does not hold sandbox:delegate — note must be suppressed even when the feature is on.
     prompt = chat_graph.build_system_prompt("anthropic", _user())
-    assert "sandbox__delegate" not in prompt
+    assert "sandbox__" not in prompt
 
 
 def test_answer_budget_scales_with_configured_output_limit():
@@ -3026,7 +3155,7 @@ def test_build_capability_context_progressive_disclosure_includes_always_disclos
     ]
     always_disclosed = [
         Tool(
-            name="sandbox__delegate",
+            name="agent__delegate",
             description="Delegate a task to an isolated sandbox",
             input_schema={"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
         )
@@ -3038,14 +3167,14 @@ def test_build_capability_context_progressive_disclosure_includes_always_disclos
     assert "Available skills:" in context
     assert "investigation__triage" in context
     assert "Tools available now:" in context
-    assert "sandbox__delegate" in context
+    assert "agent__delegate" in context
     assert "Available tools:" not in context
 
 
 def test_build_capability_context_progressive_disclosure_no_skills_only_always_disclosed():
     always_disclosed = [
         Tool(
-            name="sandbox__delegate",
+            name="agent__delegate",
             description="Delegate a task to an isolated sandbox",
             input_schema={"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
         )
@@ -3055,7 +3184,7 @@ def test_build_capability_context_progressive_disclosure_no_skills_only_always_d
 
     assert "progressive disclosure is enabled" in context
     assert "Tools available now:" in context
-    assert "sandbox__delegate" in context
+    assert "agent__delegate" in context
     assert "Available skills:" not in context
 
 
@@ -3848,11 +3977,11 @@ def test_the_sandbox_note_says_earlier_turns_files_are_still_there(mocker):
 def test_the_capability_context_labels_tools_as_available_now(mocker):
     """The list is always-on tools *plus* whatever earlier turns unlocked, so
     "always available" would mislabel half of it."""
-    tools = [Tool(name="sandbox__delegate", description="Delegate", input_schema={"type": "object"})]
+    tools = [Tool(name="agent__delegate", description="Delegate", input_schema={"type": "object"})]
     context = chat_graph.build_capability_context([], None, available_tools=tools)
 
     assert "Tools available now:" in context
-    assert "sandbox__delegate" in context
+    assert "agent__delegate" in context
 
 
 # ---------------------------------------------------------------------------
@@ -4718,3 +4847,10 @@ async def test_elicitation_resume_never_persists_an_empty_answer(mocker):
     assert "SCENARIO RESULT" in answer
     tokens = "".join(e["content"] for e in events if e["kind"] == "token")
     assert "SCENARIO RESULT" in tokens
+
+
+def test_every_agent_is_told_to_stop_at_a_missing_ability() -> None:
+    from reporting.services import chat_orchestrator
+
+    for prompt in (chat_graph.build_system_prompt(), chat_orchestrator._worker_system_prompt()):
+        assert chat_graph._MISSING_CAPABILITY_RULE in prompt

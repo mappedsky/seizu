@@ -7,7 +7,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Annotated, Any, Literal, NotRequired, Protocol, cast
 
@@ -41,6 +41,7 @@ from reporting.services import (
     chat_budget,
     chat_context,
     chat_models,
+    chat_subagent,
     episodic_memory,
     external_mcp,
     mcp_builtins,
@@ -67,7 +68,8 @@ from reporting.services.chat_messages import (
     strip_chat_ui_markers,
     tag_message,
 )
-from reporting.services.mcp_builtins.sandbox import CALL_DIRECTLY_KEY
+from reporting.services.mcp_builtins import sandbox as sandbox_tools
+from reporting.services.mcp_builtins.agent import DELEGATE_TOOL
 from reporting.services.mcp_runtime import ChatBlockReason
 from reporting.services.untrusted import fenced_within
 from reporting.utils.sql import build_database_url
@@ -75,7 +77,7 @@ from reporting.utils.sql import build_database_url
 logger = logging.getLogger(__name__)
 
 # Holds the outer detail event ID for the currently-executing tool call so that
-# a subagent tool handler (e.g. sandbox__delegate) can address the same detail
+# a subagent tool handler (agent__delegate) can address the same detail
 # entry the outer loop pre-emitted and grow its nested children list in place.
 # Set inside _run_tool_call_batch.run_one before calling the handler; each
 # asyncio.gather task gets its own context copy so parallel calls don't interfere.
@@ -92,14 +94,10 @@ _child_detail_event_accumulator: ContextVar[dict[str, list[dict[str, Any]]] | No
     "_child_detail_event_accumulator", default=None
 )
 
-# Carries the outer chat agent's currently-disclosed tool names into builtin
-# handlers that spawn their own agent -- today only sandbox__delegate, whose
-# sub-agent otherwise had no notion of disclosure and was handed every chat-safe
-# tool in the deployment. Ambient rather than an argument because the handler is
-# reached through the MCP runtime, which passes only (args, current_user); the
-# same reason the detail-event plumbing above is ambient. Set per turn (and per
-# worker step), so an asyncio.gather task inherits the value of the step that
-# spawned it.
+# The running agent's currently-disclosed tool names, for agent__delegate: a
+# sub-agent starts with what its caller has unlocked. Ambient because a handler
+# is reached through the MCP runtime, which passes only (args, current_user).
+# Set per turn and per worker step; an asyncio.gather task inherits its step's.
 _current_disclosed_tools: ContextVar[frozenset[str]] = ContextVar("_current_disclosed_tools", default=frozenset())
 
 
@@ -109,21 +107,6 @@ def set_disclosed_tools(names: Iterable[str]) -> None:
 
 def current_disclosed_tools() -> frozenset[str]:
     return _current_disclosed_tools.get()
-
-
-# The turn's skill listing, carried the same way and for the same reason: a
-# sandbox sub-agent discovers capability through skills under progressive
-# disclosure, and re-listing them per delegation would break the
-# one-listing-per-turn rule that keeps a turn's store reads bounded.
-_current_available_skills: ContextVar[tuple[Any, ...]] = ContextVar("_current_available_skills", default=())
-
-
-def set_available_skills(skills: Iterable[Any]) -> None:
-    _current_available_skills.set(tuple(skills))
-
-
-def current_available_skills() -> tuple[Any, ...]:
-    return _current_available_skills.get()
 
 
 def add_timestamped_messages(left: Any, right: Any) -> Any:
@@ -155,6 +138,7 @@ class ChatState(TypedDict):
     route: NotRequired[str]  # "simple" | "orchestrate"
     plan: NotRequired[list[dict[str, Any]]]  # serialized PlanStep dicts
     step_results: NotRequired[list[dict[str, Any]]]  # per-step worker outputs
+    missing_abilities: NotRequired[list[str]]  # what the request needs and no skill or tool provides
     iteration: NotRequired[int]  # verify-driven retry cycles consumed
     budget: NotRequired[dict[str, Any]]  # serializable per-turn run budget ledger
     run_errors: NotRequired[list[str]]  # non-fatal orchestration/runtime diagnostics
@@ -273,10 +257,7 @@ class LLMTurnResult:
     cost_usd: float = 0.0
     usage_estimated: bool = False
     # What the provider served from its prompt cache. Carried so the span can
-    # report it: the sandbox sub-agent's wrapper has always recorded this and
-    # the outer loop never did, which reads on a trace as a cache that is never
-    # hit rather than one that is never measured (SBX-019's asymmetry, the other
-    # way round).
+    # report whether the cache was hit.
     cache_read_tokens: int = 0
 
 
@@ -315,6 +296,8 @@ class TerminalTool:
     argument: str
     description: str
     argument_description: str
+    # Further string arguments the call may carry, as name -> description.
+    optional: dict[str, str] = field(default_factory=dict)
 
     @property
     def spec(self) -> "ChatToolSpec":
@@ -324,13 +307,16 @@ class TerminalTool:
             description=self.description,
             input_schema={
                 "type": "object",
-                "properties": {self.argument: {"type": "string", "description": self.argument_description}},
+                "properties": {
+                    name: {"type": "string", "description": text}
+                    for name, text in {self.argument: self.argument_description, **self.optional}.items()
+                },
                 "required": [self.argument],
             },
         )
 
-    def result_text(self, request: "ToolCallRequest") -> str:
-        value = request.arguments.get(self.argument)
+    def result_text(self, request: "ToolCallRequest", argument: str = "") -> str:
+        value = request.arguments.get(argument or self.argument)
         return value.strip() if isinstance(value, str) else ""
 
     def partition(self, requests: list["ToolCallRequest"]) -> tuple["ToolCallRequest | None", list["ToolCallRequest"]]:
@@ -367,6 +353,12 @@ STEP_RESULT_TOOL = TerminalTool(
         "of the goal that could not be completed. This text is all that survives the step, so never pass a "
         "preamble or a promise of findings to follow."
     ),
+    optional={
+        "missing": (
+            "Set only when part of the goal could not be done because something is not available to you: name the "
+            "tool, permission, access or data you needed. Leave out when the step is complete."
+        )
+    },
 )
 
 # Appended to the system prompt for headless (automated) turns — scheduled
@@ -388,7 +380,7 @@ _HEADLESS_PROMPT_ADDENDUM = (
 SESSION_MEMORY_PREAMBLE = (
     "Work already done earlier in this conversation follows. The findings are established — do not "
     "re-derive them — and any files listed are still present in the sandbox this conversation shares. "
-    "When a task needs that data, delegate reading the file rather than fetching it again, and only "
+    "When a task needs that data, process the file rather than fetching it again, and only "
     "gather what is genuinely missing."
 )
 
@@ -672,7 +664,7 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         return await _resume_confirmed_tool_turn(state, config, current_user, resume_confirmation_id)
     if provider == "mock":
         return await mock_agent_node(state, config)
-    # The single-agent path reaches sandbox__delegate too, and its loop is the
+    # The single-agent path uses the sandbox too, and its loop is the
     # same shape as an orchestrator step: many tool calls, each spawning a
     # subagent that would otherwise start cold. One log per turn, over a ledger
     # that spans them, and the previous turn's sandbox resumed under it so the
@@ -688,6 +680,7 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         thread=sandbox_thread_tag(config),
     )
     chat_budget.set_current_budget_controller(budget_controller_from_config(config))
+    sandbox_tools.begin_agent_scope(purpose=_truncate_text(_last_user_request(state["messages"]), 300))
 
     # Before the history trim: how much of it fits is a property of the model.
     model = get_chat_model()
@@ -732,7 +725,9 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         # Resolve the persisted names against the live store; names whose tool
         # no longer exists simply drop out.  Also fetch when always-disclosed
         # tools exist so they can appear in the capability context.
-        tools = await _list_chat_tools(current_user)
+        tools = reachable_tools(await _list_chat_tools(current_user), skills)
+        # A tool whose skill has been disabled since goes with it.
+        disclosed_tool_names &= {tool.name for tool in tools}
 
     available_names = disclosed_tool_names | set(_always_disclosed_names)
     always_disclosed_tools = [t for t in tools if t.name in available_names] if progressive_disclosure else []
@@ -750,14 +745,14 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         tool_specs = _mcp_tool_specs(tools)
     else:
         tool_specs = _disclosed_tool_specs(tools, available_names)
-    # Hand the same set to any sub-agent this turn spawns, so the sandbox works
-    # from the conversation's disclosure rather than the whole catalogue. With
-    # disclosure off there is nothing to inherit and the sub-agent keeps the
-    # full set, matching what the outer model itself is given.
+    # What a sub-agent this turn starts will have: everything this agent could
+    # reach, with the same tools unlocked.
     set_disclosed_tools({spec.name for spec in tool_specs} if progressive_disclosure else ())
-    # With disclosure off the sub-agent searches tools directly and never needs
-    # these; with it on they are its only route to anything unbound.
-    set_available_skills(skills if progressive_disclosure else ())
+    chat_subagent.allow_subagents(
+        chat_subagent.SubagentInheritance(
+            config=config, tool_specs=[*skill_specs, *_mcp_tool_specs(tools)], tools=tools, skills=skills
+        )
+    )
 
     if session_digest:
         messages = [*messages, session_memory_message(session_digest)]
@@ -769,6 +764,7 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
     repeated_action_retry_used = False
     tool_markup_retry_used = False
     terminal_response_retry_used = False
+    locked_tool_retry_used = False
     response_is_broken = False
     response_hit_output_limit = False
     streamed_response = ""
@@ -830,6 +826,13 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
             response_is_broken = True
             break
         unavailable = _unavailable_tool_call_results(ai_message, available_specs)
+        load_first = load_skill_first_message(
+            {result.request.name for result in unavailable} - available_names if progressive_disclosure else (), skills
+        )
+        if load_first and not locked_tool_retry_used:
+            locked_tool_retry_used = True
+            pending_system_addendum = load_first
+            continue
         if unavailable:
             action_summaries.append(_tool_call_user_summary(unavailable, model))
             response = _blocked_tool_call_response(unavailable)
@@ -842,9 +845,9 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
             # plain text that skipped respond_to_user is a stall — nudge once to
             # act-or-finish, then accept whatever the model returns next.
             if finish_request is not None:
-                response = FINAL_ANSWER_TOOL.result_text(finish_request) or message_text(ai_message.content)
+                response = FINAL_ANSWER_TOOL.result_text(finish_request) or _answer_text(ai_message)
             else:
-                response = message_text(ai_message.content)
+                response = _answer_text(ai_message)
                 if response and post_action and not terminal_response_retry_used:
                     terminal_response_retry_used = True
                     pending_system_addendum = _terminal_stall_retry_message(action_summaries, model)
@@ -956,9 +959,10 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
             if newly_disclosed:
                 disclosed_tool_names.update(newly_disclosed)
                 if not tools:
-                    tools = await _list_chat_tools(current_user)
+                    tools = reachable_tools(await _list_chat_tools(current_user), skills)
                 available_names |= disclosed_tool_names
                 tool_specs = _disclosed_tool_specs(tools, available_names)
+                set_disclosed_tools({spec.name for spec in tool_specs})
 
     if not response and action_summaries and not response_is_broken:
         synthesis_system_prompt = _combined_system_prompt(
@@ -968,22 +972,26 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         # Without it a turn that used its normal allowance cannot say anything at
         # all about the work it did.
         try:
-            turn_result = await _run_llm_tool_turn(
-                model,
-                synthesis_system_prompt,
-                messages,
-                [],
-                config,
-                None,
-                detail_writer=writer,
-                allow_reserve=True,
-                phase="assistant",
-            )
-            final_message = turn_result.message
-            streamed_in_last_turn = turn_result.streamed
-            streamed_response = streamed_in_last_turn
-            detail_events.extend(turn_result.details)
-            response = message_text(final_message.content)
+            # Asked twice at most: a model cut off mid-investigation can spend
+            # its first reply reasoning about the next call and write nothing.
+            for _ in range(2):
+                turn_result = await _run_llm_tool_turn(
+                    model,
+                    synthesis_system_prompt,
+                    messages,
+                    [],
+                    config,
+                    None,
+                    detail_writer=writer,
+                    allow_reserve=True,
+                    phase="assistant",
+                )
+                streamed_in_last_turn = turn_result.streamed
+                streamed_response = streamed_in_last_turn
+                detail_events.extend(turn_result.details)
+                response = _answer_text(turn_result.message)
+                if response:
+                    break
         except BudgetExceeded:
             # Even the reserve is gone. _empty_response_fallback below summarizes
             # the actions that ran, which beats failing the turn outright.
@@ -1009,7 +1017,7 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
                 streamed_in_last_turn = turn_result.streamed
                 streamed_response = streamed_in_last_turn
                 detail_events.extend(turn_result.details)
-                response = message_text(final_message.content)
+                response = _answer_text(final_message)
             except BudgetExceeded:
                 # Keep the leaky draft rather than nothing; it still answers.
                 pass
@@ -1056,6 +1064,12 @@ async def chat_agent_node(state: ChatState, config: RunnableConfig) -> ChatState
         # interrupted turn) keeps tools this conversation already unlocked.
         state_update["disclosed_tools"] = sorted(disclosed_tool_names)
     return state_update
+
+
+def _answer_text(message: AIMessage) -> str:
+    """What the message says to the user; empty when that is only whitespace."""
+    text = message_text(message.content)
+    return text if text.strip() else ""
 
 
 def _run_metadata(config: RunnableConfig, state: ChatState, *, failed: bool) -> dict[str, Any]:
@@ -1649,13 +1663,7 @@ _TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]*__[a-z0-9_]+")
 
 
 def detect_tool_markup(text: str) -> tuple[bool, tuple[str, ...]]:
-    """Whether a model wrote tool-call markup as prose, and which tools.
-
-    Shared with the sandbox sub-agent, which runs its own loop and so cannot
-    reach the streaming filter: there, a message with no structured tool calls
-    is taken as the delegation's answer, and leaked markup would otherwise be
-    returned as findings and written into the episode log later sub-agents read.
-    """
+    """Whether a model wrote tool-call markup as prose, and which tools."""
     if not _TOOL_MARKUP_RE.search(text):
         return False, ()
     return True, _leaked_tool_names(text)
@@ -2318,10 +2326,6 @@ def budgeted_context_max_tokens(controller: Any, *, base_max_tokens: int, degrad
     smoothly, and pairs with the digest in ``_trim_inner_loop_messages`` so
     tightening condenses evidence instead of discarding it.
 
-    Takes the controller rather than a ``RunnableConfig`` because the sandbox
-    sub-agent has no config -- it reads the controller ambiently -- and it is
-    the loop that most needs this: it re-sends the whole accumulated exchange
-    on every inner call and is the largest single spender in a delegating turn.
     ``degraded`` is passed in rather than read off the controller so a caller
     can add its own reason (a step degraded on its own share, say) and so no
     existing caller starts tightening merely because this moved.
@@ -2535,6 +2539,19 @@ async def _list_chat_tools(current_user: CurrentUser | None) -> list[Tool]:
     )
 
 
+def reachable_tools(tools: list[Tool], skills: list[Prompt]) -> list[Tool]:
+    """The tools an agent with these skills can come to use (AGT-069).
+
+    Under progressive disclosure, the ones always offered and the ones a listed
+    skill declares. Any other is as absent as one the user may not call: never
+    named to a model, planned for, or run.
+    """
+    if not settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE:
+        return tools
+    names = mcp_builtins.always_disclosed_tool_names() | mcp_runtime.declared_tool_names(skills)
+    return [tool for tool in tools if tool.name in names]
+
+
 async def _list_chat_prompts(current_user: CurrentUser | None) -> list[Prompt]:
     return await mcp_runtime.list_prompts_for_user(
         current_user,
@@ -2738,13 +2755,21 @@ async def _run_tool_call(
             tools_required=outcome.tools_required,
         )
 
+    # The sandbox's own tools bound what they return themselves.
+    fits_itself = request.name.startswith(f"{sandbox_tools.GROUP}__")
+    max_rows, max_bytes = (
+        (settings.CHAT_TOOL_RESULT_MAX_ROWS, settings.CHAT_TOOL_RESULT_MAX_BYTES)
+        if fits_itself
+        else sandbox_tools.result_fetch_limits(current_user)
+    )
     call_kwargs: dict[str, Any] = {
         "gate_permission": Permission.CHAT_TOOLS_CALL,
         "chat_safe_only": True,
         "include_chat_only": True,
-        "result_max_rows": settings.CHAT_TOOL_RESULT_MAX_ROWS,
-        "result_max_bytes": settings.CHAT_TOOL_RESULT_MAX_BYTES,
+        "result_max_rows": max_rows,
+        "result_max_bytes": max_bytes,
     }
+    chat_subagent.confirmation_batch.set(batch_id)
     if request.spec.annotations is not None:
         call_kwargs["external_tool_annotations"] = request.spec.annotations
     if bypass_confirmations:
@@ -2765,12 +2790,29 @@ async def _run_tool_call(
         request.arguments,
         **call_kwargs,
     )
+    blocked, text = outcome.blocked, outcome.text
+    if blocked is None and request.name == DELEGATE_TOOL:
+        blocked = chat_subagent.blocked_reason(text)
+    if blocked is None and not fits_itself:
+        text = await sandbox_tools.fit_tool_result(current_user, request.name, text)
     return ToolCallResult(
         request=request,
-        content=_idempotent_success_content(request, outcome.text),
-        blocked=outcome.blocked,
-        tools_required=_tools_to_call_directly(request, outcome.text),
+        content=_idempotent_success_content(request, text),
+        blocked=blocked,
     )
+
+
+#: Said to every agent: it is in the system prompt each of them is built from.
+_MISSING_CAPABILITY_RULE = (
+    "Before starting, check that your skills and tools can do what is asked. When an action, or a source of data, has "
+    "no skill or tool for it, you do not have that ability: say so at once, in a sentence naming what is missing, and "
+    "make no calls toward it. Do not look for an alternative: no other tool used for a similar effect, no script, "
+    "command, API call or credential search in the sandbox, no draft or file produced in place of the action, and no "
+    "investigation of why it is missing. If the rest of the request stands on its own, do that part and name the part "
+    "you could not do. If the rest only matters with the missing part, stop and ask whether the user still wants it. "
+    "Read-only questions the graph can answer are within your ability even when no skill mentions them. A tool you do "
+    "have that returns an error or nothing is a result to report, not a missing ability.\n\n"
+)
 
 
 def build_system_prompt(
@@ -2798,20 +2840,19 @@ def build_system_prompt(
     )
     sandbox_note = (
         (
-            "\n\nA sandbox code-execution environment is available via sandbox__delegate. "
-            "Prefer it over in-response computation for: statistical analysis or aggregation over datasets "
+            "\n\nYou have a sandbox to run code in, through the sandbox__ tools. "
+            "Use it rather than in-response computation for: statistical analysis or aggregation over datasets "
             "(averages, percentiles, distributions, rankings), data transformation or reformatting of "
             "structured results, and any task that requires running code to produce a verified output. "
             "Do not compute statistics, sort data, or transform structured payloads in your response "
             "text — numbers computed by the model without running code are unreliable. "
-            "When you have tool results that need numeric or programmatic processing, delegate to the "
-            "sandbox rather than reasoning through the calculation yourself. "
-            "The sandbox is shared by this whole conversation, so files earlier delegations saved are still "
-            "there: when a task needs data one of them holds, tell the sub-agent to read that file instead of "
+            "A tool result too large to show you is saved to a file there and described instead: process that file "
+            "with sandbox__run_python rather than repeating the call. "
+            "The sandbox is shared by this whole conversation, so files saved earlier are still "
+            "there: when a task needs data one of them holds, read that file instead of "
             "fetching the data again. "
-            "Direct the delegation rather than describing a goal and leaving the sub-agent to work out the rest: "
-            "say what to produce, name the tools the task needs in `tools`, and name the file to read. It runs its "
-            "own planning loop, so every decision you leave to it is one you pay for twice."
+            "The sandbox holds no credentials and is not a way to reach Seizu or a connected service: those are "
+            "reached only through your tools, so never substitute curl or a script for one."
         )
         if _sandbox_available
         else ""
@@ -2840,6 +2881,7 @@ def build_system_prompt(
         "deletes, admin commands, external fetches, "
         "and unsafe procedures. If suggesting a report or dashboard change, describe the report structure and Cypher "
         "clearly enough for an operator to review before saving.\n\n"
+        f"{_MISSING_CAPABILITY_RULE}"
         "Seizu exposes skills and tools to you through native structured tool calling. When you need live data or a "
         "workflow, call the provided tool through the native tool-call channel. Before "
         "calling any skill or tool, check its schema and include every required parameter. Never call a skill or tool "
@@ -3229,7 +3271,7 @@ def _is_create_action(request: ToolCallRequest) -> bool:
 
 
 def _newly_disclosed_tool_names(results: list[ToolCallResult]) -> set[str]:
-    """Tools these results put in reach: a rendered skill's, or a refused delegation's."""
+    """Tools the skills rendered in these results put in reach."""
     disclosed: set[str] = set()
     for result in results:
         if result.blocked is None:
@@ -3237,16 +3279,21 @@ def _newly_disclosed_tool_names(results: list[ToolCallResult]) -> set[str]:
     return disclosed
 
 
-def _tools_to_call_directly(request: ToolCallRequest, content: str) -> tuple[str, ...]:
-    """The tools a refused ``sandbox__delegate`` told its caller to call itself (SBX-023)."""
-    if request.name != "sandbox__delegate":
-        return ()
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError:
-        return ()
-    names = data.get(CALL_DIRECTLY_KEY) if isinstance(data, dict) else None
-    return tuple(name for name in names if isinstance(name, str)) if isinstance(names, list) else ()
+def skills_declaring(tool_name: str, skills: list[Prompt]) -> list[str]:
+    """Names of the skills whose loading unlocks ``tool_name``."""
+    return [skill.name for skill in skills if tool_name in _skill_required_tool_names(skill)]
+
+
+def load_skill_first_message(names: Iterable[str], skills: list[Prompt]) -> str:
+    """Told to a model that called a tool before loading a skill that declares it.
+
+    Empty when none of ``skills``, the ones the model can load, declares any.
+    """
+    lines = []
+    for name in sorted(names):
+        if providers := skills_declaring(name, skills):
+            lines.append(f"`{name}` becomes available once you load one of these skills: {', '.join(providers)}.")
+    return " ".join([*lines, "Load the one that fits the task, then follow its instructions."]) if lines else ""
 
 
 def skill_declared_tool_names(model: Any, tools: list[Tool], declared: frozenset[str]) -> set[str]:
@@ -3812,11 +3859,11 @@ def _progressive_capability_context(
             "Capability discovery mode: progressive disclosure is enabled. You are initially given structured skill "
             "tools. When the task needs a workflow, call the relevant skill tool with every required argument. Seizu "
             "will execute it internally and return the rendered skill to you. Rendered skills describe which tools to "
-            "use and how to use them; after a skill is rendered, Seizu will expose only the chat-safe structured tools "
-            "that the skill declares as required. Do not rely on tools that have not been disclosed by a rendered "
-            "skill, by prior conversation context, or listed below as available now. Skill descriptions can include "
-            "trigger phrases; if the current user request matches a trigger phrase, call that skill now instead of "
-            "describing how to trigger it."
+            "use and how to use them; after a skill is rendered, Seizu will expose the chat-safe structured tools "
+            "that the skill declares as required. Skills are the only way to further tools: when neither a skill nor "
+            "the tools listed below as available now cover the task, tell the user it is not available. Skill "
+            "descriptions can include trigger phrases; if the current user request matches a trigger phrase, call "
+            "that skill now instead of describing how to trigger it."
         )
     )
     sections: list[str] = [header]
@@ -3864,7 +3911,7 @@ def _full_capability_context(skills: list[Prompt], tools: list[Tool], *, for_pla
 
 def _format_skills(skills: list[Prompt], *, with_tools: bool = False) -> str:
     lines: list[str] = []
-    for skill in skills[:30]:
+    for skill in skills:
         args = _prompt_arguments(skill)
         description = skill.description or "No description"
         line = f"- {skill.name}: {description}"
@@ -3875,8 +3922,6 @@ def _format_skills(skills: list[Prompt], *, with_tools: bool = False) -> str:
             if required:
                 line = f"{line} Uses: {', '.join(required)}"
         lines.append(line)
-    if len(skills) > 30:
-        lines.append(f"- ...and {len(skills) - 30} more")
     return "\n".join(lines)
 
 
@@ -3900,15 +3945,13 @@ def _skill_required_tool_names(skill: Prompt) -> list[str]:
 
 def _format_tools(tools: list[Tool]) -> str:
     lines: list[str] = []
-    for tool in tools[:30]:
+    for tool in tools:
         description = tool.description or "No description"
         line = f"- {tool.name}: {description}"
         args = _tool_arguments(tool)
         if args:
             line = f"{line} Args: {args}"
         lines.append(line)
-    if len(tools) > 30:
-        lines.append(f"- ...and {len(tools) - 30} more")
     return "\n".join(lines)
 
 
@@ -4348,7 +4391,11 @@ def build_chat_graph(checkpointer: Any) -> ChatGraph:
         {"planner": "planner", "chat_agent": "chat_agent"},
     )
     graph.add_edge("chat_agent", END)
-    graph.add_edge("planner", "dispatcher")
+    graph.add_conditional_edges(
+        "planner",
+        orchestrator.route_from_planner,
+        {"dispatcher": "dispatcher", "synthesizer": "synthesizer"},
+    )
     graph.add_conditional_edges(
         "dispatcher",
         orchestrator.route_from_dispatcher,

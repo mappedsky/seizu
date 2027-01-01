@@ -194,7 +194,7 @@ async def resume(elicitation_id: str, user: CurrentUser, thread_id: str | None) 
             return "abort", "The delegated input request was declined or cancelled. Do not retry."
         return (
             "run",
-            "The owner answered the external input request. A new sandbox delegation can continue the task "
+            "The owner answered the external input request. A new sub-agent can continue the task "
             "using the existing sandbox files and receipts. The previous delegation's loop has ended.",
         )
     try:

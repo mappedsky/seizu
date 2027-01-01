@@ -108,10 +108,10 @@ class SandboxSession:
                     open_backend(
                         api_key=settings.SANDBOX_API_KEY,
                         domain=settings.SANDBOX_DOMAIN,
-                        # An explicit lifetime, because a shared sandbox has to
-                        # outlive a whole turn rather than a single delegation,
-                        # and the provider default would kill it mid-turn.
+                        # An explicit lifetime, renewed while the sandbox is in
+                        # use: the provider default would kill it mid-turn.
                         timeout_seconds=settings.SANDBOX_SESSION_TIMEOUT_SECONDS,
+                        renew_on_use=True,
                         resume_sandbox_id=self._resume_sandbox_id or None,
                         suspend_on_exit=self._suspend_on_exit,
                         on_teardown=self._record_teardown,

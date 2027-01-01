@@ -24,8 +24,8 @@ changing that area**, and cite IDs rather than restating the reasoning.
 | Log | Read before touching |
 |-----|----------------------|
 | [`chat-context.md`](docs/root/dev/decisions/chat-context.md) (`CTX`) | Context windows, trimming, compaction, prompt caching, token/cost budgeting |
-| [`chat-agent.md`](docs/root/dev/decisions/chat-agent.md) (`AGT`) | Chat tools, confirmation, progressive disclosure, orchestration, budgets, headless runs, scheduled chats, turn delivery, skills, external MCP |
-| [`sandbox.md`](docs/root/dev/decisions/sandbox.md) (`SBX`) | `sandbox__delegate`, sandbox lifecycle, tool binding, session memory, providers |
+| [`chat-agent.md`](docs/root/dev/decisions/chat-agent.md) (`AGT`) | Chat tools, confirmation, progressive disclosure, sub-agents, orchestration, budgets, headless runs, scheduled chats, turn delivery, skills, external MCP |
+| [`sandbox.md`](docs/root/dev/decisions/sandbox.md) (`SBX`) | `sandbox__*` tools, sandbox lifecycle, oversized results, session memory, providers |
 | [`spaces.md`](docs/root/dev/decisions/spaces.md) (`SPC`) | Space membership, visibility invariants, the overview pointer |
 | [`report-store.md`](docs/root/dev/decisions/report-store.md) (`STO`) | Record shapes, SQL migrations, plugin storage, encryption and the token vault |
 | [`workflows.md`](docs/root/dev/decisions/workflows.md) (`WF`) | Temporal pipelines, cartography sync, remediation isolation and PR lifecycle, graph sync |
@@ -269,6 +269,8 @@ LiteLLM's. Docs: `docs/root/install/chat.md`.
 
 - **Turns run on Temporal** (`services/chat_turns.py`, `temporal_workflows/chat_turn.py`): admit a turn (idempotent, one running turn per thread), then attach to its append-only event log. Disconnecting does not stop a turn. **Read [AGT-008](docs/root/dev/decisions/agt/agt-008.md) before changing admission, streaming, the log or timing.**
 - **Orchestration** (`services/chat_orchestrator.py`): route → plan (a validated DAG, AGT-020) → dispatch → verify → synthesize. Interactive turns fan independent steps out as Temporal activities (`chat_step_fanout.py`, `chat_step_worker.py`; AGT-018); steps can map over an earlier step's output (AGT-023, AGT-027).
+- **Sub-agents** (`services/chat_subagent.py`, `agent__delegate` in `mcp_builtins/agent.py`): the agent answering the user can run a task as a separate full agent, which is a plan step's loop with a synthetic step. One level only: a step or sub-agent cannot start another. **Read [AGT-068](docs/root/dev/decisions/agt/agt-068.md) before changing either loop.**
+- **Reaching tools:** under progressive disclosure every agent starts with `CHAT_CORE_TOOLS` and the sandbox, and loads skills for the rest. A tool no skill declares is unavailable, and never named to a model (`chat_graph.reachable_tools`, [AGT-069](docs/root/dev/decisions/agt/agt-069.md)).
 - **Models** (`services/chat_models.py`): a `ModelSpec` is resolved per call; output ceilings and reasoning effort are derived from the model, never constants (AGT-019, AGT-043). Reasoning effort goes through `model_kwargs` as `reasoning_effort`, at a level the model accepts (`reasoning_kwargs`) — never send `thinking` directly. A tool-calling message must be replayed with its reasoning (`reasoning_content`, `thinking_blocks`) intact in `additional_kwargs` ([AGT-067](docs/root/dev/decisions/agt/agt-067.md)).
 - **Budgets** (`services/chat_budget.py`): a run is budgeted in cost; reservations are authorizations sized from observed output, and contention waits rather than ends the run (AGT-021, AGT-022, AGT-024, AGT-025, AGT-030).
 - **Context** (`services/chat_context.py`): budgeted in tokens against the model's window; history is compacted, not truncated; volatile content goes last ([`CTX`](docs/root/dev/decisions/chat-context.md) — several rules look arbitrary and are not).
@@ -294,10 +296,11 @@ ordinary chat sessions (AGT-007). Docs: `docs/root/install/chat-schedules.md`.
 
 ### Sandbox (`services/mcp_builtins/sandbox.py`)
 
-A `chat_only` builtin (`sandbox:delegate`, `SANDBOX_ENABLED`) that delegates
-code execution to an isolated sandbox, plus direct `sandbox__*` file/python
-tools (SBX-016). **Read [`SBX`](docs/root/dev/decisions/sandbox.md) before
-changing the lifecycle, what is bound, or result-file routing.** Docs:
+`chat_only` built-ins (`sandbox:delegate`, `SANDBOX_ENABLED`) that run Python,
+shell commands and file work in an isolated sandbox, for every chat agent
+directly (SBX-016). Oversized tool results are saved there as files (`fit_tool_result`,
+SBX-002), and agents that share it keep separate Python variables (SBX-024). **Read [`SBX`](docs/root/dev/decisions/sandbox.md) before
+changing the lifecycle or result-file routing.** Docs:
 `docs/root/install/sandbox.md`.
 
 - **Backend:** the `SandboxBackend` protocol (`services/sandbox_backend.py`); `open_backend` is the single swap point, dispatching on `SANDBOX_PROVIDER` (`e2b`, or `bedrock` in `sandbox_bedrock.py`). The Bedrock image is built outside this repo to the `seizu-sandbox/1` protocol (`sandbox_protocol.py`, `docs/root/dev/sandbox-image-protocol.md`; SBX-021).

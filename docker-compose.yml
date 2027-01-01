@@ -548,6 +548,8 @@ services:
       - CHAT_LLM_PROGRESSIVE_DISCLOSURE
       - CHAT_LLM_MAX_AUTO_ACTIONS
       - CHAT_LLM_MAX_PARALLEL_TOOL_CALLS
+      - CHAT_CORE_TOOLS
+      - CHAT_SUBAGENT_TIMEOUT_SECONDS
       - CHAT_ORCHESTRATOR_ENABLED
       - CHAT_ORCHESTRATOR_MAX_STEPS
       - CHAT_ORCHESTRATOR_PLANNER_MAX_TOKENS
@@ -631,8 +633,8 @@ services:
       - CHAT_CHECKPOINT_DATABASE_POOL_MIN_SIZE
       - CHAT_CHECKPOINT_DATABASE_POOL_MAX_SIZE
       - CHAT_CHECKPOINT_CREATE_TABLE=true
-      # Sandbox delegation — workflow chat sessions run here and may call the
-      # sandbox__delegate tool.
+      # Sandbox — workflow chat sessions run here and may use the sandbox__*
+      # tools.
       - SANDBOX_ENABLED
       - SANDBOX_API_KEY
       - SANDBOX_DOMAIN
@@ -640,7 +642,6 @@ services:
       - SANDBOX_TIMEOUT_SECONDS
       - SANDBOX_SESSION_TIMEOUT_SECONDS
       - SANDBOX_MAX_OUTPUT_BYTES
-      - SANDBOX_DIRECT_TOOLS_ENABLED
       - SANDBOX_LLM_MODEL
       - SANDBOX_PROVIDER
       - SANDBOX_BEDROCK_IMAGE
@@ -915,6 +916,8 @@ services:
       - CHAT_LLM_PROGRESSIVE_DISCLOSURE
       - CHAT_LLM_MAX_AUTO_ACTIONS
       - CHAT_LLM_MAX_PARALLEL_TOOL_CALLS
+      - CHAT_CORE_TOOLS
+      - CHAT_SUBAGENT_TIMEOUT_SECONDS
       - CHAT_ORCHESTRATOR_ENABLED
       - CHAT_ORCHESTRATOR_MAX_STEPS
       - CHAT_ORCHESTRATOR_PLANNER_MAX_TOKENS
@@ -1010,8 +1013,8 @@ services:
       - MCP_EXTERNAL_RATE_LIMIT_DEFAULT_WAIT_SECONDS
       - MCP_EXTERNAL_PROXY_TOKEN
       - MCP_EXTERNAL_CLIENT_SECRET
-      # Sandbox delegation — set SANDBOX_ENABLED=true + SANDBOX_API_KEY to enable
-      # the sandbox__delegate chat tool (E2B cloud or OpenKruise Agents).
+      # Sandbox — set SANDBOX_ENABLED=true + SANDBOX_API_KEY to enable
+      # the sandbox__* chat tools (E2B cloud or OpenKruise Agents).
       - SANDBOX_ENABLED
       - SANDBOX_API_KEY
       - SANDBOX_DOMAIN
@@ -1019,7 +1022,6 @@ services:
       - SANDBOX_TIMEOUT_SECONDS
       - SANDBOX_SESSION_TIMEOUT_SECONDS
       - SANDBOX_MAX_OUTPUT_BYTES
-      - SANDBOX_DIRECT_TOOLS_ENABLED
       - SANDBOX_LLM_MODEL
       - SANDBOX_PROVIDER
       - SANDBOX_BEDROCK_IMAGE

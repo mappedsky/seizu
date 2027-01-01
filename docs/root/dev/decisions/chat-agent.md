@@ -51,6 +51,7 @@ Primary code: `reporting/services/mcp_runtime.py`,
 | [AGT-055](agt/agt-055.md) | External input parks a call and resumes through an owner action |
 | [AGT-056](agt/agt-056.md) | Human-input resumes share dispatch, not approval semantics |
 | [AGT-057](agt/agt-057.md) | An elicitation resume offers the finish tool, and never answers with nothing |
+| [AGT-069](agt/agt-069.md) | Skills are the only way to a tool that is not a core one |
 <!-- /decision-index -->
 
 ## Orchestration
@@ -81,6 +82,7 @@ Primary code: `reporting/services/chat_orchestrator.py`,
 | [AGT-034](agt/agt-034.md) | What the planner is told about capabilities, and what it is not |
 | [AGT-035](agt/agt-035.md) | The planner believed two false things about its own system |
 | [AGT-037](agt/agt-037.md) | The answer is written once, from output that keeps its conclusion |
+| [AGT-068](agt/agt-068.md) | A sub-agent is a full chat agent, one level deep |
 <!-- /decision-index -->
 
 ## Models and budgets

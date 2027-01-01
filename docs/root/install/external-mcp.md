@@ -54,9 +54,7 @@ Deleting a chat removes its input records. Expired rows are collected while
 interactive elicitation is enabled.
 
 Legacy callbacks, discovery, scheduled runs and other detached work retain the
-Chat Connections recovery flow. Sandbox subagents do not advertise forms. If
-one nevertheless receives an input request, it returns with its existing work;
-a later delegation can continue the matching call after the owner answers.
+Chat Connections recovery flow.
 
 ### Local elicitation fixture
 
