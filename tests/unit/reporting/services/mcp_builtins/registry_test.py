@@ -77,7 +77,7 @@ def test_list_builtin_tools_none_sentinel_disables_all(sentinel):
 
 
 @pytest.mark.parametrize("enabled", [["graph"], ["none"]])
-def test_the_sandbox_tools_follow_the_group_filter(enabled):
+async def test_the_sandbox_tools_follow_the_group_filter(enabled):
     with patch("reporting.settings.SANDBOX_ENABLED", True):
         with patch("reporting.settings.MCP_ENABLED_BUILTINS", enabled):
             assert "sandbox" not in {t.group for t in list_builtin_tools(include_chat_only=True)}

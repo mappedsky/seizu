@@ -337,6 +337,16 @@ async def test_planner_repairs_and_reports_when_the_replan_is_also_invalid(mocke
     assert "also invalid" in result["run_errors"][0]
 
 
+@pytest.mark.parametrize("steps", [[], [_PlannedStep(id="s1", goal="count hosts")]])
+async def test_planner_keeps_what_the_replacement_plan_says_is_missing(mocker, steps):
+    invalid = _Plan(steps=[_PlannedStep(id="s1", goal="a", depends_on=["s1"])])
+
+    result = await _plan_via_planner(mocker, [invalid, _Plan(steps=steps, missing_abilities=["send email"])])
+
+    assert result["missing_abilities"] == ["send email"]
+    assert [step["goal"] for step in result["plan"]] == [step.goal for step in steps]
+
+
 async def test_planner_keeps_the_first_plan_when_replanning_cannot_run(mocker):
     invalid = _Plan(steps=[_PlannedStep(id="s1", goal="a", depends_on=["ghost"])])
 
@@ -3057,10 +3067,15 @@ async def test_a_step_can_load_a_skill_its_plan_does_not_name(mocker, scope, pro
     assert _LOCKED_TOOL not in model.offered[0]
 
 
-async def test_an_answer_step_is_offered_no_skills(mocker):
+@pytest.mark.parametrize("progressive", [True, False])
+async def test_an_answer_step_is_offered_nothing_but_its_result(mocker, progressive):
+    from mcp.types import Tool
+
+    core = chat_graph._mcp_tool_specs([Tool(name="graph__query", description="", input_schema={})])
     model = _CallingModel()
-    await _run_locked_step(mocker, model, _step("s1", action_kind="answer"))
-    assert not {"cve__recent", "other__skill"} & set(model.offered[0])
+    step = _step("s1", action_kind="answer")
+    await _run_locked_step(mocker, model, step, progressive=progressive, extra_specs=core)
+    assert set(model.offered[0]) == {chat_orchestrator._STEP_RESULT_TOOL_NAME}
 
 
 @pytest.mark.parametrize("progressive", [True, False])
@@ -3492,7 +3507,7 @@ def test_the_synthesis_fallback_shows_evidence_when_the_step_never_summarized():
     assert "ran out of its token budget" in answer
 
 
-def test_the_synthesis_fallback_says_what_could_not_be_done():
+async def test_the_synthesis_fallback_says_what_could_not_be_done():
     plan = [_step("s1", goal="Count the CVEs", status="passed")]
     results = [{"step_id": "s1", "output": "42 CVEs"}]
     answer = chat_orchestrator._synthesis_fallback(plan, results, ["send email"])

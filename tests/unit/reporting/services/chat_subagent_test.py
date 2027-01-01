@@ -210,7 +210,7 @@ async def test_its_calls_are_shown_under_the_call_that_started_it(mocker, events
     assert len(live["body"]) <= 600
 
 
-def test_an_ordinary_result_is_not_a_block() -> None:
+async def test_an_ordinary_result_is_not_a_block() -> None:
     assert chat_subagent.blocked_reason('{"status": "completed"}') is None
     assert chat_subagent.blocked_reason("not json") is None
     assert chat_orchestrator._UNAVAILABLE_BLOCKS.isdisjoint(chat_subagent._USER_BLOCKS)

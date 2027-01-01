@@ -2389,7 +2389,7 @@ def test_an_external_proxy_cannot_claim_the_reserved_seizu_name(mocker):
     assert missing == []
 
 
-def test_a_skill_that_declares_the_old_delegation_tool_still_resolves():
+async def test_a_skill_that_declares_the_old_delegation_tool_still_resolves():
     skill = SimpleNamespace(allowed_tools=["mcp__seizu__sandbox__delegate"], has_scripts=False)
     resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(skill, {"agent__delegate"})  # noqa: SLF001
     assert resolved == ["agent__delegate"]

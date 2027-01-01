@@ -355,7 +355,7 @@ The sandbox lets the chat agent run Python code, execute shell commands, and rea
 * ``SANDBOX_DOMAIN``: Sandbox service hostname. Empty → E2B cloud. Set to your cluster ingress hostname for self-hosted deployments (e.g. OpenKruise Agents); default: ``""``
 * ``SANDBOX_ALLOW_INTERNET``: Allow sandboxes to make outbound internet connections. Off by default for a hardened posture; enable only when a task legitimately needs network access; default: ``False``
 * ``SANDBOX_TIMEOUT_SECONDS``: Maximum wall-clock seconds for one Python or shell command; default: ``120``
-* ``SANDBOX_MAX_OUTPUT_BYTES``: Largest tool result or command output shown to an agent; anything larger is saved to a file in the sandbox. A lower ``CHAT_TOOL_RESULT_MAX_BYTES`` applies to tool results instead; default: ``50000``
+* ``SANDBOX_MAX_OUTPUT_BYTES``: Largest tool result or command output shown to an agent; anything larger is saved to a file in the sandbox, up to ``SANDBOX_FILE_RESULT_MAX_ROWS`` and ``SANDBOX_FILE_RESULT_MAX_BYTES``, and cut if it cannot be saved. Applies to users with ``sandbox:delegate`` while chat has the sandbox tools; otherwise ``CHAT_TOOL_RESULT_MAX_ROWS`` and ``CHAT_TOOL_RESULT_MAX_BYTES`` cut the result. A lower ``CHAT_TOOL_RESULT_MAX_BYTES`` always applies; default: ``50000``
 * ``SANDBOX_LLM_MODEL``: LiteLLM model ID for agents started with ``agent__delegate``. Empty → inherits the worker model, then ``CHAT_LLM_MODEL``; default: ``""``
 
 ### Workflows

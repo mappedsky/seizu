@@ -26,7 +26,7 @@ import json
 import logging
 import posixpath
 import uuid
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -36,6 +36,7 @@ from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import Permission
 from reporting.services import chat_context, episodic_memory, report_store, sandbox_session
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
+from reporting.services.payload_bounds import json_size_bytes
 from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 from reporting.services.sandbox_backend import SandboxBackend, workspace_note
 
@@ -97,11 +98,13 @@ def _scope() -> _AgentScope:
     return _agent_scope.get() or _AgentScope()
 
 
+# In a function, as the main agent's variables are the interpreter's own globals.
 _RELEASE_PYTHON = """\
-if True:
+def _seizu_release(key):
     import builtins, gc
-    builtins.__dict__.get("_seizu_agents", {{}}).pop({key!r}, None)
+    builtins.__dict__.get("_seizu_agents", {{}}).pop(key, None)
     gc.collect()
+_seizu_release({key!r})
 """
 _RELEASE_TIMEOUT_SECONDS = 10
 
@@ -332,8 +335,11 @@ def _object_outline(text: str, budget: int) -> dict[str, str] | None:
     share = budget // max(1, sum(isinstance(value, list) for value in parsed.values()))
     strings_left = budget
     outline: dict[str, str] = {}
-    for name, value in list(parsed.items())[:_OUTLINE_MAX_KEYS]:
+    for position, (name, value) in enumerate(list(parsed.items())[:_OUTLINE_MAX_KEYS], start=1):
         key = _example_of(name)
+        if key != name:
+            # Said to be cut, and numbered: keys can share a beginning.
+            key = f"{key} (key {position}, cut from {len(name)} characters)"
         if isinstance(value, list):
             first: list[Any] = []
             left = share
@@ -577,12 +583,6 @@ async def _direct_backend() -> tuple[Any, str]:
         return None, f"Could not open the conversation's sandbox: {_safe_error(exc)}"
 
 
-def _capped(text: str) -> str:
-    from reporting import settings
-
-    return _truncate_bytes(text, settings.SANDBOX_MAX_OUTPUT_BYTES)
-
-
 async def _handle_write_file(args: dict[str, Any], current_user: CurrentUser | None) -> Any:
     backend, reason = await _direct_backend()
     if backend is None:
@@ -612,15 +612,16 @@ async def _handle_read_file(args: dict[str, Any], current_user: CurrentUser | No
         content = await backend.read_file(path)
     except Exception as exc:
         return {"error": f"Could not read {path}: {_safe_error(exc)}"}
-    size = len(content.encode())
-    if size <= settings.SANDBOX_MAX_OUTPUT_BYTES:
+    if _fits_response(content):
         return {"result": content}
     # Said outright: a cut file is otherwise easily taken for the whole of it.
-    return {
-        "result": _capped(content),
-        "truncated": True,
-        "note": f"This is the beginning of a {size}-byte file. Process the whole of it with sandbox__run_python.",
-    }
+    return _cut_response(
+        content,
+        _truncate_bytes,
+        truncated=True,
+        note=f"This is the beginning of a {len(content.encode())}-byte file. "
+        "Process the whole of it with sandbox__run_python.",
+    )
 
 
 async def _handle_list_files(args: dict[str, Any], current_user: CurrentUser | None) -> Any:
@@ -628,31 +629,64 @@ async def _handle_list_files(args: dict[str, Any], current_user: CurrentUser | N
     if backend is None:
         return {"error": reason}
     try:
-        return {"result": _capped(await backend.list_files(str(args.get("path") or _RESULT_DIR)))}
+        listing = await backend.list_files(str(args.get("path") or _RESULT_DIR))
+        return {"result": listing} if _fits_response(listing) else _cut_response(listing, _truncate_bytes)
     except Exception as exc:
         return {"error": f"Could not list files: {_safe_error(exc)}"}
 
 
-async def _command_output(name: str, text: str, backend: SandboxBackend) -> dict[str, Any]:
-    """What a command printed, or its two ends and the file holding the rest."""
-    limit = settings.SANDBOX_MAX_OUTPUT_BYTES
+def _response_bytes_left(response: dict[str, Any]) -> int:
+    """How far ``response`` is under the chat limit, which refuses a larger one whole."""
+    limit = settings.CHAT_TOOL_RESULT_MAX_BYTES
+    return limit - json_size_bytes(response, indent=2) if limit > 0 else 0
+
+
+def _fits_response(text: str, **fields: Any) -> bool:
+    return (
+        len(text.encode()) <= settings.SANDBOX_MAX_OUTPUT_BYTES
+        and _response_bytes_left({"result": text, **fields}) >= 0
+    )
+
+
+def _cut_response(text: str, cut: Callable[[str, int], str], **fields: Any) -> dict[str, Any]:
+    """``text`` cut until it, with ``fields``, is a response chat accepts."""
+    size = settings.SANDBOX_MAX_OUTPUT_BYTES
+    while True:
+        response = {"result": cut(text, size), **fields}
+        if size <= 0 or _response_bytes_left(response) >= 0:
+            return response
+        size = size * 9 // 10
+
+
+def _both_ends(text: str, limit: int) -> str:
     encoded = text.encode()
-    if len(encoded) <= limit:
-        return {"result": text}
     half = limit // 2
-    shown = (
+    return (
         encoded[:half].decode(errors="ignore")
         + f"\n[... {len(encoded) - 2 * half} bytes not shown ...]\n"
-        + encoded[-half:].decode(errors="ignore")
+        + encoded[len(encoded) - half :].decode(errors="ignore")
     )
+
+
+async def _command_output(name: str, text: str, backend: SandboxBackend, **fields: Any) -> dict[str, Any]:
+    """What a command printed, or its two ends and the file holding the rest."""
+    if _fits_response(text, **fields):
+        return {"result": text, **fields}
     path = _result_path(name, "txt")
     try:
         await backend.write_file(path, text)
     except Exception:
         logger.warning("sandbox: could not save the full output of %s", name, exc_info=True)
-        return {"result": shown, "truncated": True}
+        return _cut_response(text, _both_ends, truncated=True, **fields)
     _record_receipt(path, f"sandbox__{name}", _scope().purpose, backend, None)
-    return {"result": shown, "truncated": True, "saved_to": path, "note": "The complete output is in saved_to."}
+    return _cut_response(
+        text,
+        _both_ends,
+        truncated=True,
+        saved_to=path,
+        note="The complete output is in saved_to.",
+        **fields,
+    )
 
 
 _ISOLATED_PYTHON = """\
@@ -819,8 +853,15 @@ async def _handle_run_script(args: dict[str, Any], current_user: CurrentUser | N
         try:
             result = json.loads(output)
         except json.JSONDecodeError:
-            return {"error": _capped(output), "script": script}
-        return {**result, "script": script}
+            return {
+                "error": "The script did not finish",
+                **await _command_output("run_script", output, backend, script=script),
+            }
+        response = {**result, "script": script}
+        printed = str(result.get("stdout") or "") + str(result.get("stderr") or "")
+        if len(printed.encode()) <= settings.SANDBOX_MAX_OUTPUT_BYTES and _response_bytes_left(response) >= 0:
+            return response
+        return await _command_output("run_script", printed, backend, returncode=result.get("returncode"), script=script)
     except Exception as exc:
         return {"error": f"Could not run plugin script: {_safe_error(exc)}"}
 

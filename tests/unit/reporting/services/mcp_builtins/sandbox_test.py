@@ -14,6 +14,7 @@ from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.report_config import User
 from reporting.services.mcp_builtins import sandbox as sandbox_module
 from reporting.services.mcp_builtins.sandbox import SandboxBackend
+from reporting.services.payload_bounds import json_size_bytes
 from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 from reporting.services.sandbox_backend import _E2BSandboxBackend, open_backend
 
@@ -553,7 +554,7 @@ async def test_direct_sandbox_output_is_bounded(mocker):
     assert "truncated" in out["result"]
 
 
-def test_the_sandbox_tools_share_one_permission_and_need_no_approval():
+async def test_the_sandbox_tools_share_one_permission_and_need_no_approval():
     """Code in the sandbox reaches nothing of Seizu's (SBX-009, SBX-016)."""
     direct = sandbox_module._direct_tools()
     assert {t.name for t in direct} == {
@@ -830,7 +831,7 @@ async def test_a_receipt_is_never_over_the_limit(saved, mocker, value: Any, limi
     assert saved.files == {json.loads(out)["saved_to"]: text}
 
 
-def test_a_receipt_counts_the_columns_it_leaves_out(mocker) -> None:
+async def test_a_receipt_counts_the_columns_it_leaves_out(mocker) -> None:
     mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 5_000)
     text = json.dumps([{f"column_{index}": "v" * 80 for index in range(500)}])
     receipt = json.loads(sandbox_module._file_result_receipt("/f.json", text))
@@ -905,7 +906,7 @@ async def test_nothing_is_saved_when_chat_has_no_sandbox_tools(saved, mocker) ->
     assert saved.files == {}
 
 
-def test_a_receipt_says_when_an_external_result_was_cut() -> None:
+async def test_a_receipt_says_when_an_external_result_was_cut() -> None:
     text = "line\n" * 20_000 + TEXT_TRUNCATION_MARKER
     receipt = json.loads(sandbox_module._file_result_receipt("/f.txt", text))
     assert receipt["truncated"] is True and receipt["truncated_reasons"] == ["byte_limit"]
@@ -931,6 +932,38 @@ async def test_long_command_output_keeps_both_ends_and_saves_the_rest(saved, moc
     assert out["result"].startswith("START")
     assert out["result"].endswith("END")
     assert saved.files[out["saved_to"]] == printed
+
+
+@pytest.mark.parametrize("printed", ["x" * 1_500, "x" * 60_000, "漢" * 2_000, "\n" * 3_000])
+async def test_command_output_fits_a_lower_chat_limit(saved, mocker, printed: str) -> None:
+    """Chat replaces a larger response with an error, losing the output and its path."""
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 1_000)
+    saved.backend.run_bash = AsyncMock(return_value=printed)
+    out = await sandbox_module._handle_run_bash({"command": "make"}, None)
+    assert json_size_bytes(out, indent=2) <= 1_000
+    assert out["result"] and saved.files[out["saved_to"]] == printed
+
+
+async def test_a_file_read_fits_a_lower_chat_limit(saved, mocker) -> None:
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 1_000)
+    saved.backend.read_file = AsyncMock(return_value="x" * 1_500)
+    out = await sandbox_module._handle_read_file({"path": "/f"}, None)
+    assert json_size_bytes(out, indent=2) <= 1_000
+    assert out["truncated"] is True and "1500-byte file" in out["note"]
+
+
+async def test_long_script_output_is_saved(saved, mocker) -> None:
+    skill = SimpleNamespace(has_scripts=True, revision=1, source_path="skills/review")
+    mocker.patch.object(sandbox_module.report_store, "get_enabled_plugin_skill", new=AsyncMock(return_value=skill))
+    mocker.patch.object(sandbox_module.report_store, "read_plugin_file", new=AsyncMock(return_value=object()))
+    mocker.patch.object(sandbox_module, "materialize_plugin_skill", new=AsyncMock(return_value="/root"))
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 1_000)
+    printed = {"returncode": 3, "stdout": "x" * 1_500, "stderr": "bad"}
+    saved.backend.run_python = AsyncMock(return_value=json.dumps(printed))
+    out = await sandbox_module._handle_run_script({"plugin_id": "p", "skill_id": "s", "script": "a.sh"}, None)
+    assert json_size_bytes(out, indent=2) <= 1_000
+    assert out["returncode"] == 3
+    assert saved.files[out["saved_to"]] == "x" * 1_500 + "bad"
 
 
 async def test_a_command_is_required(saved) -> None:
@@ -986,6 +1019,16 @@ async def test_a_finished_agents_variables_are_freed(saved) -> None:
     assert (await sandbox_module._handle_run_python({"code": "mine"}, None))["result"] == "'a'\n"
 
 
+async def test_freeing_variables_leaves_the_main_agents_alone(saved) -> None:
+    interpreter = _interpreter()
+    saved.backend.run_python = AsyncMock(side_effect=interpreter)
+    await interpreter("gc = {'total': 3}\nbuiltins = 'mine'")
+    sandbox_module.begin_agent_scope("a")
+    await sandbox_module._handle_run_python({"code": "x = 1"}, None)
+    await sandbox_module.release_agent_scope()
+    assert await interpreter("print(gc['total'], builtins)") == "3 mine\n"
+
+
 async def test_nothing_is_freed_for_an_agent_that_ran_no_python(saved) -> None:
     sandbox_module.begin_agent_scope("a")
     await sandbox_module.release_agent_scope()
@@ -1000,7 +1043,7 @@ async def test_failing_to_free_variables_is_not_an_error(saved) -> None:
     saved.backend.run_python.assert_awaited_once()
 
 
-def test_a_receipt_says_when_the_saved_result_was_cut() -> None:
+async def test_a_receipt_says_when_the_saved_result_was_cut() -> None:
     rows = [{"id": index} for index in range(5)]
     whole = json.loads(sandbox_module._file_result_receipt("/f.json", json.dumps({"results": rows})))
     cut = json.loads(
@@ -1017,12 +1060,19 @@ def test_a_receipt_says_when_the_saved_result_was_cut() -> None:
     assert 'json.load(open(path))["results"]' in cut["next_step"]
 
 
-def test_an_outline_of_many_strings_stays_small(mocker) -> None:
+async def test_an_outline_of_many_strings_stays_small(mocker) -> None:
     mocker.patch("reporting.settings.SANDBOX_PREVIEW_MAX_BYTES", 2_000)
     text = json.dumps({f"{index}{chr(0x6F22) * 300}": chr(0x6F22) * 600 for index in range(40)})
     receipt = sandbox_module._file_result_receipt("/f.json", text)
     assert len(json.loads(receipt)["keys"]) == 40
     assert len(receipt) < 50_000
+
+
+async def test_long_keys_that_start_alike_are_kept_apart() -> None:
+    outline = sandbox_module._object_outline(json.dumps({"x" * 61 + "a": 1, "x" * 61 + "b": 2, "short": 3}), 2_000)
+    assert outline is not None and len(outline) == 3
+    assert outline["short"] == "int = 3"
+    assert sum("cut from 62 characters" in key for key in outline) == 2
 
 
 async def test_the_main_agent_uses_the_interpreter_as_it_is(saved) -> None:

@@ -829,7 +829,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     missing: list[str] = []
     try:
         plan_result = await _invoke_planner(planner_messages, config, writer)
-        missing = [_truncate_text(name.strip(), 200) for name in plan_result.missing_abilities if name.strip()][:10]
+        missing = _missing_abilities(plan_result)
         planned, truncation_notes = _truncate_plan(plan_result.steps)
         run_errors.extend(truncation_notes)
     except BudgetExceeded as exc:
@@ -843,7 +843,8 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
 
     problems = _plan_problems(planned)
     if planned and problems:
-        planned, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        planned, still_missing, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        missing = still_missing or missing
         run_errors.extend(replan_errors)
 
     if missing and not planned:
@@ -1006,17 +1007,23 @@ def _replan_message(planned: list[_PlannedStep], problems: list[str]) -> str:
     )
 
 
+def _missing_abilities(plan: _Plan) -> list[str]:
+    return [_truncate_text(name.strip(), 200) for name in plan.missing_abilities if name.strip()][:10]
+
+
 async def _replan_invalid_graph(
     planned: list[_PlannedStep],
     problems: list[str],
     planner_messages: list[BaseMessage],
     config: RunnableConfig,
-) -> tuple[list[_PlannedStep], list[str]]:
+) -> tuple[list[_PlannedStep], list[str], list[str]]:
     """Ask once for a valid graph, and report whichever way it goes.
 
-    Returns the steps to use and the diagnostics for ``run_errors``. Exactly one
-    retry; if it is also invalid its steps are kept anyway and :func:`_init_plan`
-    repairs them, rather than falling back to a single step (AGT-020).
+    Returns the steps to use, the abilities the new plan says are missing, and
+    the diagnostics for ``run_errors``. No steps means there is nothing worth
+    doing without those abilities. Exactly one retry; if it is also invalid its
+    steps are kept anyway and :func:`_init_plan` repairs them, rather than
+    falling back to a single step (AGT-020).
     """
     first = "The planner returned an invalid dependency graph: " + "; ".join(problems)
     logger.warning("chat planner: invalid plan graph, replanning once (%s)", "; ".join(problems))
@@ -1028,21 +1035,32 @@ async def _replan_invalid_graph(
         controller = _budget_controller(config)
         if controller is not None:
             controller.begin_finalization(str(exc))
-        return planned, [f"{first}. Replanning was not possible: {exc}. The graph was repaired instead."]
+        return planned, [], [f"{first}. Replanning was not possible: {exc}. The graph was repaired instead."]
     except Exception as exc:
         logger.warning("chat planner: replanning after an invalid graph failed", exc_info=True)
-        return planned, [f"{first}. Replanning failed: {_safe_exception_text(exc)}. The graph was repaired instead."]
+        return (
+            planned,
+            [],
+            [f"{first}. Replanning failed: {_safe_exception_text(exc)}. The graph was repaired instead."],
+        )
 
     retried, notes = _truncate_plan(retry.steps)
-    if not retried:
-        return planned, [f"{first}. Replanning returned no steps. The graph was repaired instead.", *notes]
+    missing = _missing_abilities(retry)
+    if not retried and not missing:
+        return planned, [], [f"{first}. Replanning returned no steps. The graph was repaired instead.", *notes]
     remaining = _plan_problems(retried)
     if remaining:
-        return retried, [
-            f"{first}. The replanned graph was also invalid: " + "; ".join(remaining) + ". It was repaired instead.",
-            *notes,
-        ]
-    return retried, [f"{first}. It was replanned.", *notes]
+        return (
+            retried,
+            missing,
+            [
+                f"{first}. The replanned graph was also invalid: "
+                + "; ".join(remaining)
+                + ". It was repaired instead.",
+                *notes,
+            ],
+        )
+    return retried, missing, [f"{first}. It was replanned.", *notes]
 
 
 def _closing_summary_ids(ids: list[str], planned: list["_PlannedStep"], edges: dict[str, list[str]]) -> set[str]:
@@ -3080,14 +3098,12 @@ async def _run_worker_step(
         skills = [spec for spec in tool_specs if spec.kind == "skill" and spec.name not in active_names]
         active_specs.extend(skills)
         active_names.update(spec.name for spec in skills)
-    # Always-disclosed tools (the sandbox, the core graph tools) are
-    # present from the first turn of every step, even a single-action one where
-    # _step_tool_specs returns only the required spec: a rendered skill may call
-    # for any of them.
-    for spec in available_pool:
-        if spec.name in _always_disclosed_names and spec.name not in active_names:
-            active_specs.append(spec)
-            active_names.add(spec.name)
+        # Always-disclosed tools (the sandbox, the core graph tools) are present
+        # from the first turn, even in a single-action step where _step_tool_specs
+        # returns only the required spec: a rendered skill may call for any of them.
+        core = [s for s in available_pool if s.name in _always_disclosed_names and s.name not in active_names]
+        active_specs.extend(core)
+        active_names.update(spec.name for spec in core)
     # The sentinel is how a step ends, so no scoping rule may remove it: not
     # progressive disclosure, not a single-action contract, not an answer-only
     # step (which otherwise binds no tools at all).

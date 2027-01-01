@@ -736,7 +736,7 @@ async def test_a_tool_no_skill_declares_is_not_available(mocker) -> None:
     call.assert_not_called()
 
 
-def test_reachable_tools_are_the_core_and_what_skills_declare(mocker) -> None:
+async def test_reachable_tools_are_the_core_and_what_skills_declare(mocker) -> None:
     mocker.patch("reporting.settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE", True)
     mocker.patch("reporting.settings.CHAT_CORE_TOOLS", ["graph__query"])
     tools = [Tool(name=n, input_schema={"type": "object"}) for n in ("graph__query", "spaces__list", "spaces__create")]
@@ -748,7 +748,7 @@ def test_reachable_tools_are_the_core_and_what_skills_declare(mocker) -> None:
     assert chat_graph.reachable_tools(tools, []) == tools
 
 
-def test_every_skill_is_listed_however_many_there_are() -> None:
+async def test_every_skill_is_listed_however_many_there_are() -> None:
     skills = [_skill(f"pack__skill_{i}", "a__b") for i in range(75)]
     context = chat_graph.build_capability_context(skills, None, for_planner=True)
     assert all(f"- {skill.name}:" in context for skill in skills)
@@ -4849,7 +4849,7 @@ async def test_elicitation_resume_never_persists_an_empty_answer(mocker):
     assert "SCENARIO RESULT" in tokens
 
 
-def test_every_agent_is_told_to_stop_at_a_missing_ability() -> None:
+async def test_every_agent_is_told_to_stop_at_a_missing_ability() -> None:
     from reporting.services import chat_orchestrator
 
     for prompt in (chat_graph.build_system_prompt(), chat_orchestrator._worker_system_prompt()):

@@ -58,6 +58,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`MCP_ENABLED_BUILTINS` in `.env` reaches the Docker Compose services.** It was never passed on, so every group stayed
+  enabled. If yours is set, check that the list is what you want before you upgrade.
+- **The seeded `claude-opus` model profile names a model that exists.** Its Haiku model did not, so chats using it never
+  planned. Run `make seed_dashboard` to update it, or change the model in the profile.
 - **Multi-step plans can use every skill.** With more than 30 enabled, the planner was never told about the rest.
 - **Chat sees why a model stopped answering.** The previous `langchain-litellm` dropped the finish reason from streamed
   responses, so an answer cut off at its output limit was recognized only by counting tokens.
