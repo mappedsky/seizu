@@ -1205,7 +1205,8 @@ async def _get_prompt_core(
                 messages=[PromptMessage(role="user", content=TextContent(type="text", text=part)) for part in texts],
             ),
             None,
-            tuple(tools_required),
+            # Without its instructions, the skill unlocks nothing (AGT-069).
+            tuple(tools_required) if rendered is not None else (),
         )
     except Exception:
         logger.exception("Failed to render MCP prompt %s", name)

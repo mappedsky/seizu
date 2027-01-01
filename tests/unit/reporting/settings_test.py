@@ -17,6 +17,7 @@ from reporting.settings import (
 async def test_unset_core_tools_uses_the_default() -> None:
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("CHAT_CORE_TOOLS", None)
+        os.environ.pop("SANDBOX_CORE_TOOLS", None)
         assert _core_tools_from_env() == _DEFAULT_CHAT_CORE_TOOLS
 
 

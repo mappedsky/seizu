@@ -20,6 +20,7 @@ rather than through these tools. To add a provider, implement the protocol and
 open it inside :func:`open_backend`; nothing here changes.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -74,6 +75,8 @@ class _AgentScope:
     purpose: str = ""
     # Tokens of tool results it has been shown so far.
     inline_tokens: int = 0
+    # Whether the interpreter holds variables under ``key``.
+    ran_python: bool = False
 
 
 _agent_scope: ContextVar[_AgentScope | None] = ContextVar("_sandbox_agent_scope", default=None)
@@ -90,6 +93,34 @@ def begin_agent_scope(key: str = "", *, purpose: str = "") -> None:
 
 def _scope() -> _AgentScope:
     return _agent_scope.get() or _AgentScope()
+
+
+_RELEASE_PYTHON = """\
+if True:
+    import builtins, gc
+    builtins.__dict__.get("_seizu_agents", {{}}).pop({key!r}, None)
+    gc.collect()
+"""
+_RELEASE_TIMEOUT_SECONDS = 10
+
+
+async def release_agent_scope() -> None:
+    """Free the calling agent's Python variables once it has finished (SBX-024).
+
+    Best effort: the interpreter outlives the agent, and nothing reads them again.
+    """
+    scope = _scope()
+    if not scope.key or not scope.ran_python:
+        return
+    scope.ran_python = False
+    try:
+        backend, _ = await _direct_backend()
+        if backend is not None:
+            await asyncio.wait_for(
+                backend.run_python(_RELEASE_PYTHON.format(key=scope.key)), timeout=_RELEASE_TIMEOUT_SECONDS
+            )
+    except Exception:
+        logger.warning("sandbox: could not free a finished agent's variables", exc_info=True)
 
 
 # Rows returned per sample in a receipt: enough to show the shape, not the data.
@@ -178,15 +209,38 @@ def _file_result_receipt(path: str, text: str) -> str:
         if head_budget:
             receipt["lines"] = text.count("\n") + 1
             receipt["head"] = _truncate_bytes(text, head_budget)
+    marker = _truncation_marker(text)
+    receipt.update(marker)
     access = "json.load(open(path))"
     if receipt.get("rows_at"):
         access += f'["{receipt["rows_at"]}"]'
     receipt["next_step"] = (
-        f"The full result is in {path}; only its shape above was returned. Process the file with "
+        (
+            f"{path} holds only part of the result, which was cut at a limit: do not treat it as complete, and "
+            "narrow or aggregate the call if you need the rest. For the file, "
+            if marker
+            else f"The full result is in {path}; "
+        )
+        + f"only its shape above was returned. Process the file with "
         f"sandbox__run_python ({access} gives the {'data' if rows is None else 'rows'}). "
         "Re-running this call will return this same receipt."
     )
     return json.dumps(receipt, default=str)
+
+
+#: What a result that was cut on the way here says about it (``Truncation.fields``).
+_TRUNCATION_FIELDS = ("truncated", "truncated_reasons", "total_rows", "total_rows_at_least")
+
+
+def _truncation_marker(text: str) -> dict[str, Any]:
+    """The fields saying a saved result is incomplete; empty when it is whole."""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict) or parsed.get("truncated") is not True:
+        return {}
+    return {field: parsed[field] for field in _TRUNCATION_FIELDS if field in parsed}
 
 
 #: A string value this short is shown whole in an outline: it is a note or a
@@ -199,9 +253,9 @@ def _object_outline(text: str, budget: int) -> dict[str, str] | None:
     """What each key of a JSON object holds, or None for anything else.
 
     Described in words, like a column profile, so that the description cannot be
-    taken for the file's own structure. Short values are given whole. A list
-    gives its length and first items, the ``budget`` in bytes shared between
-    the lists.
+    taken for the file's own structure. Short values are given whole while they
+    fit in ``budget`` bytes together, and by example after that. A list gives its
+    length and first items, a second ``budget`` shared between the lists.
     """
     try:
         parsed = json.loads(text)
@@ -210,8 +264,10 @@ def _object_outline(text: str, budget: int) -> dict[str, str] | None:
     if not isinstance(parsed, dict) or not parsed or not budget:
         return None
     share = budget // max(1, sum(isinstance(value, list) for value in parsed.values()))
+    strings_left = budget
     outline: dict[str, str] = {}
-    for key, value in list(parsed.items())[:_OUTLINE_MAX_KEYS]:
+    for name, value in list(parsed.items())[:_OUTLINE_MAX_KEYS]:
+        key = _example_of(name)
         if isinstance(value, list):
             first: list[Any] = []
             left = share
@@ -224,7 +280,12 @@ def _object_outline(text: str, budget: int) -> dict[str, str] | None:
             outline[key] = f"list of {len(value)}{shown}"
         elif isinstance(value, dict):
             outline[key] = f"object with {len(value)} keys"
-        elif isinstance(value, str) and len(value) <= _OUTLINE_STRING_CHARS:
+        elif (
+            isinstance(value, str)
+            and len(value) <= _OUTLINE_STRING_CHARS
+            and (size := len(json.dumps(value))) <= strings_left
+        ):
+            strings_left -= size
             outline[key] = f"str = {json.dumps(value)}"
         else:
             outline[key] = f"{type(value).__name__} = {json.dumps(_example_of(value), default=str)}"
@@ -533,6 +594,7 @@ async def _handle_run_python(args: dict[str, Any], current_user: CurrentUser | N
     code = str(args.get("code") or "")
     if not code.strip():
         return {"error": "code is required"}
+    _scope().ran_python = True
     try:
         output = await backend.run_python(_python_for_agent(code))
     except Exception as exc:

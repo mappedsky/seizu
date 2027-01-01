@@ -241,8 +241,16 @@ async def test_a_failed_renewal_does_not_fail_the_call(mocker) -> None:
     sdk = MagicMock(set_timeout=AsyncMock(side_effect=RuntimeError("rate limited")))
     sdk.files.read = AsyncMock(return_value="x")
     backend = sandbox_backend._E2BSandboxBackend(sdk, idle_timeout_seconds=400)
-    clock.return_value = 500.0
+    clock.return_value = 350.0
     assert await backend.read_file("/a") == "x"
+
+    # Not counted as a renewal: the next call tries again while there is time.
+    sdk.set_timeout.side_effect = None
+    clock.return_value = 375.0
+    await backend.read_file("/a")
+    clock.return_value = 399.0
+    await backend.read_file("/a")
+    assert sdk.set_timeout.await_count == 2
 
 
 async def test_other_sandboxes_keep_their_fixed_lifetime(mocker) -> None:

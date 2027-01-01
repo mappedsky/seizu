@@ -1559,7 +1559,7 @@ SANDBOX_SCRIPT_TIMEOUT_SECONDS = int_env("SANDBOX_SCRIPT_TIMEOUT_SECONDS", 60)
 SANDBOX_PREVIEW_MAX_BYTES = int_env("SANDBOX_PREVIEW_MAX_BYTES", 2_000)
 
 # How long the sandbox shared by a turn's agents runs after its last use before
-# the provider stops it. Keep it well above SANDBOX_TIMEOUT_SECONDS, or one long
+# the provider stops it (on E2B, up to a quarter less). Keep it well above SANDBOX_TIMEOUT_SECONDS, or one long
 # command can outlive its sandbox.
 SANDBOX_SESSION_TIMEOUT_SECONDS = int_env("SANDBOX_SESSION_TIMEOUT_SECONDS", 1_800)
 # Suspend the sandbox between turns instead of destroying it, and resume it on

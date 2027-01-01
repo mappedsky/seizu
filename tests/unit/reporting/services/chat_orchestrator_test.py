@@ -3080,6 +3080,56 @@ async def test_a_tool_an_earlier_step_unlocked_needs_no_second_load(mocker):
     assert "is refused until" not in str(model.seen[0][-1].content)
 
 
+async def test_a_block_is_reported_with_its_own_content(mocker):
+    """An approval and a question in one batch must not be paired with each other's payload."""
+    from reporting.services.mcp_runtime import ChatBlockReason
+
+    async def fake_batch(requests, _user, **_kwargs):
+        blocks = [ChatBlockReason.CONFIRMATION_REQUIRED, ChatBlockReason.INPUT_REQUIRED]
+        payloads = ['{"confirmation_id": "c1"}', '{"elicitation_ids": ["e1"]}']
+        return [
+            chat_graph.ToolCallResult(request, content, blocked=block)
+            for request, content, block in zip(requests, payloads, blocks, strict=True)
+        ]
+
+    mocker.patch("reporting.services.chat_orchestrator._run_tool_call_batch", side_effect=fake_batch)
+    result = await chat_orchestrator._run_worker_step(
+        _step("s1"),
+        plan=[],
+        results=[],
+        model=_CallingModel([_LOCKED_TOOL, _LOCKED_TOOL]),
+        current_user=_user(),
+        session_key="thread",
+        config={"configurable": {}},
+        tool_specs=[_undisclosed_tool_spec()],
+        progressive=False,
+        writer=lambda _event: None,
+    )
+
+    assert result["blocked"] == "input_required"
+    assert json.loads(result["blocked_content"]) == {"elicitation_ids": ["e1"]}
+
+
+async def test_what_is_missing_is_reported_without_any_findings(mocker):
+    class _Missing(_CallingModel):
+        async def astream(self, input: Any, config: Any = None, **_kwargs: Any):
+            from langchain_core.messages import AIMessage
+
+            yield AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": chat_orchestrator._STEP_RESULT_TOOL_NAME,
+                        "args": {"result": "", "missing": "an email tool"},
+                        "id": "c1",
+                    }
+                ],
+            )
+
+    result, _ran = await _run_locked_step(mocker, _Missing(), _step("s1"))
+    assert result["output"] == "Not available: an email tool"
+
+
 async def test_a_required_tool_no_loadable_skill_declares_is_a_contract_error(mocker):
     step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
     result, ran = await _run_locked_step(mocker, _CallingModel(), step, declared=False)

@@ -325,7 +325,7 @@ def stream_metrics(sse: str) -> dict[str, Any]:
             if data.get("kind") == "subagent":
                 delegations.add(str(data.get("detail_id")))
                 for child in data.get("children") or []:
-                    if child.get("detail_id"):
+                    if child.get("detail_id") and child.get("kind") != "thinking":
                         children[child["detail_id"]] = child.get("title", "?")
             elif data.get("kind") in ("step", "verify"):
                 steps[f"{data['kind']}:{data.get('step_id')}"] = str(data.get("status"))

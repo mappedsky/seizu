@@ -2370,3 +2370,20 @@ def test_a_skill_that_declares_the_old_delegation_tool_still_resolves():
     resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(skill, {"agent__delegate"})  # noqa: SLF001
     assert resolved == ["agent__delegate"]
     assert missing == []
+
+
+async def test_a_skill_that_fails_to_render_unlocks_nothing(mocker):
+    _stub_skills(mocker, _simple_skill(allowed_tools=["mcp__seizu__security__lookup"]))
+    mocker.patch.object(
+        mcp_runtime,
+        "list_tools_for_user",
+        return_value=[mcp_runtime.Tool(name="security__lookup", input_schema={"type": "object"})],
+    )
+    current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
+
+    outcome = await mcp_runtime.render_prompt_for_chat(
+        current, "security__summarize", {}, gate_permission=Permission.CHAT_SKILLS_CALL
+    )
+
+    assert "errors" in json.loads(outcome.text.split("\n\n")[0])
+    assert outcome.tools_required == ()

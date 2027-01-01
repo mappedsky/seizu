@@ -887,6 +887,58 @@ async def test_agents_keep_their_own_python_variables(saved) -> None:
     assert (await sandbox_module._handle_run_python({"code": "'rows' in globals()"}, None))["result"] == "False\n"
 
 
+async def test_a_finished_agents_variables_are_freed(saved) -> None:
+    interpreter = _interpreter()
+    saved.backend.run_python = AsyncMock(side_effect=interpreter)
+    for key in ("a", "b"):
+        sandbox_module.begin_agent_scope(key)
+        await sandbox_module._handle_run_python({"code": f"mine = '{key}'"}, None)
+    await sandbox_module.release_agent_scope()
+
+    assert "'b'" not in await interpreter("import builtins\nprint(list(builtins._seizu_agents))")
+    sandbox_module.begin_agent_scope("a")
+    assert (await sandbox_module._handle_run_python({"code": "mine"}, None))["result"] == "'a'\n"
+
+
+async def test_nothing_is_freed_for_an_agent_that_ran_no_python(saved) -> None:
+    sandbox_module.begin_agent_scope("a")
+    await sandbox_module.release_agent_scope()
+    saved.backend.run_python.assert_not_awaited()
+
+
+async def test_failing_to_free_variables_is_not_an_error(saved) -> None:
+    sandbox_module.begin_agent_scope("a")
+    await sandbox_module._handle_run_python({"code": "x = 1"}, None)
+    saved.backend.run_python = AsyncMock(side_effect=RuntimeError("gone"))
+    await sandbox_module.release_agent_scope()
+    saved.backend.run_python.assert_awaited_once()
+
+
+def test_a_receipt_says_when_the_saved_result_was_cut() -> None:
+    rows = [{"id": index} for index in range(5)]
+    whole = json.loads(sandbox_module._file_result_receipt("/f.json", json.dumps({"results": rows})))
+    cut = json.loads(
+        sandbox_module._file_result_receipt(
+            "/f.json",
+            json.dumps(
+                {"results": rows, "truncated": True, "truncated_reasons": ["row_limit"], "total_rows_at_least": 6}
+            ),
+        )
+    )
+    assert "truncated" not in whole and "The full result is in /f.json" in whole["next_step"]
+    assert cut["truncated"] is True and cut["total_rows_at_least"] == 6
+    assert "full result" not in cut["next_step"] and "only part of the result" in cut["next_step"]
+    assert 'json.load(open(path))["results"]' in cut["next_step"]
+
+
+def test_an_outline_of_many_strings_stays_small(mocker) -> None:
+    mocker.patch("reporting.settings.SANDBOX_PREVIEW_MAX_BYTES", 2_000)
+    text = json.dumps({f"{index}{chr(0x6F22) * 300}": chr(0x6F22) * 600 for index in range(40)})
+    receipt = sandbox_module._file_result_receipt("/f.json", text)
+    assert len(json.loads(receipt)["keys"]) == 40
+    assert len(receipt) < 50_000
+
+
 async def test_the_main_agent_uses_the_interpreter_as_it_is(saved) -> None:
     sandbox_module.begin_agent_scope()
     await sandbox_module._handle_run_python({"code": "x = 1"}, None)

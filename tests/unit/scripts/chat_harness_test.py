@@ -25,7 +25,10 @@ def _turn(*, delegation: str, step: str, status: str, answer: str, child: str) -
             "data": {
                 "kind": "subagent",
                 "detail_id": delegation,
-                "children": [{"detail_id": child, "title": "Tool: graph__query"}],
+                "children": [
+                    {"detail_id": child, "title": "Tool: graph__query", "kind": "tool"},
+                    {"detail_id": f"{child}-thought", "title": "Thinking", "kind": "thinking"},
+                ],
             },
         },
         {"type": "data-seizu-detail", "data": {"kind": "verify", "step_id": step, "status": status}},

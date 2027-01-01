@@ -2910,6 +2910,7 @@ async def _run_worker_step_with_session(step: dict[str, Any], **kwargs: Any) -> 
         with telemetry.skill_scope(skill_id=skill_id, skill_name=skill_name, skill_version=skill_version):
             with telemetry.span("chat step", step_id=str(step.get("id", ""))) as current:
                 result = await _run_worker_step(step, **kwargs)
+                await sandbox_tools.release_agent_scope()
                 telemetry.set_attributes(
                     current,
                     **telemetry.current_skill_attributes(),
@@ -3406,7 +3407,7 @@ async def _run_worker_step(
                 continue
             if result.blocked is not None:
                 blocked = result.blocked
-                blocked_content = blocked_content or result.content
+                blocked_content = result.content
                 output_text = output_text or result.content
                 if result.blocked == ChatBlockReason.CONFIRMATION_REQUIRED:
                     confirmation_blocked.append(result)
@@ -3583,8 +3584,7 @@ async def _run_worker_step(
         # verifier makes of the rest of the result.
         step_result["missing"] = missing
         step_result["no_retry"] = True
-        if output_text:
-            step_result["output"] = f"{output_text}\n\nNot available: {missing}"
+        step_result["output"] = f"{output_text}\n\nNot available: {missing}".strip()
     if blocked_content:
         step_result["blocked_content"] = blocked_content
     if tool_details:

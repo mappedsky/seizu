@@ -470,8 +470,9 @@ scoped, is [CTX-007](../dev/decisions/ctx/ctx-007.md).
 A skill's `tools_required` is its author stating exactly which tools the
 workflow uses, so those tools are listed from the start of a step rather than
 when the skill renders — a tool list that grows mid-turn invalidates the cached
-prefix behind it. A call to one is still refused until the step has loaded a
-skill that declares it.
+prefix behind it. A call to one is still refused until a skill that
+declares it has been loaded, in this step or an earlier one. Core tools and the
+sandbox are never refused this way.
 
 The disclosure is **scoped** to the skills a step names (`required_action` /
 `suggested_tools`) rather than to every enabled skill, and **bounded** by
@@ -525,7 +526,7 @@ Its calls are listed under the `agent__delegate` call in the turn's details.
 | `CHAT_LLM_SYSTEM_PROMPT` | `""` | Full system prompt override. Empty uses Seizu's built-in security-dashboard prompt. |
 | `CHAT_LLM_PROGRESSIVE_DISCLOSURE` | `true` | Show the model skills first and let rendered skills disclose which tools to use; `false` presents all chat-safe tools and skills up front. Disclosure decides what the model is *shown* — RBAC decides what it may call — so it carries across turns and the planner sees what earlier turns unlocked. While it is on, a tool that no enabled skill declares in `allowed-tools` is not available in chat, except `CHAT_CORE_TOOLS` and the sandbox. |
 | `CHAT_LLM_MAX_AUTO_ACTIONS` | `50` | Maximum tool/skill calls the agent executes in one turn it answers directly. It then answers from what it has. |
-| `CHAT_CORE_TOOLS` | `graph__query,graph__schema,graph__validate_query,graph__explain` | Tools every agent is offered from its first call when progressive disclosure is on. Never widens access: only those the user may call are offered. Empty offers none; the agent can still find them. |
+| `CHAT_CORE_TOOLS` | `graph__query,graph__schema,graph__validate_query,graph__explain` | Tools every agent is offered from its first call when progressive disclosure is on. Never widens access: only those the user may call are offered. Empty offers none: the graph tools are then available only through an enabled skill that declares them, or with progressive disclosure off. |
 | `CHAT_SUBAGENT_TIMEOUT_SECONDS` | `600` | How long one [separate agent](#separate-agents) may run. |
 | `CHAT_LLM_MAX_PARALLEL_TOOL_CALLS` | `4` | Maximum tool calls run concurrently in one batch. |
 | `CHAT_LLM_MAX_CONTINUATIONS` | `2` | Auto-continuation attempts when a reply is cut off by the token limit; `0` disables (leaving the manual **Continue response** button). |

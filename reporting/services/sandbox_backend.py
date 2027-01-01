@@ -139,14 +139,17 @@ class _E2BSandboxBackend:
 
         E2B counts a lifetime from when it was last set, not from last use, so a
         sandbox in use would otherwise be killed under its agent (SBX-025). A
-        failed renewal is left to the call that follows, which reports it.
+        failed renewal does not fail the call, and the next call tries again.
         """
         if not self._idle_timeout or time.monotonic() - self._renewed_at < self._idle_timeout / 4:
             return
+        previous = self._renewed_at
+        # Before the request, so that calls made side by side send one.
         self._renewed_at = time.monotonic()
         try:
             await self._sandbox.set_timeout(self._idle_timeout)
         except Exception:
+            self._renewed_at = previous
             logger.warning("could not extend the lifetime of sandbox %s", self.sandbox_id, exc_info=True)
 
     async def run_python(self, code: str) -> str:
