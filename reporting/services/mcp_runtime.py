@@ -40,7 +40,7 @@ from reporting.services import (
     reporting_neo4j,
     telemetry,
 )
-from reporting.services.mcp_builtins import find_builtin, list_builtin_tools
+from reporting.services.mcp_builtins import find_builtin, list_builtin_tools, sandbox_available
 from reporting.services.mcp_builtins.base import BuiltinTool
 from reporting.services.payload_bounds import json_size_bytes, largest_prefix_within_bytes
 from reporting.services.plugin_packages import SEIZU_MCP_SERVER_NAME, mcp_tool_ref
@@ -1185,11 +1185,7 @@ async def _get_prompt_core(
             # whole guard: a scripted skill loaded by someone holding
             # `sandbox:delegate` is materialized, opening the sandbox if that is
             # what it takes, because its instructions address that path (SBX-018).
-            if (
-                gate_permission == Permission.CHAT_SKILLS_CALL
-                and plugin_skill.has_scripts
-                and Permission.SANDBOX_DELEGATE.value in perms
-            ):
+            if gate_permission == Permission.CHAT_SKILLS_CALL and plugin_skill.has_scripts and sandbox_available(perms):
                 from reporting.services.mcp_builtins.sandbox import materialize_plugin_skill
 
                 local_path = await materialize_plugin_skill(plugin_skill)
@@ -1495,6 +1491,12 @@ def _bounded_text_response(
     if keep <= 0:
         return _emit(_byte_limit_error(max_bytes))
     return _emit(render_shed(capped[:keep]))
+
+
+def bounded_text(payload: Any, *, max_rows: int, max_bytes: int, collection_key: str | None) -> str:
+    """``payload`` as JSON cut to these limits, marked as truncated when it is."""
+    response = _bounded_text_response(payload, max_rows=max_rows, max_bytes=max_bytes, collection_key=collection_key)
+    return response[0].text
 
 
 def _prior_truncation(payload: Any) -> list[str]:

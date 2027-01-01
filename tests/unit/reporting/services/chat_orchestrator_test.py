@@ -3068,7 +3068,7 @@ async def test_a_step_with_a_required_tool_can_read_saved_results(mocker, progre
     from mcp.types import Tool
 
     mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
-    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", ["graph"])
+    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", [])
     python = chat_graph._mcp_tool_specs([Tool(name="sandbox__run_python", description="", input_schema={})])
     model = _CallingModel([_LOCKED_TOOL])
     step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
@@ -3915,7 +3915,8 @@ async def test_an_empty_synthesis_is_retried_before_the_user_gets_a_dump(mocker)
     assert model.calls == 2, "the empty reply should have been retried"
 
 
-async def test_a_synthesis_that_stays_empty_still_falls_back(mocker):
+@pytest.mark.parametrize("silence", ["", " \n\n "])
+async def test_a_synthesis_that_stays_empty_still_falls_back(mocker, silence):
     from langchain_core.messages import AIMessage
 
     class _Silent:
@@ -3923,12 +3924,13 @@ async def test_a_synthesis_that_stays_empty_still_falls_back(mocker):
             return self
 
         async def astream(self, _input: Any, config: Any = None, **_kwargs: Any):
-            yield AIMessage(content="")
+            yield AIMessage(content=silence)
 
     mocker.patch("reporting.services.chat_orchestrator.get_chat_model", return_value=_Silent())
     mocker.patch("reporting.services.chat_orchestrator.get_stream_writer", return_value=lambda _e: None)
 
     state = {
+        "missing_abilities": ["send email"],
         "messages": [HumanMessage(content="which CVEs affect confidant?")],
         "plan": [_step("s1", "passed")],
         "step_results": [{"step_id": "s1", "output": "urllib3 2.6.3 installed"}],
@@ -3937,6 +3939,7 @@ async def test_a_synthesis_that_stays_empty_still_falls_back(mocker):
 
     answer = update["messages"][-1].content
     assert "urllib3 2.6.3 installed" in answer  # the findings still reach the user
+    assert "can't do this part of the request: send email" in answer
 
 
 # --- A step expands over what an earlier step discovered (AGT-023) -------------

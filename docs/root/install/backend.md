@@ -224,9 +224,9 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   * ``none`` — all built-in groups are disabled; only user-defined toolsets are visible.
   * Comma-separated list (e.g. ``graph,reports``) — only the listed groups are enabled.
 
-  Known groups: ``agent``, ``graph``, ``plugins``, ``reports``, ``roles``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``workflows``.
+  Known groups: ``agent``, ``graph``, ``plugins``, ``reports``, ``roles``, ``sandbox``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``workflows``.
 
-  The sandbox tools are not affected: chat has them whenever ``SANDBOX_ENABLED`` is on, for users with ``sandbox:delegate``.
+  ``agent`` and ``sandbox`` are for chat only, never exposed over MCP. A list without ``sandbox`` also keeps it from chat: include it if chat should use the sandbox.
 
 * ``MCP_GRAPH_QUERY_REJECT_UNINDEXED``: Reject risky ``graph__query`` execution
   plans before running them and return the retained ``EXPLAIN`` plan; default:

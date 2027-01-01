@@ -14,6 +14,7 @@ from reporting.authnz.permissions import ALL_PERMISSIONS, Permission
 from reporting.schema.report_config import User
 from reporting.services.mcp_builtins import sandbox as sandbox_module
 from reporting.services.mcp_builtins.sandbox import SandboxBackend
+from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 from reporting.services.sandbox_backend import _E2BSandboxBackend, open_backend
 
 _NOW = "2024-01-01T00:00:00+00:00"
@@ -881,7 +882,34 @@ async def test_a_result_that_cannot_be_saved_is_cut_not_lost(saved) -> None:
     saved.backend.write_file = AsyncMock(side_effect=RuntimeError("down"))
     out = await sandbox_module.fit_tool_result(_current_user(), "graph__query", "x" * 60_000)
     assert out.endswith("[truncated]")
-    assert len(out) < 51_000
+    assert len(out) == 50_000
+
+
+@pytest.mark.parametrize("text", [_rows(500), json.dumps([{"id": index} for index in range(500)])])
+@pytest.mark.parametrize("limit", [50_000, 4_096])
+async def test_a_result_that_cannot_be_saved_keeps_both_limits(saved, mocker, text: str, limit: int) -> None:
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", limit)
+    saved.backend.write_file = AsyncMock(side_effect=RuntimeError("down"))
+    out = await sandbox_module.fit_tool_result(_current_user(), "graph__query", text)
+    assert len(out.encode()) <= limit
+    cut = json.loads(out)
+    assert 0 < len(cut["results"]) <= 200
+    assert cut["truncated"] is True and cut["total_rows"] == 500
+
+
+async def test_nothing_is_saved_when_chat_has_no_sandbox_tools(saved, mocker) -> None:
+    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", ["graph"])
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 1_000)
+    assert sandbox_module.result_fetch_limits(_current_user()) == (200, 1_000)
+    assert await sandbox_module.fit_tool_result(_current_user(), "graph__query", _rows(500)) == _rows(500)
+    assert saved.files == {}
+
+
+def test_a_receipt_says_when_an_external_result_was_cut() -> None:
+    text = "line\n" * 20_000 + TEXT_TRUNCATION_MARKER
+    receipt = json.loads(sandbox_module._file_result_receipt("/f.txt", text))
+    assert receipt["truncated"] is True and receipt["truncated_reasons"] == ["byte_limit"]
+    assert "holds only part of the result" in receipt["next_step"]
 
 
 async def test_without_the_sandbox_permission_nothing_is_fetched_or_saved_beyond_the_chat_limits(saved, mocker) -> None:

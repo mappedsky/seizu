@@ -2835,9 +2835,7 @@ def build_system_prompt(
     user_context = f"\nCurrent Seizu user display name: {json.dumps(display_name)}." if display_name else ""
     provider_note = _provider_prompt_note(provider_name, model_id=model_id)
     answer_budget = _answer_budget()
-    _sandbox_available = settings.SANDBOX_ENABLED and (
-        current_user is None or Permission.SANDBOX_DELEGATE.value in current_user.permissions
-    )
+    _sandbox_available = sandbox_tools.sandbox_available(current_user.permissions if current_user else None)
     sandbox_note = (
         (
             "\n\nYou have a sandbox to run code in, through the sandbox__ tools. "

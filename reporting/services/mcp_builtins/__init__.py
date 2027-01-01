@@ -21,7 +21,7 @@ from reporting.services.mcp_builtins import spaces as _spaces
 from reporting.services.mcp_builtins import toolsets as _toolsets
 from reporting.services.mcp_builtins import workflows as _workflows
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
-from reporting.services.mcp_builtins.sandbox import sandbox_result_dir
+from reporting.services.mcp_builtins.sandbox import sandbox_available, sandbox_result_dir
 
 # Ordered so ``list_tools`` renders a consistent layout; ``graph`` first
 # because it's the ad-hoc catch-all (schema + query), then everything
@@ -53,20 +53,18 @@ def _get_allowed() -> set | None:
     """Read MCP_ENABLED_BUILTINS from settings and return the allowed group set.
 
     Returns None when unset/empty (all groups enabled).
-    Returns a set of group names otherwise, empty for the sentinel value "none".
-
-    The sandbox group is always in it while the sandbox is on: agents are sent to
-    files there for results too large to show (SBX-016). Who may use it is the
-    ``sandbox:delegate`` permission.
+    Returns an empty set when set to the sentinel value "none" (all disabled).
+    Returns a set of group names otherwise.
     """
     from reporting import settings
 
     enabled = settings.MCP_ENABLED_BUILTINS
     if not enabled:
         return None
-    normalized = {v.strip().lower() for v in enabled}
-    always = {_sandbox.GROUP} if settings.SANDBOX_ENABLED else set()
-    return (set() if normalized == {"none"} else normalized) | always
+    normalized = [v.strip().lower() for v in enabled]
+    if normalized == ["none"]:
+        return set()
+    return set(normalized)
 
 
 def registered_tool_names() -> frozenset[str]:
@@ -161,5 +159,6 @@ __all__ = [
     "list_builtin_groups",
     "list_builtin_tools",
     "registered_tool_names",
+    "sandbox_available",
     "sandbox_result_dir",
 ]

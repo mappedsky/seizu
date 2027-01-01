@@ -26,6 +26,7 @@ import json
 import logging
 import posixpath
 import uuid
+from collections.abc import Collection
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -35,6 +36,7 @@ from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import Permission
 from reporting.services import chat_context, episodic_memory, report_store, sandbox_session
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
+from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 from reporting.services.sandbox_backend import SandboxBackend, workspace_note
 
 logger = logging.getLogger(__name__)
@@ -296,6 +298,8 @@ _TRUNCATION_FIELDS = ("truncated", "truncated_reasons", "total_rows", "total_row
 
 def _truncation_marker(text: str) -> dict[str, Any]:
     """The fields saying a saved result is incomplete; empty when it is whole."""
+    if text.endswith(TEXT_TRUNCATION_MARKER):
+        return {"truncated": True, "truncated_reasons": ["byte_limit"]}
     try:
         parsed = json.loads(text)
     except (ValueError, TypeError):
@@ -443,11 +447,24 @@ def _record_receipt(
     )
 
 
+def sandbox_available(permissions: Collection[str] | None = None) -> bool:
+    """Whether chat has the sandbox tools, for someone holding ``permissions`` if given.
+
+    Anything that puts files in the sandbox for an agent, or tells one about it,
+    asks this first: the sandbox can be on with its tools left out of
+    ``MCP_ENABLED_BUILTINS``, and nothing could then read them.
+    """
+    from reporting.services.mcp_builtins import find_builtin
+
+    if find_builtin(f"{GROUP}__run_python", include_chat_only=True) is None:
+        return False
+    return permissions is None or Permission.SANDBOX_DELEGATE.value in permissions
+
+
 def _can_save_results(current_user: CurrentUser | None) -> bool:
     return (
-        settings.SANDBOX_ENABLED
-        and current_user is not None
-        and Permission.SANDBOX_DELEGATE.value in current_user.permissions
+        current_user is not None
+        and sandbox_available(current_user.permissions)
         and sandbox_session.current_sandbox_session() is not None
     )
 
@@ -493,9 +510,24 @@ async def fit_tool_result(current_user: CurrentUser | None, tool_name: str, text
         await backend.write_file(path, text)
     except Exception:
         logger.warning("sandbox: could not save an oversized %s result", tool_name, exc_info=True)
-        return _truncate_bytes(text, limit)
+        return _cut_result(text, limit)
     _record_receipt(path, tool_name, scope.purpose, backend, rows)
     return _file_result_receipt(path, text)
+
+
+def _cut_result(text: str, max_bytes: int) -> str:
+    """``text`` within the row and byte limits, for a result that could not be saved."""
+    from reporting.services import mcp_runtime
+
+    located = _locate_rows(text)
+    if located is not None:
+        text = mcp_runtime.bounded_text(
+            json.loads(text),
+            max_rows=settings.CHAT_TOOL_RESULT_MAX_ROWS,
+            max_bytes=max_bytes,
+            collection_key=located[0],
+        )
+    return _truncate_bytes(text, max_bytes)
 
 
 def _result_path(name: str, suffix: str) -> str:
@@ -504,7 +536,7 @@ def _result_path(name: str, suffix: str) -> str:
 
 
 def _truncate_bytes(text: str, max_bytes: int) -> str:
-    """Cap text to ``max_bytes`` UTF-8 bytes with a ``[truncated]`` marker.
+    """Cap text to ``max_bytes`` UTF-8 bytes, a ``[truncated]`` marker included.
 
     Applied to every inner tool result before it is fed back to the sandbox agent
     (not just the final answer), so a large file read or noisy command can't blow
@@ -513,7 +545,10 @@ def _truncate_bytes(text: str, max_bytes: int) -> str:
     encoded = text.encode()
     if len(encoded) <= max_bytes:
         return text
-    return encoded[:max_bytes].decode(errors="replace") + "\n[truncated]"
+    marker = "\n[truncated]"
+    if max_bytes <= len(marker):
+        return encoded[:max_bytes].decode(errors="ignore")
+    return encoded[: max_bytes - len(marker)].decode(errors="ignore") + marker
 
 
 def _sandbox_enabled() -> bool:

@@ -56,6 +56,7 @@ from reporting.services.external_mcp_elicitation import (
     safe_elicitation,
 )
 from reporting.services.mcp_builtins.synthetic import params_from_input_schema
+from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -1092,7 +1093,7 @@ async def _call_tool_once(
         rendered.append(json.dumps(structured, indent=2, default=str))
     text = "\n\n".join(rendered) or "(external tool returned no content)"
     if max_bytes is not None and max_bytes > 0 and len(text.encode("utf-8")) > max_bytes:
-        marker = "\n\n[external MCP result truncated to the configured byte limit]"
+        marker = TEXT_TRUNCATION_MARKER
         marker_bytes = marker.encode("utf-8")
         if max_bytes <= len(marker_bytes):
             text = marker_bytes[:max_bytes].decode("utf-8", errors="ignore")

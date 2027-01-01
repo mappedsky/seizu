@@ -37,9 +37,9 @@ Amazon Bedrock AgentCore Runtime.
    that prints the first 10 Fibonacci numbers?"*
 
 Users need the `sandbox:delegate` permission, granted to `seizu-editor` and
-above. In the default unauthenticated dev mode every request has it. The
-permission is the only control over who gets the sandbox tools:
-`MCP_ENABLED_BUILTINS` does not affect them.
+above. In the default unauthenticated dev mode every request has it. If
+you set `MCP_ENABLED_BUILTINS`, include `sandbox` in it, or chat does not get the
+sandbox tools.
 
 Sandboxes have **no outbound internet** unless you set
 `SANDBOX_ALLOW_INTERNET=true`. Seizu itself needs outbound access to your

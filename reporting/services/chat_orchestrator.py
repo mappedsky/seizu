@@ -2105,7 +2105,7 @@ async def _seed_shared_schema(current_user: CurrentUser | None, batch_size: int)
     it themselves, exactly as they did before -- so nothing here is a reason to
     fail one.
     """
-    if batch_size < 2 or not settings.SANDBOX_ENABLED:
+    if batch_size < 2 or not mcp_builtins.sandbox_available():
         # One step has no sibling to share with, and its own delegations already
         # carry the file to each other through the episode log.
         return
@@ -2161,9 +2161,9 @@ async def _shared_sandbox_id(config: RunnableConfig) -> str:
 
     Returns ``""`` when sandboxing is off or the sandbox cannot be opened; the
     steps then run without one, which is the same position an in-process step is
-    in when ``SANDBOX_ENABLED`` is false.
+    in when chat has no sandbox.
     """
-    if not settings.SANDBOX_ENABLED:
+    if not mcp_builtins.sandbox_available():
         return ""
     session = sandbox_session.current_sandbox_session()
     if session is None:
@@ -4105,7 +4105,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
 
     output_limit = False
     details = _orchestration_details(plan, results)
-    if response and turn is not None and _internal_action_transcript_leaked(response):
+    if response.strip() and turn is not None and _internal_action_transcript_leaked(response):
         retry_prompt = f"{_SYNTHESIZER_PROMPT}\n\n{_action_transcript_retry_message()}"
         turn = await _run_llm_tool_turn(
             model,
@@ -4122,7 +4122,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
         response = message_text(turn.message.content)
         streamed = turn.streamed
         details = [*details, *turn.details]
-    if response:
+    if response.strip():
         if writer is not None and not streamed:
             writer({"kind": "token", "content": response})
             streamed = response
