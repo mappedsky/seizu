@@ -1101,6 +1101,7 @@ async def test_plugin_skill_is_listed_and_renders_its_materialized_package(mocke
         "reporting.services.mcp_builtins.sandbox.materialize_plugin_skill",
         return_value="/home/user/seizu_plugins/security/3-abc/skills/summarize",
     )
+    mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
     current = _user(
         frozenset(
             {
@@ -2231,6 +2232,29 @@ async def test_rendering_never_materializes_without_sandbox_permission(mocker):
     # Without sandbox:delegate the sandbox tool is not in the caller's
     # inventory, so a scripted skill is unavailable -- and nothing is written.
     assert outcome.blocked is mcp_runtime.ChatBlockReason.NOT_AVAILABLE
+    materialize.assert_not_awaited()
+
+
+async def test_rendering_never_materializes_when_chat_has_no_sandbox_tools(mocker):
+    plugin_skill = _plugin_skill().model_copy(
+        update={"template": "Plugin summary.", "parameters": [], "allowed_tools": [], "has_scripts": True}
+    )
+    mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
+    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", ["graph"])
+    mocker.patch.object(report_store, "is_initialized", return_value=True)
+    mocker.patch.object(report_store, "get_enabled_plugin_skill", return_value=plugin_skill)
+    tools = [mcp_runtime.Tool(name="sandbox__run_script", description="", input_schema={"type": "object"})]
+    mocker.patch.object(mcp_runtime, "list_tools_for_user", return_value=tools)
+    materialize = mocker.patch("reporting.services.mcp_builtins.sandbox.materialize_plugin_skill")
+    held = {Permission.CHAT_SKILLS_CALL, Permission.SKILLS_RENDER, Permission.SANDBOX_DELEGATE}
+
+    await mcp_runtime.render_prompt_for_chat(
+        _user(frozenset(permission.value for permission in held)),
+        "security__summarize",
+        {},
+        gate_permission=Permission.CHAT_SKILLS_CALL,
+    )
+
     materialize.assert_not_awaited()
 
 
