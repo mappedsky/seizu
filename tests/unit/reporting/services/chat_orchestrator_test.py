@@ -2985,7 +2985,9 @@ class _CallingModel:
 _LOCKED_TOOL = "cve_analysis__get_recent_cves"
 
 
-async def _run_locked_step(mocker, model: Any, step: dict[str, Any], *, declared: bool = True, **kwargs: Any):
+async def _run_locked_step(
+    mocker, model: Any, step: dict[str, Any], *, declared: bool = True, extra_specs: Any = (), **kwargs: Any
+):
     """Run a step whose tool only the skill ``cve__recent`` declares; returns (result, tools run)."""
     from mcp.types import Prompt, Tool
 
@@ -3013,7 +3015,7 @@ async def _run_locked_step(mocker, model: Any, step: dict[str, Any], *, declared
         current_user=_user(),
         session_key="thread",
         config={"configurable": {}},
-        tool_specs=[*chat_graph._skill_tool_specs(prompts), _undisclosed_tool_spec()],
+        tool_specs=[*chat_graph._skill_tool_specs(prompts), _undisclosed_tool_spec(), *extra_specs],
         skill_tools=tools,
         skill_prompts=prompts,
         writer=lambda _event: None,
@@ -3034,11 +3036,46 @@ async def test_a_plan_naming_a_tool_does_not_unlock_it(mocker):
     assert result["tools_used"] == ran
     assert result["disclosed_tools"] == [_LOCKED_TOOL]
     assert "execution_error" not in result
-    # Told up front, offered only the skill that unlocks it, and the tool list never changes.
+    # Told up front which skill unlocks it, and the tool list never changes.
     assert "is refused until you load a skill that declares it: `cve__recent`" in str(model.seen[0][-1].content)
-    assert "other__skill" not in model.offered[0]
     assert all(offered == model.offered[0] for offered in model.offered)
     assert "becomes available once you load one of these skills: cve__recent" in str(model.seen[1][-1].content)
+
+
+@pytest.mark.parametrize("progressive", [True, False])
+@pytest.mark.parametrize(
+    "scope",
+    [{"action_kind": "skill", "required_action": "other__skill"}, {"suggested_tools": ["other__skill"]}],
+    ids=["required", "suggested"],
+)
+async def test_a_step_can_load_a_skill_its_plan_does_not_name(mocker, scope, progressive):
+    model = _CallingModel(["other__skill"], ["cve__recent"], [_LOCKED_TOOL])
+    result, ran = await _run_locked_step(mocker, model, _step("s1", **scope), progressive=progressive)
+
+    assert ran == ["other__skill", "cve__recent", _LOCKED_TOOL]
+    assert result["output"] == "done"
+    assert _LOCKED_TOOL not in model.offered[0]
+
+
+async def test_an_answer_step_is_offered_no_skills(mocker):
+    model = _CallingModel()
+    await _run_locked_step(mocker, model, _step("s1", action_kind="answer"))
+    assert not {"cve__recent", "other__skill"} & set(model.offered[0])
+
+
+@pytest.mark.parametrize("progressive", [True, False])
+async def test_a_step_with_a_required_tool_can_read_saved_results(mocker, progressive):
+    from mcp.types import Tool
+
+    mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
+    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", ["graph"])
+    python = chat_graph._mcp_tool_specs([Tool(name="sandbox__run_python", description="", input_schema={})])
+    model = _CallingModel([_LOCKED_TOOL])
+    step = _step("s1", action_kind="tool", required_action=_LOCKED_TOOL)
+    await _run_locked_step(
+        mocker, model, step, progressive=progressive, disclosed_names={_LOCKED_TOOL}, extra_specs=python
+    )
+    assert "sandbox__run_python" in model.offered[0]
 
 
 async def test_a_tool_called_beside_its_skill_waits_for_the_instructions(mocker):
@@ -3453,6 +3490,15 @@ def test_the_synthesis_fallback_shows_evidence_when_the_step_never_summarized():
     assert "CVE-2026-44432 in confidant" in answer
     assert "(no output)" not in answer
     assert "ran out of its token budget" in answer
+
+
+def test_the_synthesis_fallback_says_what_could_not_be_done():
+    plan = [_step("s1", goal="Count the CVEs", status="passed")]
+    results = [{"step_id": "s1", "output": "42 CVEs"}]
+    answer = chat_orchestrator._synthesis_fallback(plan, results, ["send email"])
+    assert answer.startswith("I can't do this part of the request: send email.")
+    assert "42 CVEs" in answer
+    assert "can't do" not in chat_orchestrator._synthesis_fallback(plan, results)
 
 
 def test_the_synthesis_fallback_keeps_a_written_summary_when_there_is_one():

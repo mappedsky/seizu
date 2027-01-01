@@ -808,6 +808,64 @@ async def test_an_oversized_result_is_saved_whole_and_described(saved, text: str
     assert "count the CVEs" in manifest
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["x" * 180_000, "y" * 180_000],
+        [["x" * 180_000], ["y"]],
+        [{f"column_{index}": "v" * 80 for index in range(5_000)}],
+        {f"key_{index}": "漢" * 80 for index in range(5_000)},
+        {"results": [1] * 500, "truncated": True, "truncated_reasons": "r" * 90_000},
+        "漢" * 60_000,
+    ],
+    ids=["long-strings", "long-lists", "many-columns", "many-keys", "long-marker", "text"],
+)
+@pytest.mark.parametrize("limit", [50_000, 2_000, 300])
+async def test_a_receipt_is_never_over_the_limit(saved, mocker, value: Any, limit: int) -> None:
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", limit)
+    text = value if isinstance(value, str) else json.dumps(value)
+    out = await sandbox_module.fit_tool_result(_current_user(), "graph__query", text)
+    assert len(out.encode()) <= limit
+    assert saved.files == {json.loads(out)["saved_to"]: text}
+
+
+def test_a_receipt_counts_the_columns_it_leaves_out(mocker) -> None:
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 5_000)
+    text = json.dumps([{f"column_{index}": "v" * 80 for index in range(500)}])
+    receipt = json.loads(sandbox_module._file_result_receipt("/f.json", text))
+    assert receipt["columns"] and "column_0" in receipt["columns"]
+    assert len(receipt["columns"]) + receipt["columns_not_shown"] == 500
+
+
+async def test_a_lower_chat_limit_holds_for_results_shown_inline(saved, mocker) -> None:
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 1_000)
+    small, large = "x" * 1_000, "x" * 1_500
+    assert await sandbox_module.fit_tool_result(_current_user(), "graph__query", small) == small
+    out = json.loads(await sandbox_module.fit_tool_result(_current_user(), "graph__query", large))
+    assert saved.files == {out["saved_to"]: large}
+    mocker.patch("reporting.settings.CHAT_TOOL_RESULT_MAX_BYTES", 0)
+    assert await sandbox_module.fit_tool_result(_current_user(), "graph__query", large) == large
+
+
+@pytest.mark.parametrize(
+    ("text", "suffix", "reader"),
+    [
+        ("line one\n" * 9_000, ".txt", "open(path).read()"),
+        (json.dumps({"a": "x" * 60_000}), ".json", "json.load(open(path))"),
+    ],
+    ids=["text", "json"],
+)
+async def test_a_receipt_names_a_reader_that_works(saved, tmp_path, text: str, suffix: str, reader: str) -> None:
+    out = json.loads(await sandbox_module.fit_tool_result(_current_user(), "ext__docs__read", text))
+    assert out["saved_to"].endswith(suffix)
+    assert f"({reader} gives" in out["next_step"]
+    path = tmp_path / "result"
+    path.write_text(text)
+    with contextlib.ExitStack() as files:
+        read = eval(reader, {"json": json, "open": lambda name: files.enter_context(open(name)), "path": path})
+    assert read == (text if suffix == ".txt" else json.loads(text))
+
+
 async def test_results_are_saved_once_an_agent_has_been_shown_enough(saved, mocker) -> None:
     mocker.patch("reporting.settings.SANDBOX_INLINE_RESULT_BUDGET_TOKENS", 4_000)
     text = _rows(150)

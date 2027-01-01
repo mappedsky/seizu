@@ -52,6 +52,7 @@ Primary code: `reporting/services/mcp_runtime.py`,
 | [AGT-056](agt/agt-056.md) | Human-input resumes share dispatch, not approval semantics |
 | [AGT-057](agt/agt-057.md) | An elicitation resume offers the finish tool, and never answers with nothing |
 | [AGT-069](agt/agt-069.md) | Skills are the only way to a tool that is not a core one |
+| [AGT-070](agt/agt-070.md) | A plan step can load any skill, whatever its plan names |
 <!-- /decision-index -->
 
 ## Orchestration

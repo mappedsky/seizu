@@ -35,7 +35,7 @@ import logging
 import re
 import uuid
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Literal, cast
@@ -3009,7 +3009,7 @@ async def _run_worker_step(
     disclosed_names = set(disclosed_names or ())
     skill_tools = list(skill_tools or [])
     skill_prompts = list(skill_prompts or [])
-    _always_disclosed_names = mcp_builtins.always_disclosed_tool_names() if progressive else frozenset()
+    _always_disclosed_names = mcp_builtins.always_disclosed_tool_names()
     # What the skills this step names declare they need, listed up front rather
     # than on render -- the tool list heads the provider's cached prefix, so
     # growing it mid-turn invalidates everything behind it. Bounded: see
@@ -3074,14 +3074,12 @@ async def _run_worker_step(
     # renders, the sub-tools stay invisible, and the step produces no findings.
     active_specs = list(specs)
     active_names = {spec.name for spec in active_specs}
-    # Whatever scoping left out, a listed tool that is still locked comes with the
-    # skills that unlock it.
-    for spec in specs:
-        if spec.name in locked_names:
-            loadable = _loadable_skill_specs(spec.name, tool_specs, skill_prompts)
-            if all(skill.name not in active_names for skill in loadable):
-                active_specs.extend(loadable)
-                active_names.update(skill.name for skill in loadable)
+    # Whatever its plan names, a step that acts can load any other skill: the
+    # planner is told to put work needing several in one step (AGT-070).
+    if step.get("action_kind") != "answer":
+        skills = [spec for spec in tool_specs if spec.kind == "skill" and spec.name not in active_names]
+        active_specs.extend(skills)
+        active_names.update(spec.name for spec in skills)
     # Always-disclosed tools (the sandbox, the core graph tools) are
     # present from the first turn of every step, even a single-action one where
     # _step_tool_specs returns only the required spec: a rendered skill may call
@@ -3116,7 +3114,10 @@ async def _run_worker_step(
                 _dependency_context(step, plan, results),
                 conversation_context,
                 load_first=(
-                    [spec.name for spec in active_specs if spec.kind == "skill"]
+                    [
+                        spec.name
+                        for spec in _loadable_skill_specs(str(step["required_action"]), tool_specs, skill_prompts)
+                    ]
                     if step.get("required_action") in locked_names
                     else ()
                 ),
@@ -4149,7 +4150,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
         details = [*details, *cont_details]
         response, output_limit = _append_output_limit_notice(response, "length" if still_truncated else None)
     else:
-        response = _synthesis_fallback(plan, results) if plan else f"I can't do this: {'; '.join(missing)}."
+        response = _synthesis_fallback(plan, results, missing) if plan else f"I can't do this: {'; '.join(missing)}."
 
     run_status = _terminal_status(plan, results, controller)
     budget_snapshot = controller.snapshot() if controller is not None else state.get("budget")
@@ -4426,7 +4427,7 @@ def _missing_abilities_note(missing: list[str], *, ran: bool) -> str:
     )
 
 
-def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> str:
+def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]], missing: Sequence[str] = ()) -> str:
     """The answer when even the final model call could not be made.
 
     Reached when synthesis itself raises ``BudgetExceeded`` -- so by
@@ -4434,6 +4435,9 @@ def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]
     summary. It must therefore show the step's retained evidence rather than
     "(no output)": a run that gathered findings and then ran out of budget owes
     the user those findings, not a denial (AGT-012).
+
+    ``missing`` is what the planner found nothing can do. It comes first, as in a
+    written answer: no step stands for it, so nothing else here would mention it.
     """
     passed = sum(1 for step in plan if step.get("status") == "passed")
     on_budget = any(result.get("budget_exhausted") for result in results)
@@ -4444,8 +4448,9 @@ def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]
         if on_budget
         else "could not produce a final summary"
     )
+    unable = f"I can't do this part of the request: {'; '.join(missing)}.\n\n" if missing else ""
     return (
-        f"I ran a {len(plan)}-step plan ({passed} step(s) verified) but {reason}."
+        f"{unable}I ran a {len(plan)}-step plan ({passed} step(s) verified) but {reason}."
         f" This is unsummarized — treat it as raw findings, not a conclusion:\n\n{context}"
     )
 

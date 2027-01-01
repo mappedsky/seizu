@@ -175,6 +175,61 @@ def _estimate_tokens(text: str) -> int:
     return chat_context.count_tokens(None, text)
 
 
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _inline_byte_limit() -> int:
+    """The most bytes of a result, or of the receipt standing in for it, an agent is shown."""
+    chat_limit = settings.CHAT_TOOL_RESULT_MAX_BYTES
+    # 0 turns the chat limit off, as it does where results are fetched.
+    return min(settings.SANDBOX_MAX_OUTPUT_BYTES, chat_limit) if chat_limit > 0 else settings.SANDBOX_MAX_OUTPUT_BYTES
+
+
+def _fit_receipt(receipt: dict[str, Any], limit: int) -> str:
+    """``receipt`` as JSON of at most ``limit`` bytes, dropping description to fit.
+
+    Columns and keys are dropped from the end, and counted; then whatever else
+    describes the data; then everything but where the file is. That last form is
+    returned whatever its size, as without it the result is lost.
+    """
+
+    def _render() -> str:
+        return json.dumps(receipt, default=str)
+
+    rendered = _render()
+    for field in ("columns", "keys"):
+        entries = receipt.get(field)
+        if len(rendered) <= limit:
+            return rendered
+        if not isinstance(entries, dict):
+            continue
+        receipt[field] = {}
+        receipt[f"{field}_not_shown"] = len(entries)
+        room = limit - len(_render())
+        for shown, (name, described) in enumerate(entries.items(), start=1):
+            # The braces stand for the separator before the next entry.
+            room -= len(json.dumps({name: described}))
+            if room < 0:
+                break
+            receipt[field][name] = described
+            receipt[f"{field}_not_shown"] = len(entries) - shown
+        rendered = _render()
+    for field in ("sample", "head", *_TRUNCATION_FIELDS[1:]):
+        if len(rendered) <= limit:
+            return rendered
+        receipt.pop(field, None)
+        rendered = _render()
+    if len(rendered) <= limit:
+        return rendered
+    kept = ("status", "saved_to", "bytes", "truncated")
+    return json.dumps({field: receipt[field] for field in kept if field in receipt})
+
+
 def _file_result_receipt(path: str, text: str) -> str:
     """Describe a result too large to return, which was written to the sandbox.
 
@@ -182,7 +237,8 @@ def _file_result_receipt(path: str, text: str) -> str:
     read it (SBX-012): columns for rows, an outline for any other JSON object,
     and otherwise the first ``SANDBOX_PREVIEW_MAX_BYTES``. The wording states the
     situation rather than recommending a habit: this result *cannot* be returned,
-    so reading the file is the only way to see it.
+    so reading the file is the only way to see it. Never larger than what an
+    agent may be shown (:func:`_fit_receipt`).
     """
     receipt: dict[str, Any] = {
         "status": "too_large_to_return",
@@ -199,9 +255,13 @@ def _file_result_receipt(path: str, text: str) -> str:
         if columns:
             receipt["columns"] = columns
         else:
-            # Rows that are not objects (scalars, lists): describe them the old
-            # way, since there are no columns to profile.
-            receipt["sample"] = rows[:_RECEIPT_SAMPLE_ROWS]
+            # Rows that are not objects have no columns to profile. A large one is
+            # shown by example: a row can be most of the file.
+            share = max(0, settings.SANDBOX_PREVIEW_MAX_BYTES) // _RECEIPT_SAMPLE_ROWS
+            receipt["sample"] = [
+                row if len(json.dumps(row, default=str)) <= share else _example_of(row)
+                for row in rows[:_RECEIPT_SAMPLE_ROWS]
+            ]
     elif outline := _object_outline(text, max(0, settings.SANDBOX_PREVIEW_MAX_BYTES)):
         receipt["keys"] = outline
     else:
@@ -211,7 +271,9 @@ def _file_result_receipt(path: str, text: str) -> str:
             receipt["head"] = _truncate_bytes(text, head_budget)
     marker = _truncation_marker(text)
     receipt.update(marker)
-    access = "json.load(open(path))"
+    is_json = rows is not None or _is_json(text)
+    access = "json.load(open(path))" if is_json else "open(path).read()"
+    contents = "rows" if rows is not None else "data" if is_json else "text"
     if receipt.get("rows_at"):
         access += f'["{receipt["rows_at"]}"]'
     receipt["next_step"] = (
@@ -222,10 +284,10 @@ def _file_result_receipt(path: str, text: str) -> str:
             else f"The full result is in {path}; "
         )
         + f"only its shape above was returned. Process the file with "
-        f"sandbox__run_python ({access} gives the {'data' if rows is None else 'rows'}). "
+        f"sandbox__run_python ({access} gives the {contents}). "
         "Re-running this call will return this same receipt."
     )
-    return json.dumps(receipt, default=str)
+    return _fit_receipt(receipt, _inline_byte_limit())
 
 
 #: What a result that was cut on the way here says about it (``Truncation.fields``).
@@ -414,24 +476,24 @@ async def fit_tool_result(current_user: CurrentUser | None, tool_name: str, text
     rows = _result_rows(text)
     tokens = _estimate_tokens(text)
     allowance = max(0, settings.SANDBOX_INLINE_RESULT_BUDGET_TOKENS)
-    fits = (
-        (rows is None or len(rows) <= settings.CHAT_TOOL_RESULT_MAX_ROWS)
-        and len(text.encode()) <= settings.SANDBOX_MAX_OUTPUT_BYTES
-        and not (allowance and scope.inline_tokens + tokens > allowance)
+    limit = _inline_byte_limit()
+    fits = (rows is None or len(rows) <= settings.CHAT_TOOL_RESULT_MAX_ROWS) and not (
+        allowance and scope.inline_tokens + tokens > allowance
     )
-    # A result smaller than its own receipt is never worth a file.
-    if fits or len(text) <= _MIN_FILE_RESULT_CHARS:
+    # A result smaller than its own receipt is not worth a file, unless it is over
+    # the byte limit, which always holds.
+    if len(text.encode()) <= limit and (fits or len(text) <= _MIN_FILE_RESULT_CHARS):
         scope.inline_tokens += tokens
         return text
     backend, reason = await _direct_backend()
-    path = _result_path(tool_name, "json")
+    path = _result_path(tool_name, "json" if _is_json(text) else "txt")
     try:
         if backend is None:
             raise RuntimeError(reason)
         await backend.write_file(path, text)
     except Exception:
         logger.warning("sandbox: could not save an oversized %s result", tool_name, exc_info=True)
-        return _truncate_bytes(text, settings.SANDBOX_MAX_OUTPUT_BYTES)
+        return _truncate_bytes(text, limit)
     _record_receipt(path, tool_name, scope.purpose, backend, rows)
     return _file_result_receipt(path, text)
 

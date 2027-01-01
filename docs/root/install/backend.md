@@ -224,7 +224,9 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   * ``none`` — all built-in groups are disabled; only user-defined toolsets are visible.
   * Comma-separated list (e.g. ``graph,reports``) — only the listed groups are enabled.
 
-  Known groups: ``graph``, ``reports``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``roles``.
+  Known groups: ``agent``, ``graph``, ``plugins``, ``reports``, ``roles``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``workflows``.
+
+  The sandbox tools are not affected: chat has them whenever ``SANDBOX_ENABLED`` is on, for users with ``sandbox:delegate``.
 
 * ``MCP_GRAPH_QUERY_REJECT_UNINDEXED``: Reject risky ``graph__query`` execution
   plans before running them and return the retained ``EXPLAIN`` plan; default:
@@ -353,7 +355,7 @@ The sandbox lets the chat agent run Python code, execute shell commands, and rea
 * ``SANDBOX_DOMAIN``: Sandbox service hostname. Empty → E2B cloud. Set to your cluster ingress hostname for self-hosted deployments (e.g. OpenKruise Agents); default: ``""``
 * ``SANDBOX_ALLOW_INTERNET``: Allow sandboxes to make outbound internet connections. Off by default for a hardened posture; enable only when a task legitimately needs network access; default: ``False``
 * ``SANDBOX_TIMEOUT_SECONDS``: Maximum wall-clock seconds for one Python or shell command; default: ``120``
-* ``SANDBOX_MAX_OUTPUT_BYTES``: Largest tool result or command output shown to an agent; anything larger is saved to a file in the sandbox; default: ``50000``
+* ``SANDBOX_MAX_OUTPUT_BYTES``: Largest tool result or command output shown to an agent; anything larger is saved to a file in the sandbox. A lower ``CHAT_TOOL_RESULT_MAX_BYTES`` applies to tool results instead; default: ``50000``
 * ``SANDBOX_LLM_MODEL``: LiteLLM model ID for agents started with ``agent__delegate``. Empty → inherits the worker model, then ``CHAT_LLM_MODEL``; default: ``""``
 
 ### Workflows

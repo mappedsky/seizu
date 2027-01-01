@@ -53,18 +53,20 @@ def _get_allowed() -> set | None:
     """Read MCP_ENABLED_BUILTINS from settings and return the allowed group set.
 
     Returns None when unset/empty (all groups enabled).
-    Returns an empty set when set to the sentinel value "none" (all disabled).
-    Returns a set of group names otherwise.
+    Returns a set of group names otherwise, empty for the sentinel value "none".
+
+    The sandbox group is always in it while the sandbox is on: agents are sent to
+    files there for results too large to show (SBX-016). Who may use it is the
+    ``sandbox:delegate`` permission.
     """
     from reporting import settings
 
     enabled = settings.MCP_ENABLED_BUILTINS
     if not enabled:
         return None
-    normalized = [v.strip().lower() for v in enabled]
-    if normalized == ["none"]:
-        return set()
-    return set(normalized)
+    normalized = {v.strip().lower() for v in enabled}
+    always = {_sandbox.GROUP} if settings.SANDBOX_ENABLED else set()
+    return (set() if normalized == {"none"} else normalized) | always
 
 
 def registered_tool_names() -> frozenset[str]:

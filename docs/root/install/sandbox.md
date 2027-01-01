@@ -37,7 +37,9 @@ Amazon Bedrock AgentCore Runtime.
    that prints the first 10 Fibonacci numbers?"*
 
 Users need the `sandbox:delegate` permission, granted to `seizu-editor` and
-above. In the default unauthenticated dev mode every request has it.
+above. In the default unauthenticated dev mode every request has it. The
+permission is the only control over who gets the sandbox tools:
+`MCP_ENABLED_BUILTINS` does not affect them.
 
 Sandboxes have **no outbound internet** unless you set
 `SANDBOX_ALLOW_INTERNET=true`. Seizu itself needs outbound access to your
@@ -494,7 +496,7 @@ endpoint moves hasn't been tested.
 | `SANDBOX_TIMEOUT_SECONDS` | `120` | Maximum wall-clock time for one Python or shell command. On timeout the command fails and the sandbox survives. |
 | `SANDBOX_SESSION_PERSIST` | `true` | Suspend the sandbox between turns and resume it next turn. `false` destroys it every turn. |
 | `SANDBOX_SESSION_TIMEOUT_SECONDS` | `1800` | How long a running sandbox lasts after its last use; on E2B, up to a quarter less. Keep it well above `SANDBOX_TIMEOUT_SECONDS`. |
-| `SANDBOX_MAX_OUTPUT_BYTES` | `50000` | Largest tool result or command output shown to an agent. Anything larger is saved to a file in the sandbox. |
+| `SANDBOX_MAX_OUTPUT_BYTES` | `50000` | Largest tool result or command output shown to an agent. Anything larger is saved to a file in the sandbox. A lower `CHAT_TOOL_RESULT_MAX_BYTES` applies to tool results instead. |
 | `SANDBOX_PREVIEW_MAX_BYTES` | `2000` | How much of a document's beginning is shown when it is saved to a file. `0` shows none. |
 | `SANDBOX_FILE_RESULT_MAX_ROWS` | `50000` | Row bound for detecting an oversized result and writing it to a file instead of truncating it. |
 | `SANDBOX_FILE_RESULT_MAX_BYTES` | `10000000` | Byte bound for the same. |

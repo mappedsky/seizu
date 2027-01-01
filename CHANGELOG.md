@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first. If chat should use a tool, add it to a skill's `allowed-tools`.
 - **The assistant says at once when it lacks the ability to do something**, instead of looking for another way.
 - **Oversized tool results are saved to the sandbox for every agent**, not only the sandbox agent, when the sandbox is on.
+- **The sandbox tools are available in chat whenever the sandbox is on** (#486), whatever `MCP_ENABLED_BUILTINS` lists.
+  If you left `sandbox` out of it to keep them from chat, remove the `sandbox:delegate` permission from those roles.
 - **Sandbox settings changed** (#486). `SANDBOX_CORE_TOOLS` is now `CHAT_CORE_TOOLS` and applies to every agent; the old
   name is still read. `SANDBOX_TIMEOUT_SECONDS` bounds one command, and the new `CHAT_SUBAGENT_TIMEOUT_SECONDS` (600)
   a whole separate agent. `CHAT_LLM_MAX_AUTO_ACTIONS` is now 50, was 12. `SANDBOX_DIRECT_TOOLS_ENABLED` and

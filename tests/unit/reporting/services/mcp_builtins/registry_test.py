@@ -6,7 +6,13 @@ from unittest.mock import patch
 import pytest
 
 from reporting.authnz.permissions import ALL_PERMISSIONS
-from reporting.services.mcp_builtins import all_group_names, find_builtin, list_builtin_tools
+from reporting.services.mcp_builtins import (
+    all_group_names,
+    always_disclosed_tool_names,
+    find_builtin,
+    list_builtin_groups,
+    list_builtin_tools,
+)
 from reporting.services.mcp_server import _build_mcp_server, _mcp_permissions
 from tests.unit.reporting.services import mcp_dispatch
 
@@ -68,6 +74,20 @@ def test_find_builtin_respects_group_filter():
 def test_list_builtin_tools_none_sentinel_disables_all(sentinel):
     with patch("reporting.settings.MCP_ENABLED_BUILTINS", [sentinel]):
         assert list_builtin_tools() == []
+
+
+@pytest.mark.parametrize("enabled", [["graph"], ["none"]])
+def test_the_sandbox_is_available_whenever_it_is_on(enabled):
+    with patch("reporting.settings.MCP_ENABLED_BUILTINS", enabled):
+        with patch("reporting.settings.SANDBOX_ENABLED", True):
+            assert "sandbox__run_python" in {t.name for t in list_builtin_tools(include_chat_only=True)}
+            assert "sandbox__run_python" in always_disclosed_tool_names()
+            assert find_builtin("sandbox__run_python", include_chat_only=True) is not None
+            # Still never on the MCP endpoint.
+            assert "sandbox" not in {t.group for t in list_builtin_tools()}
+        with patch("reporting.settings.SANDBOX_ENABLED", False):
+            assert "sandbox" not in {g.name for g in list_builtin_groups()}
+            assert find_builtin("sandbox__run_python", include_chat_only=True) is None
 
 
 def test_find_builtin_unknown_name_returns_none():
