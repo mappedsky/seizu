@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The chat assistant does sandbox work itself** (#486). It runs Python and shell commands and queries the graph
+  directly, instead of starting a sandbox agent for each task.
+- **A separate agent is now a full chat agent** (#486). `agent__delegate` replaces `sandbox__delegate`, and works without
+  a sandbox. The agent has the same skills, tools and permissions as the assistant, asks you to approve changes, and
+  reports what it was missing instead of working around it. It cannot start agents of its own. Skills that list
+  `mcp__seizu__sandbox__delegate` keep working; update any that name `sandbox__delegate` in their instructions.
+- **Skills decide which tools the assistant can reach** (#486). With progressive disclosure on, a tool that no enabled
+  skill declares is not available in chat, and disabling a skill takes its tools out of chats that had loaded it. The
+  core graph tools and the sandbox need no skill. A plan step that needs any other tool loads a skill that declares it
+  first. If chat should use a tool, add it to a skill's `allowed-tools`.
+- **The assistant says at once when it lacks the ability to do something**, instead of looking for another way.
+- **Oversized tool results are saved to the sandbox for every agent**, not only the sandbox agent, when the sandbox is on.
+- **`agent__delegate` is in a new `agent` group of `MCP_ENABLED_BUILTINS`** (#486). If you set that variable, add `agent`
+  to let chat start separate agents. Chat uses the sandbox only if the list includes `sandbox`, as before; both are on
+  by default.
+- **Sandbox settings changed** (#486). `SANDBOX_CORE_TOOLS` is now `CHAT_CORE_TOOLS` and applies to every agent; the old
+  name is still read. `SANDBOX_TIMEOUT_SECONDS` bounds one command, and the new `CHAT_SUBAGENT_TIMEOUT_SECONDS` (600)
+  a whole separate agent. `CHAT_LLM_MAX_AUTO_ACTIONS` is now 50, was 12. `SANDBOX_DIRECT_TOOLS_ENABLED` and
+  `SANDBOX_STUCK_REPEAT_LIMIT` are gone.
 - **A chat turn's details are split into Plan, Tool calls and Thinking tabs** (#483). The block opens on the plan, which
   shows every step's state as the turn works, including steps not started yet, and why a step failed. Each step links to
   its own tool calls and thinking, and the block's header gives progress when it is closed.
@@ -39,6 +58,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`MCP_ENABLED_BUILTINS` in `.env` reaches the Docker Compose services.** It was never passed on, so every group stayed
+  enabled. If yours is set, check that the list is what you want before you upgrade.
+- **The seeded `claude-opus` model profile names a model that exists.** Its Haiku model did not, so chats using it never
+  planned. Run `make seed_dashboard` to update it, or change the model in the profile.
+- **Multi-step plans can use every skill.** With more than 30 enabled, the planner was never told about the rest.
 - **Chat sees why a model stopped answering.** The previous `langchain-litellm` dropped the finish reason from streamed
   responses, so an answer cut off at its output limit was recognized only by counting tokens.
 - **Reasoning levels reach newer Claude models as chosen.** At the default output cap, `low` was sent as `high` and every
@@ -51,8 +75,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Chat turns spend less time listing external MCP tools.** One gateway that needed signing in made Seizu list the
   tools of every gateway again each time a turn needed them. Gateways are now asked at the same time, a failing one is
   asked once per stage of a turn, and planning no longer lists everything twice.
-- **Chat no longer gets stuck delegating a change that needs your approval.** The sandbox agent cannot ask for approval,
-  so it could work for minutes without making the change. The assistant now makes that call itself and asks you.
+- **A long chat turn no longer loses its E2B sandbox part way.** `SANDBOX_SESSION_TIMEOUT_SECONDS` now counts from the
+  sandbox's last use, not from when it opened. Keep it well above `SANDBOX_TIMEOUT_SECONDS`.
+- **A chat turn no longer ends with a blank answer** when the model's last reply is only whitespace. It is asked once
+  more, and otherwise the turn says what ran.
 - **Chat answers show when they finished, not when they began** (#476). An answer still being written shows no time.
 - **`MCP_EXTERNAL_DISCOVERY_TTL_SECONDS` reaches the containers** when it is set in `.env` for the Compose stack.
 

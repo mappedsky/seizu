@@ -40,7 +40,7 @@ from reporting.services import (
     reporting_neo4j,
     telemetry,
 )
-from reporting.services.mcp_builtins import find_builtin, list_builtin_tools
+from reporting.services.mcp_builtins import find_builtin, list_builtin_tools, sandbox_available
 from reporting.services.mcp_builtins.base import BuiltinTool
 from reporting.services.payload_bounds import json_size_bytes, largest_prefix_within_bytes
 from reporting.services.plugin_packages import SEIZU_MCP_SERVER_NAME, mcp_tool_ref
@@ -219,7 +219,7 @@ def _is_chat_safe_builtin(builtin: BuiltinTool) -> bool:
     if builtin.confirmation is not None:
         return True
     # Explicit exceptions are rare and must be documented on the tool
-    # registration. Today: the sandbox delegation tool, plus reports__create,
+    # registration. Today: the agent and sandbox tools, plus reports__create,
     # which produces a private report except when it files into a space -- that
     # case is caught by its resolver above.
     if builtin.chat_safe_without_confirmation:
@@ -320,23 +320,6 @@ def _validate_arguments(input_schema: dict[str, Any], args: dict[str, Any]) -> N
         raise _ToolFailure({"error": "Tool is misconfigured: its input schema is not valid JSON Schema"}) from exc
 
 
-def _builtin_always_needs_approval(builtin: BuiltinTool) -> bool:
-    return builtin.confirmation is not None and not builtin.chat_safe_without_confirmation
-
-
-def always_needs_approval(tool: Tool) -> bool:
-    """Whether every chat call of a listed tool waits for the user's approval.
-
-    The same rule ``list_tools_for_user(exclude_confirmation_gated=True)`` drops
-    tools by, for a caller that already holds the listing.
-    """
-    if builtin := find_builtin(tool.name, include_chat_only=True):
-        return _builtin_always_needs_approval(builtin)
-    if external := external_mcp.parse_namespaced_tool_name(tool.name):
-        return external_mcp.tool_requires_confirmation(*external, tool.annotations)
-    return False
-
-
 async def list_tools_for_user(
     current_user: CurrentUser | None,
     *,
@@ -344,19 +327,8 @@ async def list_tools_for_user(
     permissions: frozenset[str] | None = None,
     chat_safe_only: bool = False,
     include_chat_only: bool = False,
-    exclude_confirmation_gated: bool = False,
 ) -> list[Tool]:
-    """List the tools a user may call.
-
-    ``exclude_confirmation_gated`` drops only built-ins that carry a confirmation
-    resolver — i.e. mutating tools whose safety depends on a human approving them.
-    It is for autonomous callers that cannot drive the confirmation round-trip
-    (the sandbox subagent), so they get read-only built-ins, the explicit
-    no-confirmation exceptions, and all user-defined tools (which have no
-    confirmation gate today), but never a tool that would execute ungated. It is a
-    per-tool flag check, not a blanket category exclusion: if user-defined tools
-    ever gain a confirmation gate, they fall under the same filter automatically.
-    """
+    """List the tools a user may call."""
     perms = _permissions(current_user, permissions)
     if gate_permission and gate_permission.value not in perms:
         return []
@@ -364,14 +336,6 @@ async def list_tools_for_user(
     tools: list[Tool] = []
     for builtin in list_builtin_tools(include_chat_only=include_chat_only):
         if chat_safe_only and not _is_chat_safe_builtin(builtin):
-            continue
-        # A tool carrying both a resolver and the no-confirmation exception is
-        # gated only for some argument shapes (reports__create gates on filing
-        # into a space). It stays listed: the call-time gate below still refuses
-        # the gated shape, so excluding the tool entirely would cost the safe
-        # shape for nothing. A tool gated for every call (reports__clone) has no
-        # such flag and is dropped here, since none of its calls could proceed.
-        if exclude_confirmation_gated and _builtin_always_needs_approval(builtin):
             continue
         if missing_permissions(builtin.required_permissions, perms):
             continue
@@ -401,12 +365,7 @@ async def list_tools_for_user(
     # Seizu's own MCP endpoint. Keep them on the chat-safe path so an MCP client
     # connecting to Seizu does not unexpectedly inherit a second trust domain.
     if chat_safe_only:
-        tools.extend(
-            await external_mcp.list_tools_for_user(
-                current_user,
-                exclude_confirmation_gated=exclude_confirmation_gated,
-            )
-        )
+        tools.extend(await external_mcp.list_tools_for_user(current_user))
 
     return tools
 
@@ -491,7 +450,7 @@ async def call_tool_for_chat(
     approval and requires ``chat:bypass_permissions``.
 
     ``include_chat_only`` exposes tools marked ``chat_only=True`` (e.g.
-    ``sandbox__delegate``) that are invisible on the MCP server endpoint.
+    ``agent__delegate``) that are invisible on the MCP server endpoint.
     """
     content, blocked, _is_error = await _guarded(
         name,
@@ -1038,6 +997,10 @@ async def list_prompts_for_user(
     return prompts
 
 
+#: Tools published packages may still declare by an earlier name.
+_RENAMED_TOOLS = {"sandbox__delegate": "agent__delegate"}
+
+
 def _resolve_plugin_allowed_tools(skill: Any, available: set[str]) -> tuple[list[str], list[str]]:
     """Resolve Seizu-recognized allowed-tools entries as required dependencies.
 
@@ -1062,6 +1025,7 @@ def _resolve_plugin_allowed_tools(skill: Any, available: set[str]) -> tuple[list
         if server_name == SEIZU_MCP_SERVER_NAME:
             # Seizu named as a server like any other, so one package says what
             # it needs in one vocabulary wherever it is installed (AGT-042).
+            remote_tool = _RENAMED_TOOLS.get(remote_tool, remote_tool)
             if remote_tool in available:
                 resolved.append(remote_tool)
             else:
@@ -1221,11 +1185,7 @@ async def _get_prompt_core(
             # whole guard: a scripted skill loaded by someone holding
             # `sandbox:delegate` is materialized, opening the sandbox if that is
             # what it takes, because its instructions address that path (SBX-018).
-            if (
-                gate_permission == Permission.CHAT_SKILLS_CALL
-                and plugin_skill.has_scripts
-                and Permission.SANDBOX_DELEGATE.value in perms
-            ):
+            if gate_permission == Permission.CHAT_SKILLS_CALL and plugin_skill.has_scripts and sandbox_available(perms):
                 from reporting.services.mcp_builtins.sandbox import materialize_plugin_skill
 
                 local_path = await materialize_plugin_skill(plugin_skill)
@@ -1241,7 +1201,8 @@ async def _get_prompt_core(
                 messages=[PromptMessage(role="user", content=TextContent(type="text", text=part)) for part in texts],
             ),
             None,
-            tuple(tools_required),
+            # Without its instructions, the skill unlocks nothing (AGT-069).
+            tuple(tools_required) if rendered is not None else (),
         )
     except Exception:
         logger.exception("Failed to render MCP prompt %s", name)
@@ -1530,6 +1491,12 @@ def _bounded_text_response(
     if keep <= 0:
         return _emit(_byte_limit_error(max_bytes))
     return _emit(render_shed(capped[:keep]))
+
+
+def bounded_text(payload: Any, *, max_rows: int, max_bytes: int, collection_key: str | None) -> str:
+    """``payload`` as JSON cut to these limits, marked as truncated when it is."""
+    response = _bounded_text_response(payload, max_rows=max_rows, max_bytes=max_bytes, collection_key=collection_key)
+    return response[0].text
 
 
 def _prior_truncation(payload: Any) -> list[str]:

@@ -35,6 +35,7 @@ import logging
 import re
 import uuid
 from collections import deque
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, Literal, cast
@@ -51,6 +52,7 @@ from reporting.services import (
     chat_budget,
     chat_context,
     chat_graph,
+    chat_subagent,
     episodic_memory,
     external_mcp,
     mcp_builtins,
@@ -103,6 +105,8 @@ from reporting.services.chat_graph import (
     get_chat_model,
 )
 from reporting.services.chat_messages import MessageTag, has_tag, message_text
+from reporting.services.mcp_builtins import sandbox as sandbox_tools
+from reporting.services.mcp_builtins.agent import DELEGATE_TOOL
 from reporting.services.mcp_runtime import ChatBlockReason
 from reporting.services.untrusted import (
     fence_overhead,
@@ -208,7 +212,22 @@ class _Plan(BaseModel):
     the planner. Validated on the way in by :func:`_plan_problems` (AGT-020).
     """
 
-    steps: list[_PlannedStep] = Field(default_factory=list)
+    # First, so that it is settled before any step is written.
+    missing_abilities: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Each action or source of data the request needs that no listed skill or tool provides, in a few plain"
+            " words, e.g. 'send email'. Empty when everything can be done, or when the user already knows and asked"
+            " for the rest."
+        ),
+    )
+    steps: list[_PlannedStep] = Field(
+        default_factory=list,
+        description=(
+            "Empty when an ability is missing and the rest of the request mainly prepares for it: the user is told at"
+            " once and can ask for the rest."
+        ),
+    )
 
 
 class _MapItems(BaseModel):
@@ -263,10 +282,16 @@ _PLANNER_PROMPT = (
     " parallel. Mark each step priority as required, supporting, or optional,"
     " and complexity as small, medium, or large. Do not invent tools or mark a"
     " live-data step as answer."
-    " A sandbox delegation cannot call a tool that needs the user's approval,"
-    " which is most that create, change or delete something. Never plan such a"
-    " change as a sandbox__delegate step: use the tool that makes it as the"
-    " step's required_action.\n"
+    " A step that creates, changes or deletes something needs the skill or tool"
+    " that does it as its required_action.\n"
+    "**Settle what cannot be done first.** An action or source of data with no"
+    " listed skill or tool is a missing ability: name it in missing_abilities, and"
+    " never plan a step that tries it another way, prepares for it or reports that"
+    " it is missing. Then plan the rest only if the user would want it without the"
+    " missing part. Looking up what a ticket, message or change should contain is"
+    " preparation for it: when that is all that remains, return no steps, so the"
+    " user is told now rather than after the work. Questions the graph can answer"
+    " are never a missing ability.\n"
     "**Fetching many things is one step; investigating each of them is a mapped"
     " step. Decide which before you write either.**\n"
     "- When the per-item work is the same query or tool call with a different"
@@ -325,8 +350,8 @@ _PLANNER_PROMPT = (
     " identifies missing evidence. Use an available tool or skill to gather that"
     " evidence. For iterative graph investigations such as attack-path or"
     " internet-exposure analysis, use a graph tool directly when one call is"
-    " sufficient, or sandbox delegation when exploration and multiple queries"
-    " are needed. If no available action can obtain the missing evidence, plan an"
+    " sufficient, and a step with no required_action when exploration and multiple"
+    " queries are needed. If no available action can obtain the missing evidence, plan an"
     " answer step that explicitly reports the limitation instead of presenting an"
     " inference as a determination."
 )
@@ -379,6 +404,9 @@ def _worker_system_prompt() -> str:
         " does not end the step, and what you pass is all that survives it. So"
         " never pass an announcement or preamble (e.g. 'All data collected, now"
         " delivering the summary') — pass the complete findings themselves."
+        " When the step needs an ability you do not have, end it now: call"
+        f" `{_STEP_RESULT_TOOL_NAME}` naming what is missing in `missing`, with whatever you"
+        " already found as the result."
     )
 
 
@@ -390,6 +418,11 @@ def _step_contract(step: dict[str, Any]) -> str:
     data said, and can carry that data's text with them.
     """
     parts: list[str] = []
+    if step.get("handed_over"):
+        parts.append(
+            "The agent that gave you this task already knows the following.\n"
+            + fenced_within(str(step["handed_over"]), len(str(step["handed_over"])) + fence_overhead())
+        )
     if step.get("map_item"):
         parts.append(
             f"This step covers exactly one item: {_truncate_text(str(step['map_item']), 200)}."
@@ -451,11 +484,21 @@ def _planner_user_message(user_text: str, conversation_context: str) -> str:
     )
 
 
-def _worker_user_message(step: dict[str, Any], dependency_context: str, conversation_context: str = "") -> str:
+def _worker_user_message(
+    step: dict[str, Any],
+    dependency_context: str,
+    conversation_context: str = "",
+    load_first: Iterable[str] = (),
+) -> str:
     parts = [f"Complete this step: {step.get('goal', '')}"]
     contract = _step_contract(step)
     if contract:
         parts.append(f"\n{contract}")
+    if skills := ", ".join(f"`{name}`" for name in load_first):
+        parts.append(
+            f"\n`{step.get('required_action')}` is refused until you load a skill that declares it: {skills}."
+            " Load the one that fits this step first, then follow its instructions."
+        )
     if conversation_context:
         parts.append(
             "\nEarlier conversation, provided only so you can resolve references in the step goal."
@@ -726,9 +769,8 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     skills = await _list_chat_prompts(current_user)
     # Under progressive disclosure the planner sees skills and always-disclosed
     # tools (tools the model can always reach without a skill unlock, e.g.
-    # sandbox__delegate) so it can plan their use from the start.
+    # sandbox__run_python) so it can plan their use from the start.
     available_tools_for_capability: list[chat_graph.Tool] = []
-    approval_tools: list[str] = []
     if settings.CHAT_LLM_PROGRESSIVE_DISCLOSURE:
         capability_tools = None
         # Plus whatever earlier turns unlocked. A tool a skill disclosed on a
@@ -738,15 +780,14 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
         # either plans around it or names it from memory without knowing it is
         # real.
         _visible_names = mcp_builtins.always_disclosed_tool_names() | set(state.get("disclosed_tools") or [])
-        _all_tools = await _list_chat_tools(current_user)
+        _all_tools = [
+            t
+            for t in chat_graph.reachable_tools(await _list_chat_tools(current_user), skills)
+            if t.name != DELEGATE_TOOL
+        ]
         available_tools_for_capability = [t for t in _all_tools if t.name in _visible_names]
-        # Names only: enough to plan the change as that tool, which discloses it
-        # to the step (SBX-023, AGT-002).
-        approval_tools = sorted(
-            t.name for t in _all_tools if t.name not in _visible_names and mcp_runtime.always_needs_approval(t)
-        )
     else:
-        capability_tools = await _list_chat_tools(current_user)
+        capability_tools = [t for t in await _list_chat_tools(current_user) if t.name != DELEGATE_TOOL]
     capability = build_capability_context(
         skills,
         capability_tools,
@@ -757,11 +798,6 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
         for_planner=True,
     )
     planner_system = f"{_PLANNER_PROMPT}\n\n{capability}" if capability else _PLANNER_PROMPT
-    if approval_tools:
-        planner_system += (
-            "\n\nTools that need the user's approval, listed by name only. A step may use one as its"
-            f" required_action: {', '.join(approval_tools)}"
-        )
     # The planner is where a re-fetch becomes a step, so it is the earliest
     # point at which knowing the data already exists changes anything. It runs
     # in its own node with no ambient ledger, so this reads the thread's stored
@@ -790,8 +826,10 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
 
     run_errors: list[str] = []
     planned: list[_PlannedStep] = []
+    missing: list[str] = []
     try:
         plan_result = await _invoke_planner(planner_messages, config, writer)
+        missing = _missing_abilities(plan_result)
         planned, truncation_notes = _truncate_plan(plan_result.steps)
         run_errors.extend(truncation_notes)
     except BudgetExceeded as exc:
@@ -805,9 +843,20 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
 
     problems = _plan_problems(planned)
     if planned and problems:
-        planned, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        planned, still_missing, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        missing = still_missing or missing
         run_errors.extend(replan_errors)
 
+    if missing and not planned:
+        # Nothing worth running without them: straight to telling the user.
+        return {
+            "plan": [],
+            "step_results": [],
+            "missing_abilities": missing,
+            "iteration": 0,
+            "run_errors": run_errors,
+            **_budget_state(config),
+        }
     if not planned:
         # Fall back to a single step so the orchestrated path still answers.
         planned = [_PlannedStep(id="s1", goal=user_text, success_criteria="Answers the user's request.")]
@@ -822,10 +871,15 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     return {
         "plan": plan,
         "step_results": [],
+        "missing_abilities": missing,
         "iteration": 0,
         "run_errors": run_errors,
         **_budget_state(config),
     }
+
+
+def route_from_planner(state: ChatState) -> str:
+    return "dispatcher" if state.get("plan") else "synthesizer"
 
 
 async def _invoke_planner(messages: list[BaseMessage], config: RunnableConfig, writer: Any = None) -> _Plan:
@@ -953,17 +1007,23 @@ def _replan_message(planned: list[_PlannedStep], problems: list[str]) -> str:
     )
 
 
+def _missing_abilities(plan: _Plan) -> list[str]:
+    return [_truncate_text(name.strip(), 200) for name in plan.missing_abilities if name.strip()][:10]
+
+
 async def _replan_invalid_graph(
     planned: list[_PlannedStep],
     problems: list[str],
     planner_messages: list[BaseMessage],
     config: RunnableConfig,
-) -> tuple[list[_PlannedStep], list[str]]:
+) -> tuple[list[_PlannedStep], list[str], list[str]]:
     """Ask once for a valid graph, and report whichever way it goes.
 
-    Returns the steps to use and the diagnostics for ``run_errors``. Exactly one
-    retry; if it is also invalid its steps are kept anyway and :func:`_init_plan`
-    repairs them, rather than falling back to a single step (AGT-020).
+    Returns the steps to use, the abilities the new plan says are missing, and
+    the diagnostics for ``run_errors``. No steps means there is nothing worth
+    doing without those abilities. Exactly one retry; if it is also invalid its
+    steps are kept anyway and :func:`_init_plan` repairs them, rather than
+    falling back to a single step (AGT-020).
     """
     first = "The planner returned an invalid dependency graph: " + "; ".join(problems)
     logger.warning("chat planner: invalid plan graph, replanning once (%s)", "; ".join(problems))
@@ -975,21 +1035,32 @@ async def _replan_invalid_graph(
         controller = _budget_controller(config)
         if controller is not None:
             controller.begin_finalization(str(exc))
-        return planned, [f"{first}. Replanning was not possible: {exc}. The graph was repaired instead."]
+        return planned, [], [f"{first}. Replanning was not possible: {exc}. The graph was repaired instead."]
     except Exception as exc:
         logger.warning("chat planner: replanning after an invalid graph failed", exc_info=True)
-        return planned, [f"{first}. Replanning failed: {_safe_exception_text(exc)}. The graph was repaired instead."]
+        return (
+            planned,
+            [],
+            [f"{first}. Replanning failed: {_safe_exception_text(exc)}. The graph was repaired instead."],
+        )
 
     retried, notes = _truncate_plan(retry.steps)
-    if not retried:
-        return planned, [f"{first}. Replanning returned no steps. The graph was repaired instead.", *notes]
+    missing = _missing_abilities(retry)
+    if not retried and not missing:
+        return planned, [], [f"{first}. Replanning returned no steps. The graph was repaired instead.", *notes]
     remaining = _plan_problems(retried)
     if remaining:
-        return retried, [
-            f"{first}. The replanned graph was also invalid: " + "; ".join(remaining) + ". It was repaired instead.",
-            *notes,
-        ]
-    return retried, [f"{first}. It was replanned.", *notes]
+        return (
+            retried,
+            missing,
+            [
+                f"{first}. The replanned graph was also invalid: "
+                + "; ".join(remaining)
+                + ". It was repaired instead.",
+                *notes,
+            ],
+        )
+    return retried, missing, [f"{first}. It was replanned.", *notes]
 
 
 def _closing_summary_ids(ids: list[str], planned: list["_PlannedStep"], edges: dict[str, list[str]]) -> set[str]:
@@ -1766,6 +1837,8 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
     # plan pauses (rather than verifying/retrying) until the user approves.
     merged_by_id = {result["step_id"]: result for result in merged}
     for step in batch:
+        if merged_by_id.get(step["id"], {}).get("no_retry"):
+            step["no_retry"] = True
         if merged_by_id.get(step["id"], {}).get("awaiting_confirmation") or merged_by_id.get(step["id"], {}).get(
             "awaiting_elicitation"
         ):
@@ -2050,7 +2123,7 @@ async def _seed_shared_schema(current_user: CurrentUser | None, batch_size: int)
     it themselves, exactly as they did before -- so nothing here is a reason to
     fail one.
     """
-    if batch_size < 2 or not settings.SANDBOX_ENABLED:
+    if batch_size < 2 or not mcp_builtins.sandbox_available():
         # One step has no sibling to share with, and its own delegations already
         # carry the file to each other through the episode log.
         return
@@ -2106,9 +2179,9 @@ async def _shared_sandbox_id(config: RunnableConfig) -> str:
 
     Returns ``""`` when sandboxing is off or the sandbox cannot be opened; the
     steps then run without one, which is the same position an in-process step is
-    in when ``SANDBOX_ENABLED`` is false.
+    in when chat has no sandbox.
     """
-    if not settings.SANDBOX_ENABLED:
+    if not mcp_builtins.sandbox_available():
         return ""
     session = sandbox_session.current_sandbox_session()
     if session is None:
@@ -2634,7 +2707,11 @@ async def _worker_tool_specs(
     covers every consumer.
     """
     skills = await _list_chat_prompts(current_user)
-    tools = await _list_chat_tools(current_user)
+    tools = [
+        tool
+        for tool in chat_graph.reachable_tools(await _list_chat_tools(current_user), skills)
+        if tool.name != DELEGATE_TOOL
+    ]
     return [*_skill_tool_specs(skills), *_mcp_tool_specs(tools)], tools, skills
 
 
@@ -2827,6 +2904,11 @@ def _step_thresholds(
     )
 
 
+#: Refusals that say something about one call, not about the step: the user has
+#: nothing to decide, so the worker carries on without it.
+_UNAVAILABLE_BLOCKS = frozenset({ChatBlockReason.NOT_AVAILABLE, ChatBlockReason.PERMISSION_DENIED})
+
+
 async def _run_worker_step_with_session(step: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     """Run a step and release its budget scope however the step ends.
 
@@ -2846,6 +2928,7 @@ async def _run_worker_step_with_session(step: dict[str, Any], **kwargs: Any) -> 
         with telemetry.skill_scope(skill_id=skill_id, skill_name=skill_name, skill_version=skill_version):
             with telemetry.span("chat step", step_id=str(step.get("id", ""))) as current:
                 result = await _run_worker_step(step, **kwargs)
+                await sandbox_tools.release_agent_scope()
                 telemetry.set_attributes(
                     current,
                     **telemetry.current_skill_attributes(),
@@ -2900,12 +2983,15 @@ async def _run_worker_step(
     skill_prompts: list[chat_graph.Prompt] | None = None,
     thresholds: _StepThresholds | None = None,
     summary_model: Any = None,
+    phase_suffix: str = "",
+    confirmation_batch_id: str | None = None,
 ) -> dict[str, Any]:
     """Run one plan step as an isolated sub-agent; return its result dict.
 
     ``tool_specs`` is the full universe of skills + tools; under progressive
     disclosure only skills and already-``disclosed_names`` tools are callable at
-    the start, with the rest unlocked when a rendered skill declares them.
+    the start, with the rest unlocked when a rendered skill declares them. A tool
+    the plan names may be listed before that, and is refused until then.
 
     ``summary_model`` runs the summary passes, which do a different job from the
     step's own loop and may carry a different reasoning budget (AGT-019). It is
@@ -2918,8 +3004,18 @@ async def _run_worker_step(
     of a live run ledger (AGT-018): dividing the grant again by the outstanding
     steps of a plan it is only carrying for dependency context would give it a
     fraction of what was already allocated to it.
+
+    ``phase_suffix`` tells a sub-agent's calls apart from a plan step's in the
+    ledger, and ``confirmation_batch_id`` puts the approvals it raises in its
+    caller's batch (:mod:`reporting.services.chat_subagent`).
     """
     step_id = str(step["id"])
+    # A step is somebody else's sub-agent, so it starts none of its own (AGT-068).
+    chat_subagent.forbid_subagents()
+    # Unique per attempt, not per step: ids repeat from one turn to the next.
+    sandbox_tools.begin_agent_scope(
+        f"{step_id}-{uuid.uuid4().hex[:8]}", purpose=_truncate_text(str(step.get("goal") or ""), 300)
+    )
     summary_model = summary_model if summary_model is not None else model
     # One log per step. Scoped by construction: parallel steps get independent
     # logs because asyncio.gather copies the context per task, while tool calls
@@ -2931,10 +3027,10 @@ async def _run_worker_step(
     disclosed_names = set(disclosed_names or ())
     skill_tools = list(skill_tools or [])
     skill_prompts = list(skill_prompts or [])
-    _always_disclosed_names = mcp_builtins.always_disclosed_tool_names() if progressive else frozenset()
-    # What the listed skills declare they need, honoured up front rather than on
-    # render -- the tool list heads the provider's cached prefix, so unlocking
-    # mid-turn invalidates everything behind it. Bounded: see
+    _always_disclosed_names = mcp_builtins.always_disclosed_tool_names()
+    # What the skills this step names declare they need, listed up front rather
+    # than on render -- the tool list heads the provider's cached prefix, so
+    # growing it mid-turn invalidates everything behind it. Bounded: see
     # chat_graph.skill_declared_tool_names.
     skill_names = (
         chat_graph.skill_declared_tool_names(
@@ -2943,37 +3039,31 @@ async def _run_worker_step(
         if progressive
         else set()
     )
-    disclosed_names |= skill_names
+    # Listed for the model, but refused until a skill that declares them is loaded
+    # (AGT-069).
+    locked_names = skill_names - disclosed_names - _always_disclosed_names
     available_pool = (
         tool_specs
         if not progressive
         else [
             spec
             for spec in tool_specs
-            if spec.kind == "skill" or spec.name in disclosed_names or spec.name in _always_disclosed_names
+            if spec.kind == "skill" or spec.name in disclosed_names | skill_names | _always_disclosed_names
         ]
     )
-    # A step whose required action exists but has not been disclosed gets it
-    # disclosed, rather than being refused. Progressive disclosure decides what
-    # a model is *shown*, not what it may call -- RBAC decides that, and
-    # `tool_specs` is already filtered to what this user may call in chat. So
-    # refusing here loses the step for no security gain, and the planner has
-    # every reason to name such a tool: it reads the conversation's session
-    # memory, where a tool an earlier turn actually used is recorded by name,
-    # including tools a sandbox sub-agent called (its pool is the whole
-    # chat-safe set, never the disclosure subset). Observed as steps blocked on
-    # `Required tool action cve_analysis__get_recent_cves is not available`
-    # for a tool the previous turn had just used successfully.
-    late_disclosed: set[str] = set()
+    # A required tool nothing has unlocked is listed the same way, or absent when
+    # no skill this step can load declares it (AGT-002).
     if progressive:
         required_spec = _required_action_spec(tool_specs, step)
-        if required_spec is not None and all(spec.name != required_spec.name for spec in available_pool):
-            available_pool = [*available_pool, required_spec]
-            disclosed_names.add(required_spec.name)
-            late_disclosed.add(required_spec.name)
-            logger.info(
-                "chat orchestrator: disclosing %s for step %s (required by the plan)", required_spec.name, step_id
-            )
+        if (
+            required_spec is not None
+            and required_spec.kind == "tool"
+            and required_spec.name not in disclosed_names | _always_disclosed_names
+        ):
+            available_pool = [spec for spec in available_pool if spec.name != required_spec.name]
+            if _loadable_skill_specs(required_spec.name, tool_specs, skill_prompts):
+                available_pool.append(required_spec)
+                locked_names.add(required_spec.name)
     specs, contract_error = _step_tool_specs(available_pool, step)
     if contract_error:
         contract_result = _step_contract_error_result(step, contract_error)
@@ -3002,31 +3092,25 @@ async def _run_worker_step(
     # renders, the sub-tools stay invisible, and the step produces no findings.
     active_specs = list(specs)
     active_names = {spec.name for spec in active_specs}
-    # Always-disclosed tools (e.g. sandbox__delegate) must be present from the
-    # first turn of every worker step, even for single-action skill steps where
-    # _step_tool_specs only returns the required spec.  Without this, a skill
-    # that renders "call sandbox__delegate" would do so with sandbox__delegate
-    # absent from the model's tool list — the model produces text instead of a
-    # tool call and the step fails.
-    for spec in available_pool:
-        if spec.name in _always_disclosed_names and spec.name not in active_names:
-            active_specs.append(spec)
-            active_names.add(spec.name)
+    # Whatever its plan names, a step that acts can load any other skill: the
+    # planner is told to put work needing several in one step (AGT-070).
+    if step.get("action_kind") != "answer":
+        skills = [spec for spec in tool_specs if spec.kind == "skill" and spec.name not in active_names]
+        active_specs.extend(skills)
+        active_names.update(spec.name for spec in skills)
+        # Always-disclosed tools (the sandbox, the core graph tools) are present
+        # from the first turn, even in a single-action step where _step_tool_specs
+        # returns only the required spec: a rendered skill may call for any of them.
+        core = [s for s in available_pool if s.name in _always_disclosed_names and s.name not in active_names]
+        active_specs.extend(core)
+        active_names.update(spec.name for spec in core)
     # The sentinel is how a step ends, so no scoping rule may remove it: not
     # progressive disclosure, not a single-action contract, not an answer-only
     # step (which otherwise binds no tools at all).
     active_specs.append(STEP_RESULT_TOOL.spec)
     active_names.add(_STEP_RESULT_TOOL_NAME)
-    # Seeded with anything disclosed above to satisfy the plan's contract, so a
-    # tool the plan needed stays disclosed for the steps that depend on this one
-    # and for later turns -- the same carry a rendered skill's tools get.
-    newly_disclosed_names: set[str] = set(late_disclosed)
+    newly_disclosed_names: set[str] = set()
     available = _with_provider_tool_names(active_specs)
-    # What this step may reach is what a sub-agent it spawns may reach. Set per
-    # step (each gather task has its own context copy), so a parallel step's
-    # disclosure never widens this one's.
-    chat_graph.set_disclosed_tools(active_names if progressive else {spec.name for spec in tool_specs})
-    chat_graph.set_available_skills(skill_prompts if progressive else ())
     system_prompt = _worker_system_prompt()
     # The worker decides whether to delegate, so it is the one that has to know
     # the data is already on disk; telling only the sub-agent leaves the
@@ -3034,13 +3118,27 @@ async def _run_worker_step(
     # system prompt: it changes every turn, and a changing prefix costs the
     # provider's cache for everything after it.
     session = sandbox_session.current_sandbox_session()
-    worker_digest = episodic_memory.session_digest(
+    worker_digest = str(step.get("recall") or "") or episodic_memory.session_digest(
         episodic_memory.current_session_ledger(),
         sandbox_id=session.expected_sandbox_id if session is not None else "",
     )
 
     messages: list[BaseMessage] = [
-        HumanMessage(content=_worker_user_message(step, _dependency_context(step, plan, results), conversation_context))
+        HumanMessage(
+            content=_worker_user_message(
+                step,
+                _dependency_context(step, plan, results),
+                conversation_context,
+                load_first=(
+                    [
+                        spec.name
+                        for spec in _loadable_skill_specs(str(step["required_action"]), tool_specs, skill_prompts)
+                    ]
+                    if step.get("required_action") in locked_names
+                    else ()
+                ),
+            )
+        )
     ]
     if worker_digest:
         messages.append(chat_graph.session_memory_message(worker_digest))
@@ -3068,6 +3166,8 @@ async def _run_worker_step(
     # step result so a reloaded orchestrator turn replays the same nested trace it
     # showed live — not just tool names.
     tool_details: list[dict[str, Any]] = []
+    missing = ""
+    blocked_content = ""
     confirmation_blocked: list[ToolCallResult] = []
     elicitation_blocked: list[ToolCallResult] = []
     required_action = str(step.get("required_action") or "")
@@ -3171,7 +3271,7 @@ async def _run_worker_step(
                 # accepts, since asking above a provider's ceiling is refused
                 # outright rather than quietly reduced.
                 max_output_tokens=chat_context.max_output_tokens(model),
-                phase=f"worker:{step_id}",
+                phase=f"worker:{step_id}{phase_suffix}",
             )
         except BudgetExceeded as exc:
             budget_exhausted = True
@@ -3212,6 +3312,7 @@ async def _run_worker_step(
                 messages = [*messages, HumanMessage(content=_worker_result_truncated_message())]
                 continue
             output_text = submitted_text
+            missing = STEP_RESULT_TOOL.result_text(submitted, "missing")
             break
         if not requested:
             # Protocol violation: no valid tool call and no submission, so the
@@ -3228,7 +3329,13 @@ async def _run_worker_step(
                 messages = [
                     *messages,
                     *([AIMessage(content=narration)] if narration else []),
-                    HumanMessage(content=_worker_finalize_violation_message()),
+                    HumanMessage(
+                        content=chat_graph.load_skill_first_message(
+                            {str(call.get("name")) for call in ai_message.tool_calls or []} - active_names,
+                            [prompt for prompt in skill_prompts if prompt.name in active_names],
+                        )
+                        or _worker_finalize_violation_message()
+                    ),
                 ]
                 continue
             # Retries spent. Fall back to reading the text as the result rather
@@ -3247,13 +3354,32 @@ async def _run_worker_step(
         # single nested ``subagent`` entry, just like the single-agent path.
         child_details: dict[str, list[dict[str, Any]]] = {}
         _child_detail_event_accumulator.set(child_details)
-        batch_results = await _run_tool_call_batch(
-            batch,
-            current_user,
-            session_key=session_key,
-            batch_id=_confirmation_batch_id_for_requests(batch),
-            **batch_kwargs,
+        locked_results = {
+            request.id: ToolCallResult(
+                request,
+                chat_graph.load_skill_first_message(
+                    {request.name}, [prompt for prompt in skill_prompts if prompt.name in active_names]
+                ),
+                blocked=ChatBlockReason.NOT_AVAILABLE,
+            )
+            for request in batch
+            if request.name in locked_names
+        }
+        runnable = [request for request in batch if request.id not in locked_results]
+        ran = (
+            await _run_tool_call_batch(
+                runnable,
+                current_user,
+                session_key=session_key,
+                batch_id=confirmation_batch_id or _confirmation_batch_id_for_requests(runnable),
+                **batch_kwargs,
+            )
+            if runnable
+            else []
         )
+        # In the order the model asked, which is the order its calls are answered in.
+        results_by_request = {**locked_results, **{result.request.id: result for result in ran}}
+        batch_results = [results_by_request[request.id] for request in batch if request.id in results_by_request]
         _child_detail_event_accumulator.set(None)
         # Surface each tool/skill call as a detail tagged with this step, so the UI
         # can nest the calls under the step that made them.  Emit under the tool
@@ -3289,10 +3415,16 @@ async def _run_worker_step(
         )
         messages = _trim_inner_loop_messages(messages, model=model, max_tokens=context_limit)
         for result in batch_results:
-            tools_used.append(result.request.name)
+            if result.request.id not in locked_results:
+                tools_used.append(result.request.name)
             call_novelty.append(_note_call_signature(call_signatures, result.request))
+            if result.blocked in _UNAVAILABLE_BLOCKS:
+                # An answer like any other: the worker reads why, and does the
+                # rest of the step or reports what it is missing.
+                continue
             if result.blocked is not None:
                 blocked = result.blocked
+                blocked_content = result.content
                 output_text = output_text or result.content
                 if result.blocked == ChatBlockReason.CONFIRMATION_REQUIRED:
                     confirmation_blocked.append(result)
@@ -3326,21 +3458,18 @@ async def _run_worker_step(
                 f"step-{step_id}",
             )
             break
-        # Surface any tools a rendered skill or a refused delegation just
-        # disclosed so the next turn can call them. Looked up from the full worker tool universe, not re-fetched;
+        # Surface any tools a rendered skill just disclosed so the next turn can
+        # call them. Looked up from the full worker tool universe, not re-fetched;
         # the names also propagate to dependent steps via the dispatcher.
         newly_disclosed = _newly_disclosed_tool_names(batch_results)
+        newly_disclosed_names.update(locked_names & newly_disclosed)
+        locked_names -= newly_disclosed
         added = [spec for spec in tool_specs if spec.name in newly_disclosed and spec.name not in active_names]
         if added:
             active_specs.extend(added)
             active_names.update(spec.name for spec in added)
             newly_disclosed_names.update(spec.name for spec in added)
             available = _with_provider_tool_names(active_specs)
-            # A skill that just unlocked tools unlocks them for this step's
-            # sub-agents too; without this a delegation after a skill render
-            # would still be working from the pre-render set.
-            if progressive:
-                chat_graph.set_disclosed_tools(active_names)
 
     # The step's own work is over; release its ceiling before the summary pass.
     # That pass is how a step reports what it found, so it must not be refused
@@ -3365,7 +3494,11 @@ async def _run_worker_step(
         and not step.get("required_action_satisfied")
         and blocked is None
     ):
-        execution_error = f"Step required structured action `{required_action}`, but the worker did not call it."
+        execution_error = (
+            f"Step could not run `{required_action}`; not available: {missing}"
+            if missing
+            else f"Step required structured action `{required_action}`, but the worker did not call it."
+        )
         output_text = ""
 
     # The worker took tool actions but never produced a final text result. This
@@ -3463,6 +3596,14 @@ async def _run_worker_step(
         "cost_usd": step_cost_usd,
         "estimated_tokens": step_budget,
     }
+    if missing:
+        # What is not available will not be on a retry either, whatever the
+        # verifier makes of the rest of the result.
+        step_result["missing"] = missing
+        step_result["no_retry"] = True
+        step_result["output"] = f"{output_text}\n\nNot available: {missing}".strip()
+    if blocked_content:
+        step_result["blocked_content"] = blocked_content
     if tool_details:
         # Persisted so _orchestration_details can replay the full per-call trace
         # (args/output and nested subagent children) on reload.
@@ -3598,13 +3739,21 @@ def _required_action_spec(tool_specs: list[ChatToolSpec], step: dict[str, Any]) 
     Resolved against the *whole* permitted universe rather than the disclosed
     subset, so a caller can tell "this tool does not exist for this user" (a
     real contract error) from "this tool has not been disclosed yet" (which is
-    fixable by disclosing it).
+    fixable by loading a skill that declares it).
     """
     action_kind = step.get("action_kind") or "auto"
     required_action = str(step.get("required_action") or "")
     if action_kind not in ("skill", "tool") or not required_action:
         return None
     return _match_action_spec(tool_specs, action_kind, required_action)
+
+
+def _loadable_skill_specs(
+    tool_name: str, tool_specs: list[ChatToolSpec], skill_prompts: list[chat_graph.Prompt]
+) -> list[ChatToolSpec]:
+    """The skills in ``tool_specs`` whose loading unlocks ``tool_name``."""
+    names = chat_graph.skills_declaring(tool_name, skill_prompts)
+    return [spec for spec in tool_specs if spec.kind == "skill" and spec.name in names]
 
 
 def _step_tool_specs(tool_specs: list[ChatToolSpec], step: dict[str, Any]) -> tuple[list[ChatToolSpec], str | None]:
@@ -3728,7 +3877,7 @@ def _flattened_details(tool_details: list[dict[str, Any]]) -> list[dict[str, Any
 
     A sub-agent's calls are nested as ``children`` under the delegation that
     spawned them, and that is where the work happens: the top level of a
-    delegating step is one ``sandbox__delegate`` row. Judging the step on the
+    delegating step is one row. Judging the step on the
     outer row alone shows nothing about what was actually run.
     """
     flat: list[dict[str, Any]] = []
@@ -3914,7 +4063,10 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
     controller = _budget_controller(config)
     model = get_chat_model("synthesizer", economy=bool(controller and controller.degraded))
 
-    context = _synthesis_context(plan, results)
+    missing = list(state.get("missing_abilities") or [])
+    context = _synthesis_context(plan, results) if plan else ""
+    if missing:
+        context = f"{context}\n\n{_missing_abilities_note(missing, ran=bool(plan))}".strip()
     messages: list[BaseMessage] = [HumanMessage(content=f"User request: {user_text}\n\n{context}")]
     try:
         turn = await _run_llm_tool_turn(
@@ -3969,7 +4121,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
 
     output_limit = False
     details = _orchestration_details(plan, results)
-    if response and turn is not None and _internal_action_transcript_leaked(response):
+    if response.strip() and turn is not None and _internal_action_transcript_leaked(response):
         retry_prompt = f"{_SYNTHESIZER_PROMPT}\n\n{_action_transcript_retry_message()}"
         turn = await _run_llm_tool_turn(
             model,
@@ -3986,7 +4138,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
         response = message_text(turn.message.content)
         streamed = turn.streamed
         details = [*details, *turn.details]
-    if response:
+    if response.strip():
         if writer is not None and not streamed:
             writer({"kind": "token", "content": response})
             streamed = response
@@ -4014,7 +4166,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
         details = [*details, *cont_details]
         response, output_limit = _append_output_limit_notice(response, "length" if still_truncated else None)
     else:
-        response = _synthesis_fallback(plan, results)
+        response = _synthesis_fallback(plan, results, missing) if plan else f"I can't do this: {'; '.join(missing)}."
 
     run_status = _terminal_status(plan, results, controller)
     budget_snapshot = controller.snapshot() if controller is not None else state.get("budget")
@@ -4277,7 +4429,21 @@ def _empty_synthesis_retry_message() -> str:
     )
 
 
-def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]]) -> str:
+def _missing_abilities_note(missing: list[str], *, ran: bool) -> str:
+    """What the synthesizer is told about the parts of the request nothing can do."""
+    return (
+        f"The assistant does not have the ability to: {'; '.join(missing)}. Say so in the first sentence. Do not list"
+        " it as a next step, suggest another way to do it, or say who could. "
+        + (
+            "Then give the findings of the steps above."
+            if ran
+            else "No work was done. In one more sentence, offer the part of the request that can be done, if any."
+            " Write nothing else."
+        )
+    )
+
+
+def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]], missing: Sequence[str] = ()) -> str:
     """The answer when even the final model call could not be made.
 
     Reached when synthesis itself raises ``BudgetExceeded`` -- so by
@@ -4285,6 +4451,9 @@ def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]
     summary. It must therefore show the step's retained evidence rather than
     "(no output)": a run that gathered findings and then ran out of budget owes
     the user those findings, not a denial (AGT-012).
+
+    ``missing`` is what the planner found nothing can do. It comes first, as in a
+    written answer: no step stands for it, so nothing else here would mention it.
     """
     passed = sum(1 for step in plan if step.get("status") == "passed")
     on_budget = any(result.get("budget_exhausted") for result in results)
@@ -4295,8 +4464,9 @@ def _synthesis_fallback(plan: list[dict[str, Any]], results: list[dict[str, Any]
         if on_budget
         else "could not produce a final summary"
     )
+    unable = f"I can't do this part of the request: {'; '.join(missing)}.\n\n" if missing else ""
     return (
-        f"I ran a {len(plan)}-step plan ({passed} step(s) verified) but {reason}."
+        f"{unable}I ran a {len(plan)}-step plan ({passed} step(s) verified) but {reason}."
         f" This is unsummarized — treat it as raw findings, not a conclusion:\n\n{context}"
     )
 

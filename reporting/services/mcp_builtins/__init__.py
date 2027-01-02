@@ -10,6 +10,7 @@ helpers used by ``reporting.services.mcp_server``:
 * :func:`find_builtin` — resolve a tool by name, also filtered.
 """
 
+from reporting.services.mcp_builtins import agent as _agent
 from reporting.services.mcp_builtins import graph as _graph
 from reporting.services.mcp_builtins import plugins as _plugins
 from reporting.services.mcp_builtins import reports as _reports
@@ -20,12 +21,13 @@ from reporting.services.mcp_builtins import spaces as _spaces
 from reporting.services.mcp_builtins import toolsets as _toolsets
 from reporting.services.mcp_builtins import workflows as _workflows
 from reporting.services.mcp_builtins.base import BuiltinGroup, BuiltinTool
-from reporting.services.mcp_builtins.sandbox import sandbox_result_dir
+from reporting.services.mcp_builtins.sandbox import sandbox_available, sandbox_result_dir
 
 # Ordered so ``list_tools`` renders a consistent layout; ``graph`` first
 # because it's the ad-hoc catch-all (schema + query), then everything
 # alphabetical.
 _GROUPS: list[BuiltinGroup] = [
+    _agent.GROUP_DEF,
     _graph.GROUP_DEF,
     _plugins.GROUP_DEF,
     _reports.GROUP_DEF,
@@ -110,11 +112,14 @@ def always_disclosed_tool_names() -> frozenset[str]:
     """Return names of tools that are always callable under progressive disclosure.
 
     These tools appear in the chat agent's callable set regardless of whether a
-    skill has been rendered to unlock them.  They are still subject to
-    ``MCP_ENABLED_BUILTINS`` group filtering and permissions checks.
+    skill has been rendered to unlock them: the built-ins marked for it, plus
+    ``CHAT_CORE_TOOLS``. Callers intersect these with the user's own tool
+    listing, which is what applies permissions.
     """
+    from reporting import settings
+
     allowed = _get_allowed()
-    names: set[str] = set()
+    names: set[str] = set(settings.CHAT_CORE_TOOLS)
     for group in _GROUPS:
         if allowed is not None and group.name not in allowed:
             continue
@@ -154,5 +159,6 @@ __all__ = [
     "list_builtin_groups",
     "list_builtin_tools",
     "registered_tool_names",
+    "sandbox_available",
     "sandbox_result_dir",
 ]

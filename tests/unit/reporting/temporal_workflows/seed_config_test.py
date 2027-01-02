@@ -108,7 +108,7 @@ def test_production_security_plugin_is_seeded(mocker) -> None:
     # One vocabulary for every dependency, Seizu's own included (AGT-042).
     assert "mcp__github__get_file_contents" in reachability.allowed_tools
     assert "mcp__deps__depsdev_find_dependency_path" in reachability.allowed_tools
-    assert "mcp__seizu__sandbox__delegate" in reachability.allowed_tools
+    assert "mcp__seizu__sandbox__run_python" in reachability.allowed_tools
 
     example_line = next(
         line
@@ -117,7 +117,7 @@ def test_production_security_plugin_is_seeded(mocker) -> None:
     )
     proxies = parse_external_mcp_proxies(example_line.removeprefix("# MCP_EXTERNAL_PROXIES="))
     available = {
-        "sandbox__delegate",
+        "sandbox__run_python",
         "github_security__repo_dependencies",
         "ext__github__list_branches",
         "ext__github__get_file_contents",
@@ -165,6 +165,7 @@ def test_cve_severity_skill_declares_the_tools_in_its_workflow() -> None:
     assert skill.allowed_tools == [
         "mcp__seizu__cve_analysis__get_recent_cves",
         "mcp__seizu__cve_analysis__count_cves_by_severity",
+        "mcp__seizu__sandbox__run_python",
     ]
 
 

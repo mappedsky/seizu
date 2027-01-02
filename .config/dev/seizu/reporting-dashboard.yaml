@@ -40,14 +40,14 @@ model_profiles:
     stage_overrides:
       sandbox_subagent: {}
       worker_summary:
-        model_id: anthropic/claude-haiku-4-6
+        model_id: anthropic/claude-haiku-5-5
         reasoning_effort: low
       worker: {}
       router:
-        model_id: anthropic/claude-haiku-4-6
+        model_id: anthropic/claude-haiku-5-5
         reasoning_effort: none
       verifier:
-        model_id: anthropic/claude-haiku-4-6
+        model_id: anthropic/claude-haiku-5-5
         reasoning_effort: low
       synthesizer:
         reasoning_effort: low

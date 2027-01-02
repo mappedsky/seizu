@@ -17,6 +17,9 @@ from dataclasses import dataclass
 
 from reporting import settings
 
+#: Ends a plain-text result that was cut, which has nowhere to put ``Truncation.fields``.
+TEXT_TRUNCATION_MARKER = "\n\n[external MCP result truncated to the configured byte limit]"
+
 
 @dataclass(frozen=True)
 class ResultLimits:

@@ -1,6 +1,6 @@
 """Pluggable sandbox execution backend.
 
-Shared infrastructure — used both by the chat ``sandbox__delegate`` tool
+Shared infrastructure — used both by the chat ``sandbox__*`` tools
 (:mod:`reporting.services.mcp_builtins.sandbox`) and by the CVE dependency
 remediation workflow (:mod:`reporting.services.sandbox_remediation`). Kept
 separate from the chat tool so it is not a chat-only private helper.
@@ -13,6 +13,7 @@ Amazon Bedrock AgentCore Runtime lives in :mod:`reporting.services.sandbox_bedro
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -128,11 +129,34 @@ class SandboxBackend(Protocol):
 class _E2BSandboxBackend:
     """SandboxBackend backed by an ``e2b_code_interpreter.AsyncSandbox``."""
 
-    def __init__(self, sandbox: Any) -> None:
+    def __init__(self, sandbox: Any, *, idle_timeout_seconds: int | None = None) -> None:
         self._sandbox = sandbox
+        self._idle_timeout = idle_timeout_seconds
+        self._renewed_at = time.monotonic()
+
+    async def _keep_alive(self) -> None:
+        """Restart the sandbox's lifetime, at most once per quarter of it.
+
+        E2B counts a lifetime from when it was last set, not from last use, so a
+        sandbox in use would otherwise be killed under its agent (SBX-025). A
+        failed renewal does not fail the call, and the next call tries again.
+        """
+        if not self._idle_timeout or time.monotonic() - self._renewed_at < self._idle_timeout / 4:
+            return
+        previous = self._renewed_at
+        # Before the request, so that calls made side by side send one.
+        self._renewed_at = time.monotonic()
+        try:
+            await self._sandbox.set_timeout(self._idle_timeout)
+        except Exception:
+            self._renewed_at = previous
+            logger.warning("could not extend the lifetime of sandbox %s", self.sandbox_id, exc_info=True)
 
     async def run_python(self, code: str) -> str:
-        execution = await self._sandbox.run_code(code)
+        from reporting import settings
+
+        await self._keep_alive()
+        execution = await self._sandbox.run_code(code, timeout=settings.SANDBOX_TIMEOUT_SECONDS)
         # logs.stdout captures print() output; execution.text is the return-value
         # text of the last expression (display output, not stdout).  We need both.
         error = execution.error
@@ -171,8 +195,11 @@ class _E2BSandboxBackend:
         from e2b import CommandExitException
         from e2b.exceptions import TimeoutException
 
+        from reporting import settings
+
+        await self._keep_alive()
         try:
-            result = await self._sandbox.commands.run(cmd)
+            result = await self._sandbox.commands.run(cmd, timeout=settings.SANDBOX_TIMEOUT_SECONDS)
         except CommandExitException as exc:
             return bash_output(
                 getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), int(getattr(exc, "exit_code", 1) or 1)
@@ -187,14 +214,17 @@ class _E2BSandboxBackend:
         return bash_output(result.stdout, result.stderr, int(getattr(result, "exit_code", 0) or 0))
 
     async def read_file(self, path: str) -> str:
+        await self._keep_alive()
         content = await self._sandbox.files.read(path)
         return content if isinstance(content, str) else content.decode(errors="replace")
 
     async def write_file(self, path: str, content: str) -> str:
+        await self._keep_alive()
         await self._sandbox.files.write(path, content)
         return f"Wrote {len(content)} bytes to {path}"
 
     async def list_files(self, path: str = "/") -> str:
+        await self._keep_alive()
         entries = await self._sandbox.files.list(path)
         lines = [f"{'d' if e.type == 'dir' else 'f'}  {e.name}" for e in entries]
         return "\n".join(lines) if lines else "(empty)"
@@ -486,6 +516,7 @@ async def open_backend(
     thread: str = "",
     create_if_missing: bool = True,
     detach_on_exit: bool = False,
+    renew_on_use: bool = False,
     sandbox_provider: str | None = None,
     bedrock_runtime: Literal["sandbox", "agent"] = "sandbox",
 ) -> AsyncIterator[SandboxBackend]:
@@ -501,6 +532,8 @@ async def open_backend(
     per-sandbox equivalent of an argument says so in its own docstring
     (:func:`_open_e2b_backend`,
     :func:`reporting.services.sandbox_bedrock.open_bedrock_backend`).
+    ``renew_on_use`` counts ``timeout_seconds`` from the last use rather than from
+    opening (SBX-025); on Bedrock it always does.
     """
     lifecycle: dict[str, Any] = {
         "allow_internet": allow_internet,
@@ -521,7 +554,7 @@ async def open_backend(
         async with open_bedrock_backend(**lifecycle, runtime=bedrock_runtime) as bedrock_backend:
             yield bedrock_backend
         return
-    async with _open_e2b_backend(api_key=api_key, domain=domain, **lifecycle) as e2b_backend:
+    async with _open_e2b_backend(api_key=api_key, domain=domain, **lifecycle, renew_on_use=renew_on_use) as e2b_backend:
         yield e2b_backend
 
 
@@ -541,6 +574,7 @@ async def _open_e2b_backend(
     thread: str = "",
     create_if_missing: bool = True,
     detach_on_exit: bool = False,
+    renew_on_use: bool = False,
 ) -> AsyncIterator[SandboxBackend]:
     """Open an E2B sandbox and yield a :class:`SandboxBackend` for it.
 
@@ -558,7 +592,8 @@ async def _open_e2b_backend(
       files.read/write, etc.) use a separate transport and are unaffected.
 
     ``timeout_seconds`` sets the sandbox lifetime (E2B kills the sandbox at its
-    default lifetime otherwise, mid-run for long tasks).  There is deliberately
+    default lifetime otherwise, mid-run for long tasks); with ``renew_on_use`` it
+    counts from the last use instead.  There is deliberately
     no way to inject environment variables at creation: secrets enter only via
     per-command ``envs`` on :meth:`SandboxBackend.run_bash_streaming`, scoped to
     a single phase.
@@ -656,7 +691,7 @@ async def _open_e2b_backend(
 
     suspended = False
     try:
-        yield _E2BSandboxBackend(sandbox)
+        yield _E2BSandboxBackend(sandbox, idle_timeout_seconds=timeout_seconds if renew_on_use else None)
     finally:
         # Never `async with sandbox` — its __aexit__ kills unconditionally, and
         # the point of suspend_on_exit is to survive.

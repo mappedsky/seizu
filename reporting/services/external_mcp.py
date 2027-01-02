@@ -56,6 +56,7 @@ from reporting.services.external_mcp_elicitation import (
     safe_elicitation,
 )
 from reporting.services.mcp_builtins.synthetic import params_from_input_schema
+from reporting.services.result_limits import TEXT_TRUNCATION_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -820,39 +821,20 @@ async def list_proxy_tools(proxy: ExternalMCPProxy, current_user: CurrentUser) -
                 return tools
 
 
-async def list_tools_for_user(
-    current_user: CurrentUser | None, *, exclude_confirmation_gated: bool = False
-) -> list[Tool]:
+async def list_tools_for_user(current_user: CurrentUser | None) -> list[Tool]:
     """Every enabled proxy's tools, discovered concurrently and returned in configured order."""
     if current_user is None:
         return []
     listings = await asyncio.gather(
-        *(
-            _list_proxy_tools_for_agent(proxy, current_user, exclude_confirmation_gated=exclude_confirmation_gated)
-            for proxy in settings.MCP_EXTERNAL_PROXIES
-            if proxy.enabled
-        )
+        *(_list_proxy_tools_for_agent(proxy, current_user) for proxy in settings.MCP_EXTERNAL_PROXIES if proxy.enabled)
     )
     return [tool for listing in listings for tool in listing]
 
 
-async def _list_proxy_tools_for_agent(
-    proxy: ExternalMCPProxy, current_user: CurrentUser, *, exclude_confirmation_gated: bool
-) -> list[Tool]:
+async def _list_proxy_tools_for_agent(proxy: ExternalMCPProxy, current_user: CurrentUser) -> list[Tool]:
     """One proxy's tools; its authenticate tool if it refuses the user, nothing if it fails."""
     try:
-        tools = await discover_proxy_tools(proxy, current_user)
-        if not exclude_confirmation_gated:
-            return tools
-        return [
-            tool
-            for tool in tools
-            if not tool_requires_confirmation(
-                proxy,
-                tool.name.removeprefix(f"{NAMESPACE_PREFIX}__{proxy.name}__"),
-                tool.annotations,
-            )
-        ]
+        return await discover_proxy_tools(proxy, current_user)
     except ExternalMCPAuthenticationRequired as exc:
         metadata = exc.challenge.resource_metadata
         detail = (
@@ -1111,7 +1093,7 @@ async def _call_tool_once(
         rendered.append(json.dumps(structured, indent=2, default=str))
     text = "\n\n".join(rendered) or "(external tool returned no content)"
     if max_bytes is not None and max_bytes > 0 and len(text.encode("utf-8")) > max_bytes:
-        marker = "\n\n[external MCP result truncated to the configured byte limit]"
+        marker = TEXT_TRUNCATION_MARKER
         marker_bytes = marker.encode("utf-8")
         if max_bytes <= len(marker_bytes):
             text = marker_bytes[:max_bytes].decode("utf-8", errors="ignore")

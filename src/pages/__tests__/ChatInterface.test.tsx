@@ -1768,7 +1768,7 @@ describe('ChatInterface', () => {
               id: 'tc-sandbox-1',
               data: {
                 kind: 'subagent',
-                title: 'Tool: sandbox__delegate',
+                title: 'Tool: agent__delegate',
                 status: 'completed',
                 step_id: 's1',
                 detail_id: 'tc-sandbox-1',
@@ -1776,7 +1776,7 @@ describe('ChatInterface', () => {
                 children: [
                   {
                     kind: 'tool',
-                    title: 'Sandbox: run_python',
+                    title: 'Tool: sandbox__run_python',
                     status: 'completed',
                     detail_id: 'sandbox-run-python',
                     body: '42',
@@ -1809,9 +1809,9 @@ describe('ChatInterface', () => {
     await waitFor(
       () => {
         expect(screen.getByText('1. crunch data')).toBeVisible();
-        expect(screen.getByText('sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('agent__delegate')).toBeVisible();
         // The inner tool (grandchild) is still rendered, not flattened away.
-        expect(screen.getByText('run_python')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__run_python')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -1973,8 +1973,8 @@ describe('ChatInterface', () => {
     expect(screen.queryByText('graph__schema')).not.toBeInTheDocument();
   }, 15_000);
 
-  it('groups Sandbox: sub-events under their parent Tool: sandbox__delegate entry', async () => {
-    // The outer chat agent pre-emits a "running" detail for sandbox__delegate
+  it('groups sub-events under their parent Tool: agent__delegate entry', async () => {
+    // The outer chat agent pre-emits a "running" detail for agent__delegate
     // (id="tc-sandbox-1") before the batch runs, then updates it to "completed"
     // after.  Inner sandbox sub-events carry parent_id="tc-sandbox-1" so they
     // are grouped under the outer entry.
@@ -1991,7 +1991,7 @@ describe('ChatInterface', () => {
               id: 'tc-sandbox-1',
               data: {
                 kind: 'tool',
-                title: 'Tool: sandbox__delegate',
+                title: 'Tool: agent__delegate',
                 status: 'completed',
                 detail_id: 'tc-sandbox-1',
                 arguments: '{"task":"run some code"}',
@@ -2004,7 +2004,7 @@ describe('ChatInterface', () => {
               id: 'sandbox-run-python',
               data: {
                 kind: 'tool',
-                title: 'Sandbox: run_python',
+                title: 'Tool: sandbox__run_python',
                 status: 'completed',
                 detail_id: 'sandbox-run-python',
                 parent_id: 'tc-sandbox-1',
@@ -2016,7 +2016,7 @@ describe('ChatInterface', () => {
               id: 'sandbox-run-bash',
               data: {
                 kind: 'tool',
-                title: 'Sandbox: run_bash',
+                title: 'Tool: sandbox__run_bash',
                 status: 'completed',
                 detail_id: 'sandbox-run-bash',
                 parent_id: 'tc-sandbox-1',
@@ -2047,10 +2047,10 @@ describe('ChatInterface', () => {
     expect(screen.getByText('All done.')).toBeInTheDocument();
     await waitFor(
       () => {
-        expect(screen.getByText('sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('agent__delegate')).toBeVisible();
         // Sandbox sub-events are children of the outer row, not root nodes.
-        expect(screen.getByText('run_python')).toBeInTheDocument();
-        expect(screen.getByText('run_bash')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__run_python')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -2074,7 +2074,7 @@ describe('ChatInterface', () => {
               id: 'tc-sandbox-1',
               data: {
                 kind: 'tool',
-                title: 'Tool: sandbox__delegate',
+                title: 'Tool: agent__delegate',
                 status: 'running',
                 detail_id: 'tc-sandbox-1',
               },
@@ -2085,7 +2085,7 @@ describe('ChatInterface', () => {
               id: 'sandbox-run-python',
               data: {
                 kind: 'tool',
-                title: 'Sandbox: run_python',
+                title: 'Tool: sandbox__run_python',
                 status: 'running',
                 detail_id: 'sandbox-run-python',
                 parent_id: 'tc-sandbox-1',
@@ -2096,7 +2096,7 @@ describe('ChatInterface', () => {
               id: 'sandbox-run-python',
               data: {
                 kind: 'tool',
-                title: 'Sandbox: run_python',
+                title: 'Tool: sandbox__run_python',
                 status: 'completed',
                 detail_id: 'sandbox-run-python',
                 parent_id: 'tc-sandbox-1',
@@ -2109,7 +2109,7 @@ describe('ChatInterface', () => {
               id: 'tc-sandbox-1',
               data: {
                 kind: 'tool',
-                title: 'Tool: sandbox__delegate',
+                title: 'Tool: agent__delegate',
                 status: 'completed',
                 detail_id: 'tc-sandbox-1',
                 arguments: '{"task":"run some code"}',
@@ -2140,13 +2140,13 @@ describe('ChatInterface', () => {
     expect(screen.getByText('All done.')).toBeInTheDocument();
     await waitFor(
       () => {
-        // Upsert collapses running+completed for sandbox__delegate into one node.
-        const outerEntries = screen.getAllByText('sandbox__delegate');
+        // Upsert collapses running+completed for agent__delegate into one node.
+        const outerEntries = screen.getAllByText('agent__delegate');
         expect(outerEntries).toHaveLength(1);
         // The single entry should reflect the final "completed" state.
-        expect(screen.getByText('sandbox__delegate')).toBeVisible();
+        expect(screen.getByText('agent__delegate')).toBeVisible();
         // The inner tool's running+completed collapse into one child entry.
-        expect(screen.getAllByText('run_python')).toHaveLength(1);
+        expect(screen.getAllByText('sandbox__run_python')).toHaveLength(1);
       },
       { timeout: 10_000 },
     );
@@ -2168,7 +2168,7 @@ describe('ChatInterface', () => {
               id: 'tc-sandbox-1',
               data: {
                 kind: 'subagent',
-                title: 'Tool: sandbox__delegate',
+                title: 'Tool: agent__delegate',
                 status: 'completed',
                 detail_id: 'tc-sandbox-1',
                 arguments: 'task: run some code',
@@ -2176,14 +2176,14 @@ describe('ChatInterface', () => {
                 children: [
                   {
                     kind: 'tool',
-                    title: 'Sandbox: run_python',
+                    title: 'Tool: sandbox__run_python',
                     status: 'completed',
                     detail_id: 'sandbox-run-python',
                     body: 'hello world',
                   },
                   {
                     kind: 'tool',
-                    title: 'Sandbox: run_bash',
+                    title: 'Tool: sandbox__run_bash',
                     status: 'completed',
                     detail_id: 'sandbox-run-bash',
                     body: 'exit 0',
@@ -2216,9 +2216,9 @@ describe('ChatInterface', () => {
     // One top-level detail (the subagent section); children are structural.
     await waitFor(
       () => {
-        expect(screen.getByText('sandbox__delegate')).toBeVisible();
-        expect(screen.getByText('run_python')).toBeInTheDocument();
-        expect(screen.getByText('run_bash')).toBeInTheDocument();
+        expect(screen.getByText('agent__delegate')).toBeVisible();
+        expect(screen.getByText('sandbox__run_python')).toBeInTheDocument();
+        expect(screen.getByText('sandbox__run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );
@@ -2233,7 +2233,7 @@ describe('ChatInterface', () => {
       id: 'tc-sandbox-1',
       data: {
         kind: 'subagent',
-        title: 'Tool: sandbox__delegate',
+        title: 'Tool: agent__delegate',
         status: 'running',
         detail_id: 'tc-sandbox-1',
         children,
@@ -2252,7 +2252,7 @@ describe('ChatInterface', () => {
             sectionFrame([
               {
                 kind: 'tool',
-                title: 'Sandbox: run_python',
+                title: 'Tool: sandbox__run_python',
                 status: 'running',
                 detail_id: 'sandbox-run-python',
               },
@@ -2260,14 +2260,14 @@ describe('ChatInterface', () => {
             sectionFrame([
               {
                 kind: 'tool',
-                title: 'Sandbox: run_python',
+                title: 'Tool: sandbox__run_python',
                 status: 'completed',
                 detail_id: 'sandbox-run-python',
                 body: 'hello world',
               },
               {
                 kind: 'tool',
-                title: 'Sandbox: run_bash',
+                title: 'Tool: sandbox__run_bash',
                 status: 'running',
                 detail_id: 'sandbox-run-bash',
               },
@@ -2296,9 +2296,9 @@ describe('ChatInterface', () => {
       () => {
         // Section present immediately; both children from the latest frame show,
         // and only once (no duplication from the earlier frame).
-        expect(screen.getByText('sandbox__delegate')).toBeVisible();
-        expect(screen.getAllByText('run_python')).toHaveLength(1);
-        expect(screen.getByText('run_bash')).toBeInTheDocument();
+        expect(screen.getByText('agent__delegate')).toBeVisible();
+        expect(screen.getAllByText('sandbox__run_python')).toHaveLength(1);
+        expect(screen.getByText('sandbox__run_bash')).toBeInTheDocument();
       },
       { timeout: 10_000 },
     );

@@ -218,3 +218,46 @@ async def test_killing_by_id_passes_self_hosted_connection_options() -> None:
         await kill_sandbox("sbx-1")
 
     kill.assert_awaited_once_with("sbx-1", api_key="k", domain="sandbox.internal", validate_api_key=False)
+
+
+async def test_a_conversations_sandbox_is_renewed_while_in_use(mocker) -> None:
+    clock = mocker.patch.object(sandbox_backend.time, "monotonic", return_value=0.0)
+    sdk = MagicMock(set_timeout=AsyncMock())
+    sdk.files.read = AsyncMock(return_value="x")
+    backend = sandbox_backend._E2BSandboxBackend(sdk, idle_timeout_seconds=400)
+
+    clock.return_value = 99.0
+    await backend.read_file("/a")
+    sdk.set_timeout.assert_not_awaited()
+
+    clock.return_value = 100.0
+    await backend.read_file("/a")
+    await backend.read_file("/a")
+    sdk.set_timeout.assert_awaited_once_with(400)
+
+
+async def test_a_failed_renewal_does_not_fail_the_call(mocker) -> None:
+    clock = mocker.patch.object(sandbox_backend.time, "monotonic", return_value=0.0)
+    sdk = MagicMock(set_timeout=AsyncMock(side_effect=RuntimeError("rate limited")))
+    sdk.files.read = AsyncMock(return_value="x")
+    backend = sandbox_backend._E2BSandboxBackend(sdk, idle_timeout_seconds=400)
+    clock.return_value = 350.0
+    assert await backend.read_file("/a") == "x"
+
+    # Not counted as a renewal: the next call tries again while there is time.
+    sdk.set_timeout.side_effect = None
+    clock.return_value = 375.0
+    await backend.read_file("/a")
+    clock.return_value = 399.0
+    await backend.read_file("/a")
+    assert sdk.set_timeout.await_count == 2
+
+
+async def test_other_sandboxes_keep_their_fixed_lifetime(mocker) -> None:
+    clock = mocker.patch.object(sandbox_backend.time, "monotonic", return_value=0.0)
+    sdk = MagicMock(set_timeout=AsyncMock())
+    sdk.files.read = AsyncMock(return_value="x")
+    backend = sandbox_backend._E2BSandboxBackend(sdk)
+    clock.return_value = 5000.0
+    await backend.read_file("/a")
+    sdk.set_timeout.assert_not_awaited()

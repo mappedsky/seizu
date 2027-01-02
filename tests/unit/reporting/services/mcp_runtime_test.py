@@ -1,5 +1,6 @@
 import dataclasses
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -204,7 +205,7 @@ async def test_chat_listing_includes_namespaced_external_tools(mocker):
     )
 
     assert external_tool in tools
-    list_external.assert_awaited_once_with(current, exclude_confirmation_gated=False)
+    list_external.assert_awaited_once_with(current)
 
 
 async def test_external_tool_requires_confirmation_by_default(mocker):
@@ -832,31 +833,6 @@ async def test_pre_approved_confirmation_requires_authenticated_user():
     assert outcome.blocked == mcp_runtime.ChatBlockReason.PERMISSION_DENIED
 
 
-async def test_list_tools_exclude_confirmation_gated_keeps_readonly_and_user_tools(mocker):
-    """exclude_confirmation_gated drops only confirmation-gated builtins; read-only
-    builtins, the no-confirmation exceptions, and user-defined tools all stay — so
-    the sandbox subagent keeps an efficient toolset without any ungated mutators."""
-    mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", return_value=[_tool()])
-    current = _user(ALL_PERMISSIONS)
-
-    tools = await mcp_runtime.list_tools_for_user(
-        current,
-        gate_permission=Permission.CHAT_TOOLS_CALL,
-        chat_safe_only=True,
-        exclude_confirmation_gated=True,
-    )
-
-    names = {tool.name for tool in tools}
-    assert "reports__delete" not in names  # confirmation-gated → excluded
-    # Gated on every call, so listing it would only produce refusals.
-    assert "reports__clone" not in names
-    assert "graph__query" in names  # read-only → kept
-    # Conditionally gated: the private-draft shape still runs, and the call-time
-    # gate refuses the publishing one.
-    assert "reports__create" in names
-    assert "security__lookup" in names  # user-defined toolset tool → kept
-
-
 async def test_unapproved_mutating_builtin_returns_confirmation_without_handler(mocker):
     delete_report = mocker.patch("reporting.services.mcp_builtins.reports.report_store.delete_report")
     mocker.patch("reporting.services.mcp_runtime.report_store.find_action_confirmation_grant", return_value=None)
@@ -1125,6 +1101,7 @@ async def test_plugin_skill_is_listed_and_renders_its_materialized_package(mocke
         "reporting.services.mcp_builtins.sandbox.materialize_plugin_skill",
         return_value="/home/user/seizu_plugins/security/3-abc/skills/summarize",
     )
+    mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
     current = _user(
         frozenset(
             {
@@ -2258,6 +2235,29 @@ async def test_rendering_never_materializes_without_sandbox_permission(mocker):
     materialize.assert_not_awaited()
 
 
+async def test_rendering_never_materializes_when_chat_has_no_sandbox_tools(mocker):
+    plugin_skill = _plugin_skill().model_copy(
+        update={"template": "Plugin summary.", "parameters": [], "allowed_tools": [], "has_scripts": True}
+    )
+    mocker.patch("reporting.settings.SANDBOX_ENABLED", True)
+    mocker.patch("reporting.settings.MCP_ENABLED_BUILTINS", ["graph"])
+    mocker.patch.object(report_store, "is_initialized", return_value=True)
+    mocker.patch.object(report_store, "get_enabled_plugin_skill", return_value=plugin_skill)
+    tools = [mcp_runtime.Tool(name="sandbox__run_script", description="", input_schema={"type": "object"})]
+    mocker.patch.object(mcp_runtime, "list_tools_for_user", return_value=tools)
+    materialize = mocker.patch("reporting.services.mcp_builtins.sandbox.materialize_plugin_skill")
+    held = {Permission.CHAT_SKILLS_CALL, Permission.SKILLS_RENDER, Permission.SANDBOX_DELEGATE}
+
+    await mcp_runtime.render_prompt_for_chat(
+        _user(frozenset(permission.value for permission in held)),
+        "security__summarize",
+        {},
+        gate_permission=Permission.CHAT_SKILLS_CALL,
+    )
+
+    materialize.assert_not_awaited()
+
+
 async def test_rendering_skips_materializing_a_skill_without_scripts(mocker):
     plugin_skill = _plugin_skill().model_copy(
         update={"template": "Plugin summary.", "parameters": [], "allowed_tools": [], "has_scripts": False}
@@ -2389,15 +2389,25 @@ def test_an_external_proxy_cannot_claim_the_reserved_seizu_name(mocker):
     assert missing == []
 
 
-async def test_always_needs_approval_is_the_rule_the_gated_listing_drops_by(mocker):
-    mocker.patch("reporting.services.mcp_runtime.report_store.list_enabled_tools", mocker.AsyncMock(return_value=[]))
-    mocker.patch("reporting.services.external_mcp.list_tools_for_user", mocker.AsyncMock(return_value=[]))
-    current = _user(ALL_PERMISSIONS)
-    everything = await mcp_runtime.list_tools_for_user(current, chat_safe_only=True, include_chat_only=True)
-    ungated = await mcp_runtime.list_tools_for_user(
-        current, chat_safe_only=True, include_chat_only=True, exclude_confirmation_gated=True
+async def test_a_skill_that_declares_the_old_delegation_tool_still_resolves():
+    skill = SimpleNamespace(allowed_tools=["mcp__seizu__sandbox__delegate"], has_scripts=False)
+    resolved, missing = mcp_runtime._resolve_plugin_allowed_tools(skill, {"agent__delegate"})  # noqa: SLF001
+    assert resolved == ["agent__delegate"]
+    assert missing == []
+
+
+async def test_a_skill_that_fails_to_render_unlocks_nothing(mocker):
+    _stub_skills(mocker, _simple_skill(allowed_tools=["mcp__seizu__security__lookup"]))
+    mocker.patch.object(
+        mcp_runtime,
+        "list_tools_for_user",
+        return_value=[mcp_runtime.Tool(name="security__lookup", input_schema={"type": "object"})],
+    )
+    current = _user(frozenset({Permission.CHAT_SKILLS_CALL.value, Permission.SKILLS_RENDER.value}))
+
+    outcome = await mcp_runtime.render_prompt_for_chat(
+        current, "security__summarize", {}, gate_permission=Permission.CHAT_SKILLS_CALL
     )
 
-    gated = {tool.name for tool in everything if mcp_runtime.always_needs_approval(tool)}
-    assert gated == {tool.name for tool in everything} - {tool.name for tool in ungated}
-    assert "spaces__create" in gated
+    assert "errors" in json.loads(outcome.text.split("\n\n")[0])
+    assert outcome.tools_required == ()

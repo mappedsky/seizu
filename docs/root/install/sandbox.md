@@ -2,10 +2,9 @@
 
 ## Purpose
 
-The sandbox gives the chat assistant somewhere to run code. When a task needs
-data processing, scripting or file manipulation that a Cypher query cannot
-express, the assistant hands it to an isolated VM that can run Python, run shell
-commands, and read and write files, then reports back what happened.
+The sandbox gives the chat assistant somewhere to run code: an isolated VM where
+it can run Python, run shell commands, and read and write files, for work that a
+Cypher query cannot express.
 
 It is also what makes [Agent Plugin](agent-plugins.md) skills that ship
 `scripts/` runnable: without a sandbox those skills still load, but their
@@ -38,7 +37,9 @@ Amazon Bedrock AgentCore Runtime.
    that prints the first 10 Fibonacci numbers?"*
 
 Users need the `sandbox:delegate` permission, granted to `seizu-editor` and
-above. In the default unauthenticated dev mode every request has it.
+above. In the default unauthenticated dev mode every request has it. If
+you set `MCP_ENABLED_BUILTINS`, include `sandbox` in it, or chat does not get the
+sandbox tools.
 
 Sandboxes have **no outbound internet** unless you set
 `SANDBOX_ALLOW_INTERNET=true`. Seizu itself needs outbound access to your
@@ -46,17 +47,22 @@ provider's API, but the sandbox itself should not.
 
 ## What the assistant can do with it
 
-Inside the sandbox the assistant can run Python, run shell commands, and read,
-write and list files. It can also call the Seizu tools its user is entitled to —
-`graph__query` and your own toolset tools — so it fetches the data it needs
-itself rather than being handed it.
+The assistant runs Python and shell commands, and reads, writes and lists files,
+as ordinary steps of its own. So do the steps of a [planned
+turn](chat.md#orchestration-and-run-budgets) and any [separate
+agent](chat.md#separate-agents) it starts. They share one sandbox and its files;
+steps and separate agents each keep their own Python variables, so they can work
+at the same time.
 
-**Large results become files rather than truncated text.** A query returning
-more than the assistant can hold in context is written to a file under
-`/home/user/seizu_results/` and replaced with a receipt naming the path, size,
-row count, columns and two sample rows. The assistant then processes the file
-with Python. This is decided by size, not by the model, so a big result is never
-silently cut short.
+The sandbox itself cannot call Seizu or a connected service. The assistant
+fetches data with its tools and works on it in the sandbox.
+
+**Large results become files rather than truncated text.** A tool result too big
+to show the assistant is saved under `/home/user/seizu_results/` and replaced with
+a receipt giving the path, size, row count, and each column's type and an example.
+The assistant then processes the file with Python. This is decided by size, not by
+the model. The same goes for a command that prints too much: the assistant sees
+the beginning and the end, and the whole output is in a file.
 
 Files written in one turn are still there in the next, so a follow-up question
 can build on data an earlier turn gathered instead of re-querying it.
@@ -113,28 +119,9 @@ Isolation is the safety mechanism. The sandbox cannot reach Neo4j, PostgreSQL or
 any Seizu API, and holds no credentials — which is why running code in it needs
 no confirmation prompt.
 
-The sandbox can call read-only tools on the user's behalf, but never
-confirmation-gated mutating ones: those stay with the chat assistant, where you
-approve them interactively. If the assistant tries to delegate work that names
-one, the delegation is refused and the assistant makes the call itself.
-
-**Which tools it gets.** By default every delegation is given the read-only
-graph tools (`SANDBOX_CORE_TOOLS`), plus whatever the conversation has already
-disclosed, plus anything the assistant explicitly asked for.
-
-```{important}
-The core set means **raw Cypher is available to every delegation by default**.
-Anything the graph tools can read, `graph__query` can read too.
-
-To restrict graph access, use the controls that actually bound it:
-
-- **RBAC** — a role without `query:execute` cannot reach the graph tools at all,
-  here or anywhere else. `SANDBOX_CORE_TOOLS` is intersected with the caller's
-  permitted tools, so it can never widen access.
-- **`SANDBOX_CORE_TOOLS`** — narrow it (for example to `graph__schema`), or set
-  it empty to bind nothing up front. Expect an extra discovery step per
-  delegation if you do.
-```
+Changes in Seizu or a connected service are never made from the sandbox. They are
+tool calls, checked against the user's permissions, and those that need approval
+ask for it, whichever agent makes them.
 
 ## Providers
 
@@ -506,15 +493,14 @@ endpoint moves hasn't been tested.
 | `SANDBOX_API_KEY` | `""` | Provider API key. Required for E2B cloud; may be empty for self-hosted deployments using internal auth. |
 | `SANDBOX_DOMAIN` | `""` | Provider hostname. Empty → E2B cloud. Set to your ingress hostname for self-hosted. |
 | `SANDBOX_ALLOW_INTERNET` | `false` | Allow sandboxes outbound internet access. Enable only when a task needs it. |
-| `SANDBOX_TIMEOUT_SECONDS` | `120` | Maximum wall-clock time for one task. On timeout the task errors; the sandbox itself survives to the end of the turn. |
+| `SANDBOX_TIMEOUT_SECONDS` | `120` | Maximum wall-clock time for one Python or shell command. On timeout the command fails and the sandbox survives. |
 | `SANDBOX_SESSION_PERSIST` | `true` | Suspend the sandbox between turns and resume it next turn. `false` destroys it every turn. |
-| `SANDBOX_SESSION_TIMEOUT_SECONDS` | `1800` | Lifetime of a running sandbox. |
-| `SANDBOX_CORE_TOOLS` | `graph__query,graph__schema,graph__validate_query,graph__explain` | Tools bound to every delegation. Intersected with the caller's permitted tools, so it never widens access. Empty binds nothing. |
-| `SANDBOX_MAX_OUTPUT_BYTES` | `50000` | Cap on tool output fed back into the sandbox and on the result returned to the assistant. Larger output is truncated. |
-| `SANDBOX_PREVIEW_MAX_BYTES` | `2000` | How much of a file a preview returns whole; larger files return shape plus the beginning. `0` returns whole files. |
+| `SANDBOX_SESSION_TIMEOUT_SECONDS` | `1800` | How long a running sandbox lasts after its last use; on E2B, up to a quarter less. Keep it well above `SANDBOX_TIMEOUT_SECONDS`. |
+| `SANDBOX_MAX_OUTPUT_BYTES` | `50000` | Largest tool result or command output shown to an agent. Anything larger is saved to a file in the sandbox. A lower `CHAT_TOOL_RESULT_MAX_BYTES` applies to tool results instead. |
+| `SANDBOX_PREVIEW_MAX_BYTES` | `2000` | How much of a document's beginning is shown when it is saved to a file. `0` shows none. |
 | `SANDBOX_FILE_RESULT_MAX_ROWS` | `50000` | Row bound for detecting an oversized result and writing it to a file instead of truncating it. |
 | `SANDBOX_FILE_RESULT_MAX_BYTES` | `10000000` | Byte bound for the same. |
-| `SANDBOX_LLM_MODEL` | `""` | LiteLLM model id for work inside the sandbox. Empty inherits `CHAT_LLM_MODEL`; set a cheaper or faster model here if you want one. |
+| `SANDBOX_LLM_MODEL` | `""` | LiteLLM model id for [separate agents](chat.md#separate-agents). Empty inherits the worker model, then `CHAT_LLM_MODEL`. |
 | `SANDBOX_PROVIDER` | `e2b` | `e2b` or `bedrock`. |
 
 Amazon Bedrock AgentCore Runtime settings (`SANDBOX_PROVIDER=bedrock`):

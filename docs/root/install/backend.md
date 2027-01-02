@@ -224,7 +224,9 @@ Seizu exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
   * ``none`` — all built-in groups are disabled; only user-defined toolsets are visible.
   * Comma-separated list (e.g. ``graph,reports``) — only the listed groups are enabled.
 
-  Known groups: ``graph``, ``reports``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``roles``.
+  Known groups: ``agent``, ``graph``, ``plugins``, ``reports``, ``roles``, ``sandbox``, ``scheduled_queries``, ``spaces``, ``toolsets``, ``workflows``.
+
+  ``agent`` and ``sandbox`` are for chat only, never exposed over MCP. A list without ``sandbox`` also keeps it from chat: include it if chat should use the sandbox.
 
 * ``MCP_GRAPH_QUERY_REJECT_UNINDEXED``: Reject risky ``graph__query`` execution
   plans before running them and return the retained ``EXPLAIN`` plan; default:
@@ -344,17 +346,17 @@ When ``MCP_OAUTH_AUTHORIZATION_ENDPOINT`` and ``MCP_OAUTH_TOKEN_ENDPOINT`` are s
 * ``MCP_OAUTH_TOKEN_ENDPOINT``: OIDC token endpoint URL; default: ``""`` (metadata endpoint disabled)
 * ``MCP_OAUTH_ISSUER``: Issuer value for the metadata document. Defaults to ``JWT_ISSUER`` if unset; default: ``""``
 
-### Sandbox delegation
+### Sandbox
 
-The sandbox delegation feature lets the chat agent run Python code, execute shell commands, and read/write files in an isolated ephemeral sandbox. See the [sandbox documentation](sandbox.md) for architecture details, provider options, and development setup.
+The sandbox lets the chat agent run Python code, execute shell commands, and read/write files in an isolated ephemeral sandbox. See the [sandbox documentation](sandbox.md) for architecture details, provider options, and development setup.
 
-* ``SANDBOX_ENABLED``: Enable the ``sandbox__delegate`` chat tool; default: ``False``
+* ``SANDBOX_ENABLED``: Enable the ``sandbox__*`` chat tools; default: ``False``
 * ``SANDBOX_API_KEY``: API key for the sandbox provider. Required for E2B cloud; leave empty for self-hosted deployments that use internal auth; default: ``""``
 * ``SANDBOX_DOMAIN``: Sandbox service hostname. Empty → E2B cloud. Set to your cluster ingress hostname for self-hosted deployments (e.g. OpenKruise Agents); default: ``""``
 * ``SANDBOX_ALLOW_INTERNET``: Allow sandboxes to make outbound internet connections. Off by default for a hardened posture; enable only when a task legitimately needs network access; default: ``False``
-* ``SANDBOX_TIMEOUT_SECONDS``: Maximum wall-clock seconds for one sandbox task before it is aborted; default: ``120``
-* ``SANDBOX_MAX_OUTPUT_BYTES``: Byte cap applied both to each inner tool result fed back to the sandbox agent and to the final result returned to the chat agent; larger output is truncated; default: ``50000``
-* ``SANDBOX_LLM_MODEL``: LiteLLM model ID for the inner sandbox subagent. Empty → inherits ``CHAT_LLM_MODEL``; default: ``""``
+* ``SANDBOX_TIMEOUT_SECONDS``: Maximum wall-clock seconds for one Python or shell command; default: ``120``
+* ``SANDBOX_MAX_OUTPUT_BYTES``: Largest tool result or command output shown to an agent; anything larger is saved to a file in the sandbox, up to ``SANDBOX_FILE_RESULT_MAX_ROWS`` and ``SANDBOX_FILE_RESULT_MAX_BYTES``, and cut if it cannot be saved. Applies to users with ``sandbox:delegate`` while chat has the sandbox tools; otherwise ``CHAT_TOOL_RESULT_MAX_ROWS`` and ``CHAT_TOOL_RESULT_MAX_BYTES`` cut the result. A lower ``CHAT_TOOL_RESULT_MAX_BYTES`` always applies; default: ``50000``
+* ``SANDBOX_LLM_MODEL``: LiteLLM model ID for agents started with ``agent__delegate``. Empty → inherits the worker model, then ``CHAT_LLM_MODEL``; default: ``""``
 
 ### Workflows
 

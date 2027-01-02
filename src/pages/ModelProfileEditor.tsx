@@ -63,7 +63,7 @@ const stages: StageRow[] = [
   },
   {
     key: 'sandbox_subagent',
-    role: 'Separate agent for delegated subtasks, with code execution and file access in the sandbox',
+    role: 'Separate agent the assistant hands a task to',
   },
   { key: 'verifier', role: 'Checks each step against its success criteria' },
   { key: 'synthesizer', role: 'Writes the final answer' },

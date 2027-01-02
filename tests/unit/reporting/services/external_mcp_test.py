@@ -219,32 +219,6 @@ def test_local_confirmation_override_wins_over_read_only_hint(mocker) -> None:
     )
 
 
-async def test_autonomous_listing_filters_external_tools_per_annotation(mocker) -> None:
-    proxy = _proxy(require_confirmation=True)
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", [proxy])
-    mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_CONFIRMATION_REQUIRED_TOOLS", [])
-    mocker.patch.object(
-        external_mcp,
-        "list_proxy_tools",
-        return_value=[
-            Tool(
-                name="ext__drive__search",
-                input_schema={"type": "object"},
-                annotations=ToolAnnotations(read_only_hint=True),
-            ),
-            Tool(
-                name="ext__drive__delete",
-                input_schema={"type": "object"},
-                annotations=ToolAnnotations(destructive_hint=True),
-            ),
-        ],
-    )
-
-    tools = await external_mcp.list_tools_for_user(_user(), exclude_confirmation_gated=True)
-
-    assert [tool.name for tool in tools] == ["ext__drive__search"]
-
-
 async def test_unauthorized_discovery_exposes_authentication_tool(mocker) -> None:
     proxy = _proxy()
     mocker.patch.object(external_mcp.settings, "MCP_EXTERNAL_PROXIES", [proxy])
