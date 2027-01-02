@@ -105,6 +105,8 @@ def mock_store():
         "finish_chat_turn": None,
         "delete_chat_turn": True,
         "list_expired_chat_turns": [],
+        "save_chat_step_thinking": None,
+        "list_chat_step_thinking": {},
         "list_scheduled_query_versions": [],
         "get_scheduled_query_version": None,
         "list_toolsets": [],
@@ -606,6 +608,12 @@ async def test_scheduled_chat_facade_delegates(mock_store):
 
     await report_store.list_expired_chat_turns("2024-01-01T00:00:00+00:00", 50)
     mock_store.list_expired_chat_turns.assert_awaited_once_with("2024-01-01T00:00:00+00:00", 50)
+
+    await report_store.save_chat_step_thinking("u1", "t1", "turn-1", [])
+    mock_store.save_chat_step_thinking.assert_awaited_once_with("u1", "t1", "turn-1", [])
+
+    await report_store.list_chat_step_thinking("u1", "t1", ["turn-1"])
+    mock_store.list_chat_step_thinking.assert_awaited_once_with("u1", "t1", ["turn-1"])
 
     await report_store.delete_scheduled_chat("sc1")
     mock_store.delete_scheduled_chat.assert_awaited_once_with("sc1")

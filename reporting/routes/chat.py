@@ -22,7 +22,14 @@ from reporting.schema.chat import (
     UpdateChatSessionRequest,
 )
 from reporting.schema.chat_elicitations import ChatElicitation, ChatElicitationsResponse, ElicitationResponse
-from reporting.services import chat_turns, external_mcp, model_profiles, report_store, session_reaper
+from reporting.services import (
+    chat_step_thinking,
+    chat_turns,
+    external_mcp,
+    model_profiles,
+    report_store,
+    session_reaper,
+)
 from reporting.services.chat_graph import load_thread_messages
 from reporting.services.chat_messages import created_at, message_text
 from reporting.services.report_store import elicitations as elicitation_store
@@ -276,6 +283,7 @@ async def chat_history(
         raise HTTPException(status_code=404, detail="Session not found")
     messages = await load_thread_messages(current, thread_id, limit=limit)
     history = [message for index, item in enumerate(messages) if (message := _to_history_message(item, index))]
+    await chat_step_thinking.add_to_history(current.user.user_id, thread_id, messages, history)
     active = await report_store.get_active_chat_turn(current.user.user_id, thread_id)
     if active is not None and active.command.message:
         # Admission is durable before a worker begins the checkpoint. Until it

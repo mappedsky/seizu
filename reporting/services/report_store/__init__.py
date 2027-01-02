@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from reporting.schema.chat import (
     ChatSessionItem,
+    ChatStepThinking,
     ChatTurnAdmission,
     ChatTurnCommand,
     ChatTurnEventPage,
@@ -1213,6 +1214,16 @@ async def delete_chat_turn(turn_id: str) -> bool:
 
 async def list_expired_chat_turns(expired_before: str, limit: int) -> list[str]:
     return await get_store().list_expired_chat_turns(expired_before, limit)
+
+
+async def save_chat_step_thinking(user_id: str, thread_id: str, run_id: str, entries: list[ChatStepThinking]) -> None:
+    await get_store().save_chat_step_thinking(user_id, thread_id, run_id, entries)
+
+
+async def list_chat_step_thinking(
+    user_id: str, thread_id: str, run_ids: list[str]
+) -> dict[str, list[ChatStepThinking]]:
+    return await get_store().list_chat_step_thinking(user_id, thread_id, run_ids)
 
 
 # ---------------------------------------------------------------------------

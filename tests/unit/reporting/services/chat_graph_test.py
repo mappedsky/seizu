@@ -4761,11 +4761,11 @@ def test_streamed_thinking_keeps_the_most_recent_window():
     text = ""
     for index in range(40):
         text = chat_graph._append_reasoning(text, f"thought {index:02d}. ", max_chars=60)
-    assert text.startswith(chat_graph._REASONING_ELISION)
+    assert text.startswith(chat_graph.THINKING_ELISION)
     assert text.endswith("thought 39. ")
     # The marker is stripped before each append, so it never accumulates.
-    assert text.count(chat_graph._REASONING_ELISION) == 1
-    assert len(text) == 60 + len(chat_graph._REASONING_ELISION)
+    assert text.count(chat_graph.THINKING_ELISION) == 1
+    assert len(text) == 60 + len(chat_graph.THINKING_ELISION)
     # Under the bound nothing is marked or dropped.
     assert chat_graph._append_reasoning("a", "b", max_chars=60) == "ab"
 

@@ -42,7 +42,10 @@ from uuid_utils import uuid7
 
 from reporting import settings
 from reporting.schema.chat import (
+    CHAT_STEP_THINKING_MAX_CHARS,
+    THINKING_ELISION,
     ChatSessionItem,
+    ChatStepThinking,
     ChatTurnAdmission,
     ChatTurnCommand,
     ChatTurnEventBatch,
@@ -787,6 +790,23 @@ class ChatTurnPayloadRecord(SQLModel, table=True):  # type: ignore
     __tablename__ = "chat_turn_payloads"
     turn_id: str = Field(primary_key=True)
     payload_id: str = Field(primary_key=True)
+    body: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: str
+
+
+class ChatStepThinkingRecord(SQLModel, table=True):  # type: ignore
+    """One model call's thinking for a plan step, kept as long as its session (AGT-071)."""
+
+    __tablename__ = "chat_step_thinking"
+    __table_args__ = (Index("ix_chat_step_thinking_run", "user_id", "thread_id", "run_id", "step_id"),)
+    # Also the order the entries were produced in.
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: str
+    thread_id: str
+    run_id: str
+    step_id: str
+    detail_id: str
+    title: str
     body: str = Field(sa_column=Column(Text, nullable=False))
     created_at: str
 
@@ -3248,6 +3268,16 @@ class SQLModelReportStore(ReportStore):
             record = await session.get(ScheduledChatRecord, sc_id)
             if not record:
                 return False
+            await session.execute(
+                delete(ChatStepThinkingRecord).where(
+                    col(ChatStepThinkingRecord.user_id) == record.created_by,
+                    col(ChatStepThinkingRecord.thread_id).in_(
+                        select(col(ChatSessionRecord.thread_id)).where(
+                            col(ChatSessionRecord.scheduled_chat_id) == sc_id
+                        )
+                    ),
+                )
+            )
             await session.execute(delete(ChatSessionRecord).where(col(ChatSessionRecord.scheduled_chat_id) == sc_id))
             stmt = select(ScheduledChatVersionRecord).where(ScheduledChatVersionRecord.scheduled_chat_id == sc_id)
             result = await session.execute(stmt)
@@ -5393,6 +5423,12 @@ class SQLModelReportStore(ReportStore):
                         col(ChatElicitationRecord.thread_id) == thread_id,
                     )
                 )
+                await session.execute(
+                    delete(ChatStepThinkingRecord).where(
+                        col(ChatStepThinkingRecord.user_id) == user_id,
+                        col(ChatStepThinkingRecord.thread_id) == thread_id,
+                    )
+                )
                 # A turn log is only reachable through its session; deleting one
                 # without the other leaves rows nothing will ever look for.
                 turn_ids = (
@@ -5410,6 +5446,9 @@ class SQLModelReportStore(ReportStore):
                 if turn_ids:
                     await session.execute(
                         delete(ChatTurnEventRecord).where(col(ChatTurnEventRecord.turn_id).in_(turn_ids))
+                    )
+                    await session.execute(
+                        delete(ChatTurnPayloadRecord).where(col(ChatTurnPayloadRecord.turn_id).in_(turn_ids))
                     )
                     await session.execute(delete(ChatTurnRecord).where(col(ChatTurnRecord.turn_id).in_(turn_ids)))
             await session.commit()
@@ -5761,6 +5800,95 @@ class SQLModelReportStore(ReportStore):
                 .all()
             )
             return [row.turn_id for row in rows]
+
+    async def save_chat_step_thinking(
+        self, user_id: str, thread_id: str, run_id: str, entries: list[ChatStepThinking]
+    ) -> None:
+        now = datetime.now(tz=UTC).isoformat()
+        async with AsyncSession(_get_engine()) as session:
+            # Held to the commit, so a delete either waits for these rows and
+            # takes them with it, or has already removed the session.
+            owner = await session.execute(
+                select(col(ChatSessionRecord.thread_id))
+                .where(col(ChatSessionRecord.user_id) == user_id, col(ChatSessionRecord.thread_id) == thread_id)
+                .with_for_update(read=True)
+            )
+            if owner.first() is None:
+                return
+            for entry in entries:
+                session.add(
+                    ChatStepThinkingRecord(
+                        user_id=user_id,
+                        thread_id=thread_id,
+                        run_id=run_id,
+                        step_id=entry.step_id,
+                        detail_id=entry.detail_id,
+                        title=entry.title,
+                        # PostgreSQL text cannot hold NUL.
+                        body=entry.body.replace("\x00", ""),
+                        created_at=now,
+                    )
+                )
+                # One at a time: the ids are the order.
+                await session.flush()
+            for step_id in {entry.step_id for entry in entries}:
+                rows = (
+                    (
+                        await session.execute(
+                            select(ChatStepThinkingRecord)
+                            .where(
+                                col(ChatStepThinkingRecord.user_id) == user_id,
+                                col(ChatStepThinkingRecord.thread_id) == thread_id,
+                                col(ChatStepThinkingRecord.run_id) == run_id,
+                                col(ChatStepThinkingRecord.step_id) == step_id,
+                            )
+                            .order_by(col(ChatStepThinkingRecord.id).desc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                kept = 0
+                total = 0
+                for row in rows:
+                    total += len(row.body)
+                    if kept and total > CHAT_STEP_THINKING_MAX_CHARS:
+                        break
+                    kept += 1
+                if kept == len(rows):
+                    continue
+                for row in rows[kept:]:
+                    await session.delete(row)
+                oldest = rows[kept - 1]
+                oldest.body = f"{THINKING_ELISION}{oldest.body.removeprefix(THINKING_ELISION)}"
+                session.add(oldest)
+            await session.commit()
+
+    async def list_chat_step_thinking(
+        self, user_id: str, thread_id: str, run_ids: list[str]
+    ) -> dict[str, list[ChatStepThinking]]:
+        async with AsyncSession(_get_engine()) as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(ChatStepThinkingRecord)
+                        .where(
+                            col(ChatStepThinkingRecord.user_id) == user_id,
+                            col(ChatStepThinkingRecord.thread_id) == thread_id,
+                            col(ChatStepThinkingRecord.run_id).in_(run_ids),
+                        )
+                        .order_by(col(ChatStepThinkingRecord.id))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            by_run: dict[str, list[ChatStepThinking]] = {}
+            for row in rows:
+                by_run.setdefault(row.run_id, []).append(
+                    ChatStepThinking(step_id=row.step_id, detail_id=row.detail_id, title=row.title, body=row.body)
+                )
+            return by_run
 
     # ------------------------------------------------------------------
     # Action confirmations

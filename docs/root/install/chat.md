@@ -162,7 +162,7 @@ Each assistant turn opens with a **Details** block, whose header says how far th
 - **Tool calls** lists each call under the step that made it. Open a call for its arguments and output.
 - **Thinking** shows the model's reasoning under the same steps, as it arrives. It is the place to look when a turn goes in circles or lacks a tool it needs.
 
-The **tool calls** and **Thinking** links on a step go straight to that step's entries. A plan step's thinking is shown live only — a reloaded turn replays its plan, calls and results, not the reasoning behind them — and a model that returns structured output natively exposes no thinking to show. Replies cut off by the output-token limit are auto-continued server-side and stitched into one response (bounded by `CHAT_LLM_MAX_CONTINUATIONS`); a manual **Continue response** action covers the rest.
+The **tool calls** and **Thinking** links on a step go straight to that step's entries. A reloaded turn keeps its plan, calls, results and each step's thinking, including the thinking of a retried step's earlier attempts. Up to 60,000 characters of thinking are kept per step, dropping the oldest first, and it is deleted with the conversation. Thinking about the plan itself and about writing the final answer is shown live only. Scheduled chats and other headless runs keep their steps' thinking too. A model that returns structured output natively exposes no thinking to show. Replies cut off by the output-token limit are auto-continued server-side and stitched into one response (bounded by `CHAT_LLM_MAX_CONTINUATIONS`); a manual **Continue response** action covers the rest.
 
 Sessions created by scheduled chats are excluded from the sidebar and are read-only; see [scheduled chats](chat-schedules.md).
 

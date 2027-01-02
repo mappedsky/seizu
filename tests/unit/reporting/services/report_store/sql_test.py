@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from reporting import settings
-from reporting.schema.chat import CHAT_TURN_MAX_BATCH_BYTES, ChatTurnCommand
+from reporting.schema.chat import CHAT_TURN_MAX_BATCH_BYTES, ChatStepThinking, ChatTurnCommand
 from reporting.schema.confirmations import ActionConfirmation
 from reporting.schema.plugins import PluginFile
 from reporting.schema.report_config import ReportAccess, ReportListItem, ReportVersion, User
@@ -964,6 +964,21 @@ async def test_chat_turn_payload_round_trips_and_is_deleted_with_the_turn(store)
 
     await store.delete_chat_turn(turn.turn_id)
     assert await store.get_chat_turn_payload(turn.turn_id, "step_1") is None
+
+
+async def test_chat_turn_payload_goes_with_its_session(store):
+    """The sweep finds payloads through their turn, which the session takes with it."""
+    thread = (await store.create_chat_session("user-1", "t")).thread_id
+    other = (await store.create_chat_session("user-1", "t")).thread_id
+    turn = await _open_turn(store, thread_id=thread)
+    kept = await _open_turn(store, thread_id=other)
+    for item in (turn, kept):
+        await store.put_chat_turn_payload(item.turn_id, "step_1", "{}")
+
+    await store.delete_chat_session("user-1", thread)
+
+    assert await store.get_chat_turn_payload(turn.turn_id, "step_1") is None
+    assert await store.get_chat_turn_payload(kept.turn_id, "step_1") == "{}"
 
 
 async def test_finish_chat_turn_records_the_final_sequence(store):
@@ -3502,3 +3517,67 @@ async def test_model_profiles_store_query_console_settings(store):
     assert not loaded.query_console.enabled
     assert loaded.query_console.model_id == "openai/fast"
     assert loaded.query_console.reasoning_efforts == ("low", "medium")
+
+
+# --- plan steps' thinking ---------------------------------------------------
+
+
+def _thought(body: str, step_id: str = "s1", detail_id: str = "d") -> ChatStepThinking:
+    return ChatStepThinking(step_id=step_id, detail_id=detail_id, title="Thinking", body=body)
+
+
+async def _thinking_rows() -> int:
+    async with AsyncSession(sql_module._get_engine()) as session:
+        return len((await session.execute(select(sql_module.ChatStepThinkingRecord))).scalars().all())
+
+
+async def test_step_thinking_is_read_back_by_run_in_order(store):
+    thread = (await store.create_chat_session("user-1", "t")).thread_id
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("a"), _thought("b\x00", "s2")])
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("retry")])
+    await store.save_chat_step_thinking("user-1", thread, "run-2", [_thought("other")])
+
+    stored = await store.list_chat_step_thinking("user-1", thread, ["run-1"])
+
+    assert {run: [(e.step_id, e.body) for e in entries] for run, entries in stored.items()} == {
+        "run-1": [("s1", "a"), ("s2", "b"), ("s1", "retry")]
+    }
+    assert await store.list_chat_step_thinking("someone-else", thread, ["run-1"]) == {}
+
+
+async def test_step_thinking_keeps_the_newest_of_each_step(store, mocker):
+    mocker.patch.object(sql_module, "CHAT_STEP_THINKING_MAX_CHARS", 10)
+    thread = (await store.create_chat_session("user-1", "t")).thread_id
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("1111"), _thought("x" * 50, "s2")])
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("2222"), _thought("3333")])
+
+    entries = (await store.list_chat_step_thinking("user-1", thread, ["run-1"]))["run-1"]
+
+    assert [e.body for e in entries if e.step_id == "s1"] == [f"{sql_module.THINKING_ELISION}2222", "3333"]
+    # One entry over the limit on its own is still worth keeping.
+    assert [e.body for e in entries if e.step_id == "s2"] == ["x" * 50]
+
+
+async def test_step_thinking_goes_with_its_session(store):
+    thread = (await store.create_chat_session("user-1", "t")).thread_id
+    other = (await store.create_chat_session("user-1", "t")).thread_id
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("a")])
+    await store.save_chat_step_thinking("user-1", other, "run-2", [_thought("b")])
+
+    await store.delete_chat_session("user-1", thread)
+    # A step still finishing when its conversation was deleted.
+    await store.save_chat_step_thinking("user-1", thread, "run-1", [_thought("late")])
+
+    assert await _thinking_rows() == 1
+
+
+async def test_step_thinking_goes_with_its_scheduled_chat(store):
+    item = await store.create_scheduled_chat("n", "p", None, [], True, "user-1")
+    session = await store.create_chat_session(
+        "user-1", "t", origin="scheduled", scheduled_chat_id=item.scheduled_chat_id
+    )
+    await store.save_chat_step_thinking("user-1", session.thread_id, "run-1", [_thought("a")])
+
+    await store.delete_scheduled_chat(item.scheduled_chat_id)
+
+    assert await _thinking_rows() == 0
