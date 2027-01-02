@@ -977,7 +977,11 @@ async def test_chat_turn_payload_goes_with_its_session(store):
 
     await store.delete_chat_session("user-1", thread)
 
+    # A step still finishing when its conversation was deleted.
+    await store.put_chat_turn_payload(turn.turn_id, "step_2", "{}")
+
     assert await store.get_chat_turn_payload(turn.turn_id, "step_1") is None
+    assert await store.get_chat_turn_payload(turn.turn_id, "step_2") is None
     assert await store.get_chat_turn_payload(kept.turn_id, "step_1") == "{}"
 
 

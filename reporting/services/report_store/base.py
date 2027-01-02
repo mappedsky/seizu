@@ -1425,6 +1425,9 @@ class ReportStore(ABC):
         that through Temporal would copy it into workflow history on the way out
         and again on the way in; the reference goes through history instead and
         the body stays here, collected with the turn (AGT-018).
+
+        Writes nothing once the turn is gone: nothing would read the payload, and
+        no sweep would find it.
         """
 
     @abstractmethod

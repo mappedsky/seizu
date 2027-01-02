@@ -841,13 +841,15 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     except Exception as exc:
         logger.warning("Planner structured-output failed; falling back to a single-step plan", exc_info=True)
         run_errors = [f"Planner structured output failed: {_safe_exception_text(exc)}"]
-    await writer.save(config)
 
     problems = _plan_problems(planned)
     if planned and problems:
-        planned, still_missing, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        planned, still_missing, replan_errors = await _replan_invalid_graph(
+            planned, problems, planner_messages, config, writer
+        )
         missing = still_missing or missing
         run_errors.extend(replan_errors)
+    await writer.save(config)
 
     if missing and not planned:
         # Nothing worth running without them: straight to telling the user.
@@ -1018,6 +1020,7 @@ async def _replan_invalid_graph(
     problems: list[str],
     planner_messages: list[BaseMessage],
     config: RunnableConfig,
+    writer: Any,
 ) -> tuple[list[_PlannedStep], list[str], list[str]]:
     """Ask once for a valid graph, and report whichever way it goes.
 
@@ -1031,7 +1034,7 @@ async def _replan_invalid_graph(
     logger.warning("chat planner: invalid plan graph, replanning once (%s)", "; ".join(problems))
     try:
         retry = await _invoke_planner(
-            [*planner_messages, HumanMessage(content=_replan_message(planned, problems))], config
+            [*planner_messages, HumanMessage(content=_replan_message(planned, problems))], config, writer
         )
     except BudgetExceeded as exc:
         controller = _budget_controller(config)

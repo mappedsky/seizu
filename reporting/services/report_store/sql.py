@@ -5446,13 +5446,15 @@ class SQLModelReportStore(ReportStore):
                     .all()
                 )
                 if turn_ids:
+                    # Turns first: that waits for a writer holding one, whose rows
+                    # the next statements then see.
+                    await session.execute(delete(ChatTurnRecord).where(col(ChatTurnRecord.turn_id).in_(turn_ids)))
                     await session.execute(
                         delete(ChatTurnEventRecord).where(col(ChatTurnEventRecord.turn_id).in_(turn_ids))
                     )
                     await session.execute(
                         delete(ChatTurnPayloadRecord).where(col(ChatTurnPayloadRecord.turn_id).in_(turn_ids))
                     )
-                    await session.execute(delete(ChatTurnRecord).where(col(ChatTurnRecord.turn_id).in_(turn_ids)))
             await session.commit()
             return _rowcount(result) > 0
 
@@ -5655,6 +5657,15 @@ class SQLModelReportStore(ReportStore):
 
     async def put_chat_turn_payload(self, turn_id: str, payload_id: str, body: str) -> None:
         async with AsyncSession(_get_engine()) as session:
+            # Held to the commit, so a delete of the turn either waits for this
+            # row and takes it too, or has already removed the turn.
+            turn = await session.execute(
+                select(col(ChatTurnRecord.turn_id))
+                .where(col(ChatTurnRecord.turn_id) == turn_id)
+                .with_for_update(read=True)
+            )
+            if turn.first() is None:
+                return
             existing = await session.get(ChatTurnPayloadRecord, (turn_id, payload_id))
             if existing is not None:
                 existing.body = body

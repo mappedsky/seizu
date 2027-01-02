@@ -146,6 +146,28 @@ async def test_planning_saves_its_thinking(mocker, save, fails):
     assert [(entry.step_id, entry.body) for entry in save.await_args.args[3]] == [("", "two parts")]
 
 
+async def test_replanning_saves_the_thinking_of_both_attempts(mocker, save):
+    step = chat_orchestrator._PlannedStep(id="s1", goal="g", success_criteria="c")
+    attempts = iter([step.model_copy(update={"depends_on": ["nowhere"]}), step])
+    live: list[Any] = []
+
+    async def plan(_messages: Any, _config: Any, writer: Any) -> Any:
+        planned = next(attempts)
+        writer(_frame(f"waits for {planned.depends_on}", detail_id=str(planned.depends_on), phase="planner"))
+        return chat_orchestrator._Plan(steps=[planned])
+
+    mocker.patch.object(chat_orchestrator, "_invoke_planner", plan)
+    mocker.patch.object(chat_orchestrator, "_list_chat_prompts", AsyncMock(return_value=[]))
+    mocker.patch.object(chat_orchestrator, "_list_chat_tools", AsyncMock(return_value=[]))
+    mocker.patch.object(chat_orchestrator, "get_stream_writer", return_value=live.append)
+    await chat_orchestrator.planner_node({"messages": [HumanMessage(content="go")]}, _config())
+
+    thoughts = ["waits for ['nowhere']", "waits for []"]
+    save.assert_awaited_once()
+    assert [entry.body for entry in save.await_args.args[3]] == thoughts
+    assert [frame["data"]["body"] for frame in live if frame["data"]["kind"] == "thinking"] == thoughts
+
+
 async def test_splitting_a_step_saves_its_thinking(mocker, save):
     async def expand(_plan: Any, _results: Any, _config: Any, writer: Any) -> list[str]:
         writer(_frame("one per item", phase="planner:s2"))
