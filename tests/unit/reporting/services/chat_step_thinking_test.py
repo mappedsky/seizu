@@ -38,7 +38,7 @@ def save(mocker):
     return mocker.patch.object(report_store, "save_chat_step_thinking", AsyncMock())
 
 
-async def test_recorder_passes_everything_on_and_keeps_only_steps_thinking(save):
+async def test_recorder_passes_everything_on_and_keeps_only_thinking(save):
     seen: list[Any] = []
     recorder = StepThinkingRecorder(seen.append)
     frames = [
@@ -61,6 +61,7 @@ async def test_recorder_passes_everything_on_and_keeps_only_steps_thinking(save)
     assert [(entry.detail_id, entry.step_id, entry.body) for entry in entries] == [
         ("d1", "s1", "first and last"),
         ("d2", "s1", "cut off"),
+        ("d3", "", "about the plan"),
     ]
 
 
@@ -128,6 +129,41 @@ async def test_the_check_of_a_step_saves_its_thinking(mocker, save):
     assert [(entry.step_id, entry.body) for entry in save.await_args.args[3]] == [("s1", "looks right")]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_planning_saves_its_thinking(mocker, save, fails):
+    async def plan(_messages: Any, _config: Any, writer: Any) -> Any:
+        writer(_frame("two parts", phase="planner"))
+        if fails:
+            raise ValueError("no JSON")
+        return chat_orchestrator._Plan(steps=[])
+
+    mocker.patch.object(chat_orchestrator, "_invoke_planner", plan)
+    mocker.patch.object(chat_orchestrator, "_list_chat_prompts", AsyncMock(return_value=[]))
+    mocker.patch.object(chat_orchestrator, "_list_chat_tools", AsyncMock(return_value=[]))
+    mocker.patch.object(chat_orchestrator, "get_stream_writer", return_value=lambda _: None)
+    await chat_orchestrator.planner_node({"messages": [HumanMessage(content="go")]}, _config())
+
+    assert [(entry.step_id, entry.body) for entry in save.await_args.args[3]] == [("", "two parts")]
+
+
+async def test_splitting_a_step_saves_its_thinking(mocker, save):
+    async def expand(_plan: Any, _results: Any, _config: Any, writer: Any) -> list[str]:
+        writer(_frame("one per item", phase="planner:s2"))
+        raise RuntimeError("out of budget")
+
+    mocker.patch.object(chat_orchestrator, "_expand_mapped_steps", expand)
+    mocker.patch.object(chat_orchestrator, "get_stream_writer", return_value=lambda _: None)
+    state: Any = {
+        "messages": [HumanMessage(content="go")],
+        "plan": [{"id": "s2", "goal": "g", "status": "pending", "depends_on": []}],
+        "step_results": [],
+    }
+    with pytest.raises(RuntimeError, match="out of budget"):
+        await chat_orchestrator.dispatcher_node(state, _config())
+
+    assert [(entry.step_id, entry.body) for entry in save.await_args.args[3]] == [("s2", "one per item")]
+
+
 async def test_a_paused_plan_names_its_run(mocker):
     mocker.patch.object(chat_orchestrator, "get_stream_writer", return_value=lambda _: None)
     state: Any = {"messages": [HumanMessage(content="go")], "plan": [], "step_results": []}
@@ -154,8 +190,8 @@ async def test_history_files_thinking_under_the_message_and_step(mocker):
         "list_chat_step_thinking",
         AsyncMock(
             return_value={
-                run: [ChatStepThinking(step_id="s1", detail_id=f"d-{run}", title="Thinking", body=run)]
-                for run in ("turn-1", "turn-2")
+                run: [ChatStepThinking(step_id=step_id, detail_id=f"d-{run}", title="Thinking", body=run)]
+                for run, step_id in (("turn-1", ""), ("turn-2", "s1"))
             }
         ),
     )
@@ -165,10 +201,10 @@ async def test_history_files_thinking_under_the_message_and_step(mocker):
 
     listed.assert_awaited_once_with("owner", "thread-1", ["turn-1", "turn-2"])
     details: Any = (history[1].metadata or {})["details"]
-    assert [(d["kind"], d["step_id"], d.get("body")) for d in details] == [
-        ("step", "s1", None),
-        ("thinking", "s1", "turn-1"),
+    assert [(d["kind"], d.get("step_id"), d.get("body")) for d in details] == [
+        ("thinking", None, "turn-1"),
         ("thinking", "s1", "turn-2"),
+        ("step", "s1", None),
     ]
     assert "details" not in (history[0].metadata or {})
     assert "details" not in (history[2].metadata or {})

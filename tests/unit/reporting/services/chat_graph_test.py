@@ -97,7 +97,7 @@ class _ToolCallingFakeModel:
         self.bound_tools.append(tools)
         return self
 
-    def with_structured_output(self, schema):
+    def with_structured_output(self, schema, *, include_raw):
         # The single-agent loop no longer uses structured output; this is only
         # reached if a test drives the orchestrator router through this model.
         raise AssertionError(f"unexpected structured-output schema {schema!r}")
@@ -186,7 +186,7 @@ async def test_invoke_structured_output_falls_back_to_json_text():
             raise RuntimeError("structured output unavailable")
 
     class _JsonModel:
-        def with_structured_output(self, _schema):
+        def with_structured_output(self, _schema, *, include_raw):
             return _BrokenStructured()
 
         async def astream(self, _input, config=None, **kwargs):
@@ -300,6 +300,39 @@ async def test_invoke_structured_output_failure_reports_safe_attempt_diagnostics
         )
 
 
+@pytest.mark.parametrize("parses", [True, False])
+async def test_native_structured_output_reports_its_thinking(parses):
+    class _Decision(BaseModel):
+        ok: bool
+
+    class _Native:
+        async def ainvoke(self, _messages, config=None):
+            return {
+                "raw": AIMessage(content="", additional_kwargs={"reasoning_content": "weighing it"}),
+                "parsed": _Decision(ok=True) if parses else None,
+                "parsing_error": None if parses else ValueError("not JSON"),
+            }
+
+    class _Model:
+        def with_structured_output(self, _schema, *, include_raw):
+            assert include_raw
+            return _Native()
+
+        async def astream(self, _input, config=None, **kwargs):
+            yield AIMessageChunk(content='{"ok": false}')
+
+    events: list[dict[str, Any]] = []
+    result = await chat_graph._invoke_structured_output(
+        _Model(), _Decision, [HumanMessage(content="x")], {}, detail_writer=events.append, phase="verifier:s1"
+    )
+
+    # A reply that does not parse still falls back to asking for JSON.
+    assert result.ok is parses
+    assert [(e["data"]["kind"], e["data"]["step_id"], e["data"]["status"], e["data"]["body"]) for e in events] == [
+        ("thinking", "s1", "completed", "weighing it")
+    ]
+
+
 async def test_invoke_structured_output_stops_retrying_native_after_unsupported_error():
     class _Decision(BaseModel):
         ok: bool
@@ -313,7 +346,7 @@ async def test_invoke_structured_output_stops_retrying_native_after_unsupported_
         def __init__(self) -> None:
             self.structured_calls = 0
 
-        def with_structured_output(self, _schema):
+        def with_structured_output(self, _schema, *, include_raw):
             self.structured_calls += 1
             return _UnsupportedStructured()
 
@@ -4502,10 +4535,10 @@ async def test_structured_output_reserves_from_observation_not_the_ceiling():
 
     class _Structured:
         async def ainvoke(self, _messages, config=None):
-            return _Decision(ok=True)
+            return {"raw": AIMessage(content=""), "parsed": _Decision(ok=True), "parsing_error": None}
 
     class _Model:
-        def with_structured_output(self, _schema):
+        def with_structured_output(self, _schema, *, include_raw):
             return _Structured()
 
     controller = BudgetController(initial_budget_ledger())

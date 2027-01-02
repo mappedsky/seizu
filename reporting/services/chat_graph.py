@@ -3486,9 +3486,9 @@ async def _invoke_structured_output(
     ``with_structured_output`` wrapper. The fallback still delegates the
     semantic decision to the LLM; code only validates and parses the JSON object.
 
-    ``detail_writer`` streams the call's thinking to the details pane. It reaches
-    only the fallback, which is the only path that streams at all: the native
-    wrapper is a single ``ainvoke`` and never yields the reasoning chunks.
+    ``detail_writer`` receives the call's thinking for the details pane: as it
+    arrives from the fallback, and in one piece from the native wrapper, which is
+    a single ``ainvoke``.
     """
     structured = getattr(model, "with_structured_output", None)
     if callable(structured) and _structured_output_native_ok.get(id(model), True):
@@ -3507,7 +3507,17 @@ async def _invoke_structured_output(
                     allow_reserve=allow_reserve,
                     phase=phase,
                 )
-            result = await structured(schema).ainvoke(messages, config=config)
+            # With the raw message, which is where the thinking is. A reply that
+            # does not parse is then returned rather than raised.
+            reply = await structured(schema, include_raw=True).ainvoke(messages, config=config)
+            thinking = _append_reasoning("", _chunk_reasoning_delta(reply["raw"]))
+            if thinking and detail_writer is not None:
+                detail_id = f"detail_{uuid.uuid4().hex}"
+                data = _reasoning_detail_data(detail_id, phase, thinking, status="completed")
+                detail_writer({"kind": "detail", "id": detail_id, "data": data})
+            if reply["parsing_error"] is not None:
+                raise reply["parsing_error"]
+            result = reply["parsed"]
             output_text = _json_dump(result.model_dump() if isinstance(result, BaseModel) else result)
             output_tokens = estimate_tokens(model, "", [AIMessage(content=output_text)], [])
             if controller is not None and reservation is not None:

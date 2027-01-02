@@ -765,7 +765,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     external_mcp.begin_discovery_scope()
     current_user = _current_user_from_config(config)
     user_text = _last_user_request(state["messages"])
-    writer = get_stream_writer()
+    writer = chat_step_thinking.StepThinkingRecorder(get_stream_writer())
 
     skills = await _list_chat_prompts(current_user)
     # Under progressive disclosure the planner sees skills and always-disclosed
@@ -841,6 +841,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     except Exception as exc:
         logger.warning("Planner structured-output failed; falling back to a single-step plan", exc_info=True)
         run_errors = [f"Planner structured output failed: {_safe_exception_text(exc)}"]
+    await writer.save(config)
 
     problems = _plan_problems(planned)
     if planned and problems:
@@ -1740,7 +1741,11 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
     # Expansion happens here, not in the planner: the items only exist once the
     # step they come from has run (AGT-023). Its children join the plan as
     # ordinary steps, so everything below this line is unchanged by it.
-    expansion_notes = await _expand_mapped_steps(plan, results, config, writer)
+    recorder = chat_step_thinking.StepThinkingRecorder(writer)
+    try:
+        expansion_notes = await _expand_mapped_steps(plan, results, config, recorder)
+    finally:
+        await recorder.save(config)
     if expansion_notes:
         _refresh_remaining_estimate(controller, plan)
 
