@@ -305,7 +305,7 @@ describe('ChatTurnDetails', () => {
     show([plan(['a']), step('a', 'completed')]);
     fireEvent.click(screen.getByRole('tab', { name: 'Thinking' }));
     expect(screen.getByRole('tabpanel')).toHaveTextContent(
-      'shown only while the turn runs',
+      'No thinking was saved for this turn.',
     );
   });
 });

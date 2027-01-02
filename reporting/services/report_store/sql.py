@@ -3268,17 +3268,19 @@ class SQLModelReportStore(ReportStore):
             record = await session.get(ScheduledChatRecord, sc_id)
             if not record:
                 return False
+            # Sessions first: that waits for a save holding one, whose rows the
+            # next statement then sees.
+            sessions = await session.execute(
+                delete(ChatSessionRecord)
+                .where(col(ChatSessionRecord.scheduled_chat_id) == sc_id)
+                .returning(col(ChatSessionRecord.thread_id))
+            )
             await session.execute(
                 delete(ChatStepThinkingRecord).where(
                     col(ChatStepThinkingRecord.user_id) == record.created_by,
-                    col(ChatStepThinkingRecord.thread_id).in_(
-                        select(col(ChatSessionRecord.thread_id)).where(
-                            col(ChatSessionRecord.scheduled_chat_id) == sc_id
-                        )
-                    ),
+                    col(ChatStepThinkingRecord.thread_id).in_(sessions.scalars().all()),
                 )
             )
-            await session.execute(delete(ChatSessionRecord).where(col(ChatSessionRecord.scheduled_chat_id) == sc_id))
             stmt = select(ScheduledChatVersionRecord).where(ScheduledChatVersionRecord.scheduled_chat_id == sc_id)
             result = await session.execute(stmt)
             for ver in result.scalars().all():

@@ -939,9 +939,7 @@ const ChatTurnDetails = memo(
                 <EmptyTab>
                   {isStreaming
                     ? 'No thinking yet. Some models don’t share theirs.'
-                    : hasPlan
-                      ? 'No thinking was saved. A plan step’s thinking is shown only while the turn runs.'
-                      : 'No thinking was saved for this turn.'}
+                    : 'No thinking was saved for this turn.'}
                 </EmptyTab>
               )
             ) : null}
