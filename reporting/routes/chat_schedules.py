@@ -22,7 +22,7 @@ from reporting.schema.chat import (
     ScheduledChatVersion,
     ScheduledChatVersionListResponse,
 )
-from reporting.services import chat_schedules, model_profiles, report_store
+from reporting.services import chat_schedules, chat_step_thinking, model_profiles, report_store
 from reporting.services.chat_graph import load_thread_messages
 
 logger = logging.getLogger(__name__)
@@ -154,9 +154,9 @@ async def get_scheduled_chat_session_history(
         raise HTTPException(status_code=404, detail="Schedule owner not found")
     owner = CurrentUser(user=owner_user, jwt_claims={}, permissions=frozenset())
     messages = await load_thread_messages(owner, thread_id, limit=settings.CHAT_HISTORY_LIMIT)
-    return ChatHistoryResponse(
-        messages=[message for index, raw in enumerate(messages) if (message := _to_history_message(raw, index))]
-    )
+    history = [message for index, raw in enumerate(messages) if (message := _to_history_message(raw, index))]
+    await chat_step_thinking.add_to_history(item.created_by, thread_id, messages, history)
+    return ChatHistoryResponse(messages=history)
 
 
 @router.put("/api/v1/chat/schedules/{sc_id}", response_model=ScheduledChatItem)

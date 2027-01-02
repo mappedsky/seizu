@@ -26,6 +26,7 @@ Primary code: `reporting/services/chat_turns.py`,
 | [AGT-044](agt/agt-044.md) | Thinking is streamed as a detail, and filed by the phase that produced it |
 | [AGT-058](agt/agt-058.md) | Console query generation is one model call, not a headless chat turn |
 | [AGT-066](agt/agt-066.md) | A turn's details open on its plan, with calls and thinking in their own tabs |
+| [AGT-071](agt/agt-071.md) | A plan's and its steps' thinking is stored beside the conversation, not in their results |
 <!-- /decision-index -->
 
 ## Tools, confirmation and elicitation

@@ -8,6 +8,7 @@ from reporting.schema.chat import (
     CHAT_TURN_MAX_BATCH_BYTES,
     CHAT_TURN_MAX_SEQ,
     ChatSessionItem,
+    ChatStepThinking,
     ChatTurnAdmission,
     ChatTurnCommand,
     ChatTurnEventPage,
@@ -1424,6 +1425,9 @@ class ReportStore(ABC):
         that through Temporal would copy it into workflow history on the way out
         and again on the way in; the reference goes through history instead and
         the body stays here, collected with the turn (AGT-018).
+
+        Writes nothing once the turn is gone: nothing would read the payload, and
+        no sweep would find it.
         """
 
     @abstractmethod
@@ -1488,6 +1492,23 @@ class ReportStore(ABC):
     @abstractmethod
     async def list_expired_chat_turns(self, expired_before: str, limit: int) -> list[str]:
         """IDs of turns whose ``expires_at`` has passed, oldest first."""
+
+    @abstractmethod
+    async def save_chat_step_thinking(
+        self, user_id: str, thread_id: str, run_id: str, entries: list[ChatStepThinking]
+    ) -> None:
+        """Add plan steps' thinking to a conversation, oldest entry first.
+
+        Each step of a run keeps its newest ``CHAT_STEP_THINKING_MAX_CHARS``; the
+        oldest entry left says that earlier ones were dropped. Writes nothing once
+        the session is gone, since deleting the session is what deletes these.
+        """
+
+    @abstractmethod
+    async def list_chat_step_thinking(
+        self, user_id: str, thread_id: str, run_ids: list[str]
+    ) -> dict[str, list[ChatStepThinking]]:
+        """Return the thinking stored for each of ``run_ids``, oldest first."""
 
     # ------------------------------------------------------------------
     # Model profiles

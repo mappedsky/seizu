@@ -249,6 +249,24 @@ class ChatTurnEventPage(BaseModel):
     batches: list[ChatTurnEventBatch] = Field(default_factory=list)
 
 
+#: Opens a thinking body whose beginning was dropped.
+THINKING_ELISION = "[earlier thinking truncated] ..."
+
+#: How much thinking one plan step of one run keeps, across its attempts, and how
+#: much the planning of it keeps. The newest is kept.
+CHAT_STEP_THINKING_MAX_CHARS = 60_000
+
+
+class ChatStepThinking(BaseModel):
+    """The thinking of one model call made to plan, or for a plan step."""
+
+    # Empty for planning the turn, which belongs to no step.
+    step_id: str
+    detail_id: str
+    title: str
+    body: str
+
+
 class ChatScheduleSpec(ScheduleSpec):
     """When a scheduled chat runs: a ``ScheduleSpec`` limited to hourly
     granularity (no ``interval`` type and no minute-of-hour offset)."""

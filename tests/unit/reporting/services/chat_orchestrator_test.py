@@ -60,7 +60,7 @@ class _Structured:
         self.result = result
 
     async def ainvoke(self, _messages: Any, config: Any = None) -> Any:
-        return self.result
+        return {"raw": AIMessage(content=""), "parsed": self.result, "parsing_error": None}
 
 
 class _OrchestratorFakeModel:
@@ -83,7 +83,7 @@ class _OrchestratorFakeModel:
         self.astream_calls = 0
         self.astream_inputs: list[Any] = []
 
-    def with_structured_output(self, schema: type) -> _Structured:
+    def with_structured_output(self, schema: type, *, include_raw: bool) -> _Structured:
         if schema is _RouteDecision:
             return _Structured(_RouteDecision(route=self.route, reason="because"))
         if schema is _Plan:
@@ -1710,7 +1710,7 @@ async def test_router_uses_json_fallback_when_structured_output_fails(mocker):
             raise RuntimeError("structured output unavailable")
 
     class _JsonRouteModel:
-        def with_structured_output(self, _schema):
+        def with_structured_output(self, _schema, *, include_raw):
             return _BrokenStructured()
 
         async def astream(self, _input, config=None, **kwargs):

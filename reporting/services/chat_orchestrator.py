@@ -52,6 +52,7 @@ from reporting.services import (
     chat_budget,
     chat_context,
     chat_graph,
+    chat_step_thinking,
     chat_subagent,
     episodic_memory,
     external_mcp,
@@ -764,7 +765,7 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
     external_mcp.begin_discovery_scope()
     current_user = _current_user_from_config(config)
     user_text = _last_user_request(state["messages"])
-    writer = get_stream_writer()
+    writer = chat_step_thinking.StepThinkingRecorder(get_stream_writer())
 
     skills = await _list_chat_prompts(current_user)
     # Under progressive disclosure the planner sees skills and always-disclosed
@@ -843,9 +844,12 @@ async def planner_node(state: ChatState, config: RunnableConfig) -> dict[str, An
 
     problems = _plan_problems(planned)
     if planned and problems:
-        planned, still_missing, replan_errors = await _replan_invalid_graph(planned, problems, planner_messages, config)
+        planned, still_missing, replan_errors = await _replan_invalid_graph(
+            planned, problems, planner_messages, config, writer
+        )
         missing = still_missing or missing
         run_errors.extend(replan_errors)
+    await writer.save(config)
 
     if missing and not planned:
         # Nothing worth running without them: straight to telling the user.
@@ -1016,6 +1020,7 @@ async def _replan_invalid_graph(
     problems: list[str],
     planner_messages: list[BaseMessage],
     config: RunnableConfig,
+    writer: Any,
 ) -> tuple[list[_PlannedStep], list[str], list[str]]:
     """Ask once for a valid graph, and report whichever way it goes.
 
@@ -1029,7 +1034,7 @@ async def _replan_invalid_graph(
     logger.warning("chat planner: invalid plan graph, replanning once (%s)", "; ".join(problems))
     try:
         retry = await _invoke_planner(
-            [*planner_messages, HumanMessage(content=_replan_message(planned, problems))], config
+            [*planner_messages, HumanMessage(content=_replan_message(planned, problems))], config, writer
         )
     except BudgetExceeded as exc:
         controller = _budget_controller(config)
@@ -1739,7 +1744,11 @@ async def _dispatch_batch_traced(state: ChatState, config: RunnableConfig) -> di
     # Expansion happens here, not in the planner: the items only exist once the
     # step they come from has run (AGT-023). Its children join the plan as
     # ordinary steps, so everything below this line is unchanged by it.
-    expansion_notes = await _expand_mapped_steps(plan, results, config, writer)
+    recorder = chat_step_thinking.StepThinkingRecorder(writer)
+    try:
+        expansion_notes = await _expand_mapped_steps(plan, results, config, recorder)
+    finally:
+        await recorder.save(config)
     if expansion_notes:
         _refresh_remaining_estimate(controller, plan)
 
@@ -2924,6 +2933,10 @@ async def _run_worker_step_with_session(step: dict[str, Any], **kwargs: Any) -> 
     skill_id = required.skill_id if required is not None and required.kind == "skill" else ""
     skill_name = required.skill_name if required is not None and required.kind == "skill" else ""
     skill_version = required.skill_version if required is not None and required.kind == "skill" else 0
+    # A sub-agent's thinking is kept with the call that started it instead.
+    recorder = None if kwargs.get("phase_suffix") else chat_step_thinking.StepThinkingRecorder(kwargs.get("writer"))
+    if recorder is not None:
+        kwargs["writer"] = recorder
     try:
         with telemetry.skill_scope(skill_id=skill_id, skill_name=skill_name, skill_version=skill_version):
             with telemetry.span("chat step", step_id=str(step.get("id", ""))) as current:
@@ -2963,6 +2976,10 @@ async def _run_worker_step_with_session(step: dict[str, Any], **kwargs: Any) -> 
         if controller is not None:
             controller.close_scope(f"worker:{step['id']}")
         chat_budget.set_current_budget_scope("")
+        # Last, as the only thing here that waits: a stopped step may be
+        # cancelled again while it does.
+        if recorder is not None:
+            await recorder.save(step_config)
 
 
 async def _run_worker_step(
@@ -3838,7 +3855,7 @@ async def verifier_node(state: ChatState, config: RunnableConfig) -> dict[str, A
     plan = [dict(step) for step in state.get("plan") or []]
     results = [dict(result) for result in state.get("step_results") or []]
     results_by_id = {result["step_id"]: result for result in results}
-    writer = get_stream_writer()
+    writer = chat_step_thinking.StepThinkingRecorder(get_stream_writer())
 
     for step in plan:
         if step["status"] != "ran":
@@ -3849,6 +3866,7 @@ async def verifier_node(state: ChatState, config: RunnableConfig) -> dict[str, A
         result["verified"] = passed
         result["verify_reason"] = reason
         _emit(writer, _verify_detail_data(step, result), _verify_detail_id(str(step["id"])))
+    await writer.save(config)
     _refresh_remaining_estimate(_budget_controller(config), plan)
     return {"plan": plan, "step_results": results, **_budget_state(config)}
 
@@ -4179,6 +4197,7 @@ async def synthesizer_node(state: ChatState, config: RunnableConfig) -> dict[str
         output_limit=output_limit,
         extra_metadata={
             "seizu_run_status": run_status,
+            **chat_step_thinking.message_metadata(config),
             **({"seizu_budget": budget_snapshot} if budget_snapshot else {}),
             **({"seizu_run_errors": run_errors} if run_errors else {}),
         },
@@ -4221,7 +4240,10 @@ async def confirmation_pause_node(state: ChatState, config: RunnableConfig) -> d
     ai_message = AIMessage(
         content=response,
         id=f"msg_{uuid.uuid4().hex}",
-        response_metadata={"seizu_details": _orchestration_details(plan, results)},
+        response_metadata={
+            "seizu_details": _orchestration_details(plan, results),
+            **chat_step_thinking.message_metadata(config),
+        },
     )
     return {"messages": [*_trim_messages(state["messages"], ai_message), ai_message]}
 

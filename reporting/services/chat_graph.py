@@ -34,6 +34,7 @@ from typing_extensions import TypedDict
 from reporting import settings
 from reporting.authnz import CurrentUser
 from reporting.authnz.permissions import Permission
+from reporting.schema.chat import THINKING_ELISION
 from reporting.schema.confirmations import ActionConfirmation
 from reporting.schema.mcp_config import SKILL_INPUTS_HEADING
 from reporting.services import (
@@ -41,6 +42,7 @@ from reporting.services import (
     chat_budget,
     chat_context,
     chat_models,
+    chat_step_thinking,
     chat_subagent,
     episodic_memory,
     external_mcp,
@@ -465,6 +467,9 @@ def build_turn_config(
             "bypass_confirmations": bypass_confirmations,
             "budget_controller": budget_controller,
             "turn_id": turn_id,
+            # What the run's stored thinking is filed under (AGT-071). A step
+            # running elsewhere is given the turn id, so it derives the same one.
+            "run_id": turn_id or f"run_{uuid.uuid4().hex}",
         }
     }
 
@@ -529,6 +534,11 @@ def _merge_ai_continuation(previous: AIMessage, continuation: AIMessage) -> AIMe
         if isinstance(previous_details, list) and isinstance(continuation_details, list)
         else []
     )
+    thinking_runs = [
+        run
+        for message in (previous, continuation)
+        for run in message.response_metadata.get(chat_step_thinking.RUNS_METADATA_KEY, [])
+    ]
     return AIMessage(
         content=merged_text,
         id=previous.id,
@@ -537,6 +547,7 @@ def _merge_ai_continuation(previous: AIMessage, continuation: AIMessage) -> AIMe
             **previous.response_metadata,
             **continuation.response_metadata,
             **({"seizu_details": merged_details} if merged_details else {}),
+            **({chat_step_thinking.RUNS_METADATA_KEY: thinking_runs} if thinking_runs else {}),
         },
     )
 
@@ -3065,7 +3076,6 @@ _DETAIL_BODY_MAX_CHARS = 6_000
 _DETAIL_ARGUMENTS_MAX_CHARS = 3_000
 _DETAIL_NARRATION_MAX_CHARS = 4_000
 _DETAIL_REASONING_MAX_CHARS = 6_000
-_REASONING_ELISION = "[earlier thinking truncated] ..."
 
 # How often a growing thinking body is re-sent while the model is still
 # reasoning. Each frame carries the whole body so far and is a store append that
@@ -3193,10 +3203,10 @@ def _append_reasoning(text: str, delta: str, max_chars: int = _DETAIL_REASONING_
     thinking. Idempotent -- the elision marker is stripped before each append,
     so it never accumulates.
     """
-    combined = f"{text.removeprefix(_REASONING_ELISION)}{delta}"
+    combined = f"{text.removeprefix(THINKING_ELISION)}{delta}"
     if max_chars <= 0 or len(combined) <= max_chars:
         return combined
-    return f"{_REASONING_ELISION}{combined[-max_chars:]}"
+    return f"{THINKING_ELISION}{combined[-max_chars:]}"
 
 
 def _reasoning_detail_data(detail_id: str, phase: str, body: str, *, status: str) -> dict[str, Any]:
@@ -3476,9 +3486,9 @@ async def _invoke_structured_output(
     ``with_structured_output`` wrapper. The fallback still delegates the
     semantic decision to the LLM; code only validates and parses the JSON object.
 
-    ``detail_writer`` streams the call's thinking to the details pane. It reaches
-    only the fallback, which is the only path that streams at all: the native
-    wrapper is a single ``ainvoke`` and never yields the reasoning chunks.
+    ``detail_writer`` receives the call's thinking for the details pane: as it
+    arrives from the fallback, and in one piece from the native wrapper, which is
+    a single ``ainvoke``.
     """
     structured = getattr(model, "with_structured_output", None)
     if callable(structured) and _structured_output_native_ok.get(id(model), True):
@@ -3497,7 +3507,17 @@ async def _invoke_structured_output(
                     allow_reserve=allow_reserve,
                     phase=phase,
                 )
-            result = await structured(schema).ainvoke(messages, config=config)
+            # With the raw message, which is where the thinking is. A reply that
+            # does not parse is then returned rather than raised.
+            reply = await structured(schema, include_raw=True).ainvoke(messages, config=config)
+            thinking = _append_reasoning("", _chunk_reasoning_delta(reply["raw"]))
+            if thinking and detail_writer is not None:
+                detail_id = f"detail_{uuid.uuid4().hex}"
+                data = _reasoning_detail_data(detail_id, phase, thinking, status="completed")
+                detail_writer({"kind": "detail", "id": detail_id, "data": data})
+            if reply["parsing_error"] is not None:
+                raise reply["parsing_error"]
+            result = reply["parsed"]
             output_text = _json_dump(result.model_dump() if isinstance(result, BaseModel) else result)
             output_tokens = estimate_tokens(model, "", [AIMessage(content=output_text)], [])
             if controller is not None and reservation is not None:
